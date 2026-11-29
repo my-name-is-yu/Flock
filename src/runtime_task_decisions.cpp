@@ -126,6 +126,19 @@ void runtime::TaskDecisions::handle(const TaskData& task, const Json& event, con
             settleUndecided(current, "denied", taskRecords, waitStorage, field(event, "text"));
             return true;
         }
+        if (current.hasDestinations() && current.sourceMessageId) {
+            const auto status = field(event, "status");
+            const auto reason = event.contains("userAnswer") ? "answered"
+                                : kind == "external_check"   ? "check_due"
+                                : kind != "result"           ? "unknown"
+                                : status == "completed"      ? "finished"
+                                                             : "failed";
+            updates.consumeEvent(current);
+            current.state = TaskState::deciding;
+            conversationTurns.enqueueTaskWake(*current.sourceMessageId, {current.environmentId, "", "", reason, 0, current.id},
+                                              event.at("id").get<Id>());
+            return true;
+        }
         // A reply to a stopped task is the person's next instruction. The Session prompt carries its text.
         const bool answered = event.contains("userAnswer") && (!current.projectId.empty() || current.selectedSession);
         if (idle && (!current.pendingInstructions.empty() || answered)) {

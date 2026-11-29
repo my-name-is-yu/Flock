@@ -644,6 +644,8 @@ WHERE j.id=?1 AND j.id<?2 AND (j.conversation_bot_id=?3 OR t.bot_id=?3)
                          {"doneWhen", bounded(scrub.text(effectiveDoneWhen(*woken)), 1600)},
                          {"report", bounded(scrub.text(taskRecords.latestReportText(woken->id)), 8000)}};
         if (woken->hasDestinations()) event["task"]["runResults"] = conversationTurns.taskState(*woken, message, true).at("runResults");
+        if (const auto answer = field(TaskEvents(database).currentEvent(*woken), "userAnswer"); !answer.empty())
+            event["task"]["userAnswer"] = bounded(scrub.text(answer), 8000);
     } else if (const auto asked = conversationTurns.questionWakeTask(message)) {
         Question question{asked->question->target.requestId, asked->question->fields};
         redactQuestion(question, scrub);

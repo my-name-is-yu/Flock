@@ -100,6 +100,8 @@ struct Script final : Model {
     Id cancelTask = 0;
     Id cancelGeneration = 0;
     bool parallel = true;
+    int waitFirstWakes = 0;
+    std::vector<std::string> wakeReasons;
     bool linkedOnly = false;
     bool nativeLinked = false;
     bool nativeGatewayOptionsSeen = false;
@@ -147,6 +149,12 @@ struct Script final : Model {
                       {{"taskId", cancelTask}, {"generation", cancelGeneration}, {"destination", linkedOnly ? nativeChoice : "env-mini"}},
                       "Stop only Mini"}}};
             const auto& turn = input.event.at("turn");
+            if (turn.empty() && input.event.contains("sessionWake") && input.event.contains("task") &&
+                input.event.at("sessionWake").at("reason") != "question") {
+                wakeReasons.push_back(input.event.at("sessionWake").value("reason", ""));
+                if (static_cast<int>(wakeReasons.size()) <= waitFirstWakes)
+                    return {{{"wait_for_event", {{"note", "Check both results again"}, {"checkAgainAfterMinutes", 5}}, "Wait"}}};
+            }
             if (turn.empty() && input.event.contains("sessionWake") && input.event.contains("task") &&
                 input.event.at("sessionWake").at("reason") != "question")
                 return {{{"complete", {{"report", input.event.at("task").value("report", "Done.")}}, "The Session finished"}}};
@@ -354,6 +362,21 @@ void normal(Scenario& fixture) {
           "the original request must contain both outcomes");
     fixture.checkResult(fixture.local, Scenario::result(task, fixture.local), "completed", fixture.model.commit);
     fixture.checkResult(fixture.mini, Scenario::result(task, fixture.mini), "completed", fixture.model.commit);
+}
+
+void settledWorkWaitsForTheBot(Scenario& fixture) {
+    fixture.model.waitFirstWakes = 1;
+    fixture.start();
+    fixture.awaitBothRunning();
+    fixture.local.configure({{"multiStatus", "completed"}});
+    fixture.mini.configure({{"multiStatus", "completed"}});
+    fixture.advanceUntil([](const TaskView& task) { return task.task.state == TaskState::external_waiting; },
+                         "the Bot's wait on settled work should hold the task");
+    fixture.now += 6 * 60;
+    fixture.advanceUntil([](const TaskView& task) { return task.task.state == TaskState::completed; },
+                         "the re-check should wake the Bot for settled work");
+    check(fixture.model.wakeReasons == std::vector<std::string>{"finished", "check_due"},
+          "settled work did not wake the Bot for its result and re-check");
 }
 
 void ordinaryMulti(const Endpoint& local, const Endpoint& mini, const std::filesystem::path& directory) {
@@ -973,6 +996,10 @@ int main(int argc, char** argv) {
             {
                 Scenario fixture(local, mini, directory, commit, "stop");
                 stop(fixture);
+            }
+            {
+                Scenario fixture(local, mini, directory, commit, "settled-wait");
+                settledWorkWaitsForTheBot(fixture);
             }
             ordinaryMulti(local, mini, directory);
             linkedTargetUsesGateway(local, mini, directory);
