@@ -1791,8 +1791,9 @@ std::string settleLearningTask(Fixture& f, Id task, std::string report) {
 }
 
 void failedReviewStepDoesNotAutoComplete() {
-    enum class Review { failed, unrelatedRead, recovered, successful };
-    for (const auto review : {Review::failed, Review::unrelatedRead, Review::recovered, Review::successful}) {
+    enum class Review { failed, unrelatedRead, recovered, successful, blockedSilent, recoveredSilent };
+    for (const auto review :
+         {Review::failed, Review::unrelatedRead, Review::recovered, Review::successful, Review::blockedSilent, Review::recoveredSilent}) {
         Fixture f;
         const auto task = requestLearningTask(f, "Verify the release and its dependency");
         f.reach(task, "running");
@@ -1812,7 +1813,9 @@ void failedReviewStepDoesNotAutoComplete() {
             }
             if (turn.size() == 1) {
                 check(turn.front().at("result").at("ok") == false, "the dependency read did not fail");
-                if (review == Review::recovered) {
+                if (review == Review::blockedSilent || review == Review::recoveredSilent)
+                    check(std::ranges::find(input.tools, "no_reply") == input.tools.end(), "an unresolved review allowed silent closure");
+                if (review == Review::recovered || review == Review::recoveredSilent) {
                     check(TaskIntake(*f.store).submit(f.routing("Release dependency")) == dependency,
                           "the dependency did not become available");
                     return {"find_tasks", {{"taskId", dependency}}, "Retry the dependency check"};
@@ -1821,10 +1824,14 @@ void failedReviewStepDoesNotAutoComplete() {
                 return {"reply", {{"text", "I couldn't verify the dependency."}}, "Report the blocked review"};
             }
             check(turn.back().at("result").at("ok") == true, "the second evidence read failed");
+            if (review == Review::recoveredSilent) {
+                check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "a recovered review did not allow silent closure");
+                return {"no_reply", Json::object(), {}};
+            }
             return {"reply", {{"text", "I finished my review."}}, "Report the review result"};
         };
         f.advanceUntil([&] { return f.task(task).at("state") != "deciding"; }, "the review did not settle");
-        const bool canComplete = review == Review::recovered || review == Review::successful;
+        const bool canComplete = review == Review::recovered || review == Review::successful || review == Review::recoveredSilent;
         check(f.task(task).at("state") == (canComplete ? "completed" : "waiting") &&
                   lastTaskEvent(*f.store, task, "completed").is_null() == !canComplete,
               "the reply settled the task without matching the outcome of its dependency check");

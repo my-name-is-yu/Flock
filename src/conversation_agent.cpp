@@ -278,6 +278,29 @@ std::optional<std::pair<std::string, Json>> wakeEvidenceLookup(const Json& call)
     if (tool == "flock_session_search" || tool == "flock_session_events") return std::pair{tool, args};
     return std::nullopt;
 }
+
+bool wakeEvidenceResolved(Database& database, Id messageId) {
+    std::set<std::pair<std::string, Json>> unresolved;
+    auto steps = database.query("SELECT decision,result FROM conversation_steps WHERE message_id=? AND result IS NOT NULL"
+                                " ORDER BY step",
+                                {messageId});
+    while (steps.next()) {
+        const auto calls = steps.json(0);
+        const auto results = steps.json(1);
+        for (std::size_t i = 0; i < calls.size() && i < results.size(); ++i) {
+            const auto& result = results.at(i);
+            if (result.value("notRun", false)) continue;
+            const auto evidence = wakeEvidenceLookup(calls.at(i));
+            if (!evidence) continue;
+            const auto& outcome = result.contains("result") ? result.at("result") : result;
+            if (outcome.value("ok", false))
+                unresolved.erase(*evidence);
+            else
+                unresolved.insert(*evidence);
+        }
+    }
+    return unresolved.empty();
+}
 }
 
 std::optional<TurnRunner::WorkLearningSource> TurnRunner::wokenLearningSource(const TaskData& task) {
@@ -873,9 +896,34 @@ AND (?=0 OR t.id<?) AND (?='' OR c.scope_key=?) ORDER BY t.id DESC LIMIT ?
     throw ToolError("Unknown tool " + tool + "; use one of the provided tools");
 }
 
-void ConversationTurns::finishTurn(const Message& message, std::string text, const Json& suggestions, ConversationReplyRoute route,
-                                   const conversation::QuestionAnchor* question) {
+bool ConversationTurns::allowsSilentFinish(const Message& message) const {
+    auto sends = database.query(R"SQL(
+SELECT count(*),count(*) FILTER (WHERE json_extract(result,'$[0].effect')='sent')
+FROM conversation_steps WHERE message_id=? AND json_extract(decision,'$[0].tool')='message_bot'
+)SQL",
+                                {message.id});
+    sends.next();
+    const bool sendsSucceeded = sends.number(0) == sends.number(1);
+    const auto wake = message.routing.find("sessionWake");
+    if (wake != message.routing.end()) {
+        if (field(*wake, "reason") != "finished") return false;
+        const auto task = wokenTask(message);
+        const auto report = task ? currentWakeReport(database, *task) : std::nullopt;
+        return sendsSucceeded && report && report->second.status == "completed" && wakeEvidenceResolved(database, message.id);
+    }
+    if (!message.channelScope.empty() || message.routing.contains("sessionOrigin")) return false;
+    return sendsSucceeded && (sends.number(0) > 0 || message.routing.contains("botMessage"));
+}
+
+void ConversationTurns::finishTurn(const Message& message, std::optional<std::string> text, const Json& suggestions,
+                                   ConversationReplyRoute route, const conversation::QuestionAnchor* question) {
     using enum ConversationReplyRoute;
+    if (!text && !allowsSilentFinish(message)) throw ToolError("This turn requires a reply");
+    auto woken = wokenTask(message);
+    const auto reason = woken ? field(message.routing.at("sessionWake"), "reason") : std::string{};
+    const bool reviewed = woken && route == reply && wakeEvidenceResolved(database, message.id);
+    const auto report = reviewed && reason == "finished" ? currentWakeReport(database, *woken) : std::nullopt;
+    const bool completed = report && report->second.status == "completed";
     const bool pendingReceipt = sessionSendReceipts.persistPending(message.id);
     if (route == session_access || route == access || route == channel_access || route == bot_paused) {
         auto pending = database.query(R"SQL(
@@ -893,8 +941,47 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
                                                        {"delivery", "not_accepted"},
                                                        {"error", "The turn ended before the T3 Session message was sent."}})}));
     }
-    auto woken = wokenTask(message);
-    std::set<std::pair<std::string, Json>> unresolvedEvidence;
+    if (woken) {
+        if (completed) {
+            taskRecords.completeWithReport(*woken, report->second.evidence.report, "Nobody asked for more work after the Session finished");
+        } else {
+            const auto note = !reviewed         ? "Flock could not finish reviewing this task."
+                              : reason == "failed"   ? "The Session failed."
+                              : reason == "finished" ? "The Session finished without a readable report for this request."
+                                                     : "This task stopped before its work finished.";
+            waitStorage.wait(*woken, ModelQuestionWait{}, std::string(note) + " Reply with what to do next, or cancel it.");
+            taskRecords.save(*woken);
+        }
+    }
+    const auto close = [&](const Json& replyId) {
+        modelCalls.releaseModelCall(modelCalls.takeReservedConversationCall(message.id));
+        database.exec("UPDATE conversation_turns SET status='done',reply_id=?,silent=? WHERE message_id=?",
+                      {replyId, int{replyId.is_null()}, message.id});
+        database.exec("DELETE FROM conversation_retries WHERE message_id=?", {message.id});
+        turnResults.discardUnpersisted(message.id);
+        if (pendingReceipt) sessionSendReceipts.forgetPending(message.id);
+    };
+    if (!text) {
+        if (message.channelScope.empty()) {
+            auto steps = database.query(
+                "SELECT decision,result FROM conversation_steps WHERE message_id=? AND result IS NOT NULL ORDER BY step", {message.id});
+            while (steps.next()) {
+                const auto calls = steps.json(0);
+                const auto results = steps.json(1);
+                for (std::size_t i = 0; i < calls.size() && i < results.size(); ++i) {
+                    const auto& call = calls.at(i);
+                    const auto& result = results.at(i);
+                    if (field(call, "tool") != "message_bot" || !result.value("ok", false) || field(result, "effect") != "sent" ||
+                        !result.contains("messageId"))
+                        continue;
+                    const auto& args = call.at("args");
+                    journalStorage.journalConversationHandoff(message.bot, message.id, field(args, "botId"),
+                                                              result.at("messageId").get<Id>());
+                }
+            }
+        }
+        return close(nullptr);
+    }
     Json actions = Json::array();
     std::set<Id> touched;
     Json artifacts = Json::array();
@@ -907,21 +994,12 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
         for (std::size_t i = 0; i < results.size(); ++i) {
             const auto& result = results.at(i);
             const bool ok = result.value("ok", false);
-            if (woken && route == reply && i < calls.size() && !result.value("notRun", false))
-                if (const auto evidence = wakeEvidenceLookup(calls.at(i))) {
-                    const auto& outcome = result.contains("result") ? result.at("result") : result;
-                    if (outcome.value("ok", false))
-                        unresolvedEvidence.erase(*evidence);
-                    else
-                        unresolvedEvidence.insert(*evidence);
-                }
             if (result.contains("artifact") && channelStorage.channelToolStatus(message.id, message.bot, result).value("ok", false))
                 artifacts.push_back(result.at("artifact"));
             if (!ok || !result.contains("effect")) continue;
             const auto& call = calls.at(i);
             Json action = {{"tool", call.at("tool")}, {"effect", result.at("effect")}};
             if (action.at("tool") == "message_bot") {
-                // The answer arrives in a later turn, where history is the only record of what was asked.
                 const auto& sent = call.at("args");
                 action["botId"] = sent.at("botId");
                 action["text"] = bounded(secretStorage.redactor(message.bot).text(sent.value("text", std::string{})), 2000);
@@ -935,28 +1013,13 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
             actions.push_back(std::move(action));
         }
     }
-    if (woken) {
-        const auto reason = field(message.routing.at("sessionWake"), "reason");
-        const bool reviewed = route == reply && unresolvedEvidence.empty();
-        const auto report = reviewed && reason == "finished" ? currentWakeReport(database, *woken) : std::nullopt;
-        if (report && report->second.status == "completed") {
-            taskRecords.completeWithReport(*woken, report->second.evidence.report, "Nobody asked for more work after the Session finished");
-        } else {
-            const auto note = !reviewed              ? "Flock could not finish reviewing this task."
-                              : reason == "failed"   ? "The Session failed."
-                              : reason == "finished" ? "The Session finished without a readable report for this request."
-                                                     : "This task stopped before its work finished.";
-            waitStorage.wait(*woken, ModelQuestionWait{}, std::string(note) + " Reply with what to do next, or cancel it.");
-            taskRecords.save(*woken);
-        }
-    }
     if (route == error && !actions.empty()) {
         const bool ja = japanese(message.text);
-        text += ja ? "\n\nこのメッセージで実行済みの操作:" : "\n\nAlready done for this message:";
+        *text += ja ? "\n\nこのメッセージで実行済みの操作:" : "\n\nAlready done for this message:";
         for (const auto& action : actions) {
-            text += "\n- " + field(action, "effect") + ": ";
-            if (action.contains("taskId")) text += requestName(taskRecords.load(action.at("taskId")));
-            if (action.contains("botId")) text += field(action, "botId");
+            *text += "\n- " + field(action, "effect") + ": ";
+            if (action.contains("taskId")) *text += requestName(taskRecords.load(action.at("taskId")));
+            if (action.contains("botId")) *text += field(action, "botId");
         }
     }
     std::optional<Id> linked;
@@ -966,7 +1029,7 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
         linked = *touched.begin();
     const auto scrub = secretStorage.redactor(message.bot);
     const ConversationReplyEntry entry{.replyToMessageId = message.id,
-                                       .text = scrub.text(text),
+                                       .text = scrub.text(*text),
                                        .status = effectStatus(actions),
                                        .route = route,
                                        .taskQuestionMessageId = question ? std::optional{question->messageId} : std::nullopt,
@@ -977,11 +1040,7 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
     if (!message.channelScope.empty() && channelConnectors.messageAuthorized(message.id, message.bot))
         channelDeliveries.reply(message.id, replyId, entry.text, entry.suggestions.is_null() ? Json::array() : entry.suggestions);
     database.exec("UPDATE journal SET task_id=? WHERE id=?", {linked ? Json(*linked) : Json(nullptr), message.id});
-    modelCalls.releaseModelCall(modelCalls.takeReservedConversationCall(message.id));
-    database.exec("UPDATE conversation_turns SET status='done',reply_id=? WHERE message_id=?", {replyId, message.id});
-    database.exec("DELETE FROM conversation_retries WHERE message_id=?", {message.id});
-    turnResults.discardUnpersisted(message.id);
-    if (pendingReceipt) sessionSendReceipts.forgetPending(message.id);
+    close(replyId);
 }
 
 bool ConversationTurns::authorizeTurn(const Message& message) {
@@ -1070,6 +1129,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
     const bool currentPr = shouldVerifyFollowup && gitStorage.gitPrReadyForFollowup(*gitHost, message);
     const auto available = [&] {
         auto offered = tools;
+        if (conversationTurns.allowsSilentFinish(message)) offered.emplace_back("no_reply");
         if (!notification && memoryStorage.canEditFrom(message)) {
             offered.push_back("write_memory");
             offered.push_back("revert_memory_edit");
