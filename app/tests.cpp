@@ -936,7 +936,7 @@ void botCreationCollisionIsRecoverable() {
     BotAccess{store}.setOwner(creator, "Source");
     NotesT3 t3;
     RuntimeOptions options;
-    options.applyBotChange = [&](const BotChange& change) { bots.apply(change); };
+    options.applyBotChange = [&](const BotChange& change, const Json& catalog) { bots.apply(change, catalog); };
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, options);
     int sequence = 0;
     const auto create = [&] {
@@ -973,7 +973,11 @@ void conversationCreatedBotAvatars() {
     BotAccess{store}.setOwner(creator, "Source");
     NotesT3 t3;
     RuntimeOptions options;
-    options.applyBotChange = [&](const BotChange& change) { bots.apply(change); };
+    const Json modelCatalog = Json::array({
+        {{"slug", "runtime-catalog-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"medium"})}},
+    });
+    options.modelCatalog = [&] { return modelCatalog; };
+    options.applyBotChange = [&](const BotChange& change, const Json& catalog) { bots.apply(change, catalog); };
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, options);
     int sequence = 0;
     const auto create = [&](std::string_view target, const Json& avatar) {
@@ -992,6 +996,9 @@ void conversationCreatedBotAvatars() {
     check(create("icon-bot", {{"kind", "icon"}, {"icon", "compass"}, {"color", "#929dee"}}).at("status") == "applied" &&
               stored("icon-bot") == Json{{"kind", "icon"}, {"icon", "compass"}, {"color", "#929dee"}},
           "Conversation creation did not save the requested icon avatar");
+    const auto iconBot = bots.get("icon-bot");
+    check(iconBot.settings.at("model") == "runtime-catalog-slug" && iconBot.settings.at("reasoningEffort") == "medium",
+          "A Bot created through the conversation tool did not receive the catalog default");
     check(create("shape-bot", {{"kind", "shape"}, {"example", "mug"}}).at("status") == "applied" &&
               stored("shape-bot") == Json{{"kind", "shape"}, {"example", "mug"}, {"color", "#acd077"}},
           "A requested shape without a color did not take the color chosen from the Bot ID");
@@ -1215,6 +1222,76 @@ void botProfilesAndAvatars() {
     check(std::string(std::istreambuf_iterator<char>(bigFile), {}) == bigText, "rejected save changed config.json");
 }
 
+void newBotUsesAvailableCatalogDefault() {
+    TemporaryDirectory temp;
+    const auto root = temp.path / "bots";
+    const auto existingConfig = [] {
+        auto config = botConfig("explicit-model-slug");
+        config["reasoningEffort"] = "high";
+        return config;
+    }();
+    createBot(root / "existing", existingConfig, "Existing role", "");
+    Bots bots(root);
+    const auto existingSettings = bots.get("existing").settings;
+    const auto profile = [](std::string name) {
+        return Json{{"name", std::move(name)}, {"avatar", {{"kind", "shape"}, {"example", "sprout"}, {"color", "#69c9ac"}}}};
+    };
+    const Json catalog = Json::array({
+        {{"slug", "catalog-returned-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"low", "medium"})}},
+        {{"slug", "near-match-slug"}, {"displayName", "6.1 Terra Preview"}, {"reasoningEfforts", Json::array({"medium"})}},
+    });
+    const auto firstConversationRequest = [](const Bot& newBot) {
+        const auto firstMessage = newBot.intake("First message");
+        const ModelInput firstConversation{
+            {{"tasks", Json::array()}},
+            {{"kind", "conversation_turn"}, {"text", firstMessage.request}, {"turn", Json::array()}},
+            Json::array(),
+            {},
+            {"reply"},
+            "",
+            firstMessage.config,
+        };
+        return responseRequest(firstConversation);
+    };
+    const auto created = bots.create(profile("Terra default"), std::nullopt, {}, {}, catalog);
+    const auto bot = bots.get(created.at("id").get<std::string>());
+    check(created.at("model") == "catalog-returned-slug" && created.at("reasoningEffort") == "medium" &&
+              bot.settings.at("modelProvider") == "chatgpt" && bot.settings.at("model") == "catalog-returned-slug" &&
+              bot.settings.at("reasoningEffort") == "medium",
+          "a new Bot did not store the unique exact catalog model and advertised medium effort");
+    const auto request = firstConversationRequest(bot);
+    check(request.at("model") == "catalog-returned-slug" && request.at("reasoning") == Json{{"effort", "medium"}},
+          "the new Bot's first conversation request did not use the returned slug and medium reasoning");
+    bots.apply(BotChange{"tool-terra", "Tool-created Terra", "tool-create-request", std::nullopt}, catalog);
+    const auto toolCreatedBot = bots.get("tool-terra");
+    const auto toolRequest = firstConversationRequest(toolCreatedBot);
+    check(toolRequest.at("model") == "catalog-returned-slug" && toolRequest.at("reasoning") == Json{{"effort", "medium"}},
+          "a conversation-created Bot's first request did not use the returned slug and medium reasoning");
+    check(bots.get("existing").settings == existingSettings, "creating a defaulted Bot changed an existing Bot's explicit settings");
+
+    const auto remainsUnconfigured = [&](std::string name, const Json& models) {
+        const auto card = bots.create(profile(std::move(name)), std::nullopt, {}, {}, models);
+        check(!card.contains("model") && !card.contains("reasoningEffort"),
+              "an unresolved catalog match was presented as a configured model");
+    };
+    remainsUnconfigured("Missing Terra", Json::array({
+        {{"slug", "near-match-slug"}, {"displayName", "6.1 Terra Preview"}, {"reasoningEfforts", Json::array({"medium"})}},
+    }));
+    remainsUnconfigured("Ambiguous Terra", Json::array({
+        {{"slug", "first-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"medium"})}},
+        {{"slug", "second-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"medium"})}},
+    }));
+    remainsUnconfigured("Unsupported Terra", Json::array({
+        {{"slug", "unsupported-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"low"})}},
+    }));
+    remainsUnconfigured("Case mismatch", Json::array({
+        {{"slug", "lowercase-slug"}, {"displayName", "6.1 terra"}, {"reasoningEfforts", Json::array({"medium"})}},
+    }));
+    remainsUnconfigured("Invalid slug", Json::array({
+        {{"slug", "not a valid slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"medium"})}},
+    }));
+}
+
 void pullRequestSettings() {
     TemporaryDirectory temp;
     const auto root = temp.path / "bots";
@@ -1284,6 +1361,7 @@ int main() {
         botCreationCollisionIsRecoverable();
         conversationCreatedBotAvatars();
         botProfilesAndAvatars();
+        newBotUsesAvailableCatalogDefault();
         pullRequestSettings();
         savedSettingsStayReadableUnderARestrictiveUmask();
     } catch (const std::exception& error) {

@@ -219,7 +219,7 @@ void creationRecoversWithOriginalOwner(const std::filesystem::path& path, bool p
     bool failing = true;
     int attempts = 0;
     options.reconcileBotCreation = [&](const BotChange& change) { return publishedKey == change.requestKey; };
-    options.applyBotChange = [&](const BotChange& change) {
+    options.applyBotChange = [&](const BotChange& change, const Json&) {
         sqlite3* connection = nullptr;
         const auto opened = sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr);
         std::unique_ptr<sqlite3, decltype(&sqlite3_close)> checkDb(connection, sqlite3_close);
@@ -290,7 +290,7 @@ void exercise(const std::filesystem::path& dir) {
     Adapter t3;
     std::vector<BotChange> applied;
     RuntimeOptions options;
-    options.applyBotChange = [&](const BotChange& change) { applied.push_back(change); };
+    options.applyBotChange = [&](const BotChange& change, const Json&) { applied.push_back(change); };
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, options);
     unsigned message = 0;
     auto turn = [&](std::string name, Json args = Json::object(), std::string text = "acknowledged") {

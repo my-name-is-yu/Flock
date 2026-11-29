@@ -322,8 +322,14 @@ CallOutcome TurnRunner::executeConversationBotChange(const Message& message, int
             constexpr int maxCreationAttempts = 4;
             auto retries = database.query("SELECT failures FROM conversation_retries WHERE message_id=?", {id});
             const bool exhausted = retries.next() && retries.number(0) >= maxCreationAttempts - 1;
+            const Json modelCatalog = ctx.applyBotChange && ctx.modelCatalog ? ctx.modelCatalog() : Json::array();
+            const ApplyBotChange apply = ctx.applyBotChange
+                                             ? ApplyBotChange{[&](const BotChange& change) {
+                                                   ctx.applyBotChange(change, modelCatalog);
+                                               }}
+                                             : ApplyBotChange{};
             const auto changeId = botAccess.applyBotChange(message.bot, actor, target, name, std::move(avatar), id, step,
-                                                           ctx.applyBotChange, exhausted ? &ctx.reconcileBotCreation : nullptr);
+                                                           apply, exhausted ? &ctx.reconcileBotCreation : nullptr);
             Transaction completed(database.db);
             policyApprovals.consumePolicyApproval(key);
             turnResults.save(id, step, Json::array({Json{{"ok", true}, {"changeId", changeId}, {"status", "applied"}}}));

@@ -18,7 +18,8 @@ struct ConversationCallContext {
     T3& t3;
     const std::function<Seconds()>& clock;
     GitHost* gitHost;
-    const ApplyBotChange& applyBotChange;
+    const ApplyBotChangeWithModelCatalog& applyBotChange;
+    const std::function<Json()>& modelCatalog;
     const ReconcileBotCreation& reconcileBotCreation;
     const IntakeResolver& intake;
     const PeerResolver& peers;

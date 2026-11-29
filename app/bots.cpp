@@ -495,9 +495,28 @@ Json createdBotAvatar(const BotChange& change) {
     const auto& [kind, preset, color] = *change.avatar;
     return {{"kind", kind}, {kind == "shape" ? "example" : "icon", preset}, {"color", color.value_or(derivedColor)}};
 }
+
+std::optional<Json> defaultNewBotRunSettings(const Json& catalog) {
+    if (!catalog.is_array()) return std::nullopt;
+    const Json* match = nullptr;
+    for (const auto& model : catalog) {
+        if (!model.is_object()) continue;
+        const auto displayName = model.find("displayName");
+        if (displayName == model.end() || !displayName->is_string() || *displayName != "6.1 Terra") continue;
+        if (match) return std::nullopt;
+        match = &model;
+    }
+    if (!match) return std::nullopt;
+    const auto slug = match->find("slug");
+    const auto efforts = match->find("reasoningEfforts");
+    if (slug == match->end() || !slug->is_string() || !validPlainId(slug->get_ref<const std::string&>()) ||
+        efforts == match->end() || !efforts->is_array() || std::find(efforts->begin(), efforts->end(), "medium") == efforts->end())
+        return std::nullopt;
+    return Json{{"modelProvider", "chatgpt"}, {"model", *slug}, {"reasoningEffort", "medium"}};
+}
 }
 
-void Bots::apply(const BotChange& change) try {
+void Bots::apply(const BotChange& change, const Json& modelCatalog) try {
     if (!validBotId(change.target) || !validBotId(change.requestKey)) throw Conflict("Invalid Bot creation request");
     const auto name = validatedBotName({{"name", change.name}});
     const auto avatar = createdBotAvatar(change);
@@ -522,7 +541,8 @@ void Bots::apply(const BotChange& change) try {
     const auto staging = directory_ / (".create-" + change.requestKey);
     if (!std::filesystem::create_directory(staging) && (std::filesystem::is_symlink(staging) || !std::filesystem::is_directory(staging)))
         throw Conflict("Invalid Bot staging directory");
-    const Json config{{"name", name}, {"role", "custom"}, {"creationRequest", change.requestKey}, {"avatar", avatar}};
+    Json config{{"name", name}, {"role", "custom"}, {"creationRequest", change.requestKey}, {"avatar", avatar}};
+    if (const auto defaults = defaultNewBotRunSettings(modelCatalog)) config.update(*defaults);
     writeAtomic(staging / "config.json", config.dump(2) + "\n");
     if (!writeNewFile(reservation, change.requestKey) && readText(reservation, 128) != change.requestKey)
         throw Conflict("This Bot ID has already been used");
@@ -538,7 +558,7 @@ void Bots::apply(const BotChange& change) try {
 }
 
 Json Bots::create(const Json& profile, const std::optional<AvatarImage>& image, const PublishOwnedBot& publishOwned,
-                  const RememberProject& rememberProject) {
+                  const RememberProject& rememberProject, const Json& modelCatalog) {
     if (!profile.is_object()) throw Conflict("Profile must be an object");
     const auto name = validatedBotName(profile);
     std::string role = "custom";
@@ -570,6 +590,7 @@ Json Bots::create(const Json& profile, const std::optional<AvatarImage>& image, 
             config["environmentId"] = profile.at("environmentId");
             config["projectId"] = profile.at("projectId");
         }
+        if (const auto defaults = defaultNewBotRunSettings(modelCatalog)) config.update(*defaults);
         saveProfile(staging, config, image ? &*image : nullptr);
         const auto starter = roleStarterSoul(role);
         if (!starter.empty()) writeAtomic(staging / "SOUL.md", starter);

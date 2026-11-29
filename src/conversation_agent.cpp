@@ -1086,9 +1086,9 @@ bool ConversationTurns::authorizeTurn(const Message& message) {
 }
 
 void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, const std::function<Seconds()>& clock,
-                         const BotTools& settings, GitHost* gitHost, const ApplyBotChange& applyBotChange,
-                         const ReconcileBotCreation& reconcileBotCreation, const IntakeResolver& intake, const PeerResolver& peers,
-                         std::stop_token shutdown) {
+                         const BotTools& settings, GitHost* gitHost, const ApplyBotChangeWithModelCatalog& applyBotChange,
+                         const std::function<Json()>& modelCatalog, const ReconcileBotCreation& reconcileBotCreation,
+                         const IntakeResolver& intake, const PeerResolver& peers, std::stop_token shutdown) {
     Message message;
     {
         std::lock_guard lock(database.mutex);
@@ -1416,6 +1416,7 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                                                       .clock = clock,
                                                       .gitHost = gitHost,
                                                       .applyBotChange = applyBotChange,
+                                                      .modelCatalog = modelCatalog,
                                                       .reconcileBotCreation = reconcileBotCreation,
                                                       .intake = intake,
                                                       .peers = peers,

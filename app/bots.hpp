@@ -42,10 +42,10 @@ public:
     std::string initialMemory(std::string_view id) const;
     std::vector<PeerBot> peers(Store&, std::string_view id) const;
     Json cards() const;
-    void apply(const BotChange&);
+    void apply(const BotChange&, const Json& modelCatalog = Json::array());
     bool reconcileCreation(const BotChange&);
     Json create(const Json& profile, const std::optional<AvatarImage>& image = std::nullopt, const PublishOwnedBot& publishOwned = {},
-                const RememberProject& rememberProject = {});
+                const RememberProject& rememberProject = {}, const Json& modelCatalog = Json::array());
     Json updateProfile(std::string_view id, const Json& profile, const std::optional<AvatarImage>& image = std::nullopt);
     Json updateRunSettings(Store&, std::string_view id, const Json& settings, Seconds now, const ScheduleReporter&,
                            const Json& modelCatalog = Json::array(), const Person* editor = nullptr);

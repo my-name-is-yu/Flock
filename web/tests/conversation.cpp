@@ -1311,7 +1311,7 @@ void conversationBotSetup(const std::filesystem::path& directory) {
     } model;
     FixedT3 t3;
     RuntimeOptions options;
-    options.applyBotChange = [&](const BotChange& change) { bots.apply(change); };
+    options.applyBotChange = [&](const BotChange& change, const Json& catalog) { bots.apply(change, catalog); };
     options.intake = [&](std::string_view id, std::string_view text) { return bots.get(id).intake(text); };
     Runtime runtime(store, model, t3, [&](auto id) { return id == "release" ? std::string{} : bots.soul(id); }, options);
     model.change = {"request_bot_change", {{"operation", "create_bot"}, {"targetBotId", "reviewer"}, {"name", "Review team"}}, ""};
