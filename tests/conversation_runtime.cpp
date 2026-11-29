@@ -728,9 +728,10 @@ void personCanCloseAWaitingTask() {
     f.reach(color, "waiting");
     f.model.onResult = {};
     f.script("もう決めたので完了で", {[color](const ModelInput& input) {
-                 return Decision{"complete",
-                                 {{"taskId", color}, {"generation", listed(input, color).at("generation")}, {"report", "The person decided"}},
-                                 {}};
+                 return Decision{
+                     "complete",
+                     {{"taskId", color}, {"generation", listed(input, color).at("generation")}, {"report", "The person decided"}},
+                     {}};
              }});
     f.receive("close-waiting", "もう決めたので完了で");
     check(f.lastTurn()[0]["result"]["ok"] == true && f.task(color).at("state") == "completed" && f.task(color).at("wait").is_null(),
