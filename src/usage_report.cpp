@@ -159,7 +159,7 @@ WHERE kind='conversation_reply' AND reply_to_message_id IS NOT NULL GROUP BY rep
     // replaces the Run ID in runs, so only its receipt keeps the earlier Run, attributed to the message that sent it.
     std::set<std::tuple<std::string, std::string, std::string>> seenRuns;
     auto sends = database_.query(R"SQL(
-SELECT message_id,environment,thread,run,wake_on_end,notified,run_finished FROM session_message_waits ORDER BY rowid
+SELECT message_id,environment,thread,run,wake_on_end,notified,wake_skipped FROM session_message_waits ORDER BY rowid
 )SQL");
     while (sends.next()) {
         auto* request = requestFor(sends.number(0));
@@ -168,7 +168,7 @@ SELECT message_id,environment,thread,run,wake_on_end,notified,run_finished FROM 
         const bool wakeOnEnd = sends.number(4) != 0;
         // A wake that is still expected means the request has more turns to come.
         if (wakeOnEnd && sends.number(5) == 0) request->running = true;
-        if (!wakeOnEnd && sends.number(6) != 0) ++request->skippedSessionWakes;
+        if (sends.number(6) != 0) ++request->skippedSessionWakes;
     }
     auto runs = database_.query(R"SQL(
 SELECT t.source_message_id,r.environment_id,r.thread_id,r.run_id FROM runs r JOIN tasks t ON t.id=r.task_id
@@ -194,7 +194,7 @@ WHERE t.source_message_id IS NOT NULL AND r.cancelled_before_start=0 ORDER BY r.
     for (const auto& [id, request] : requests) {
         const auto state = request.running ? "running" : request.waiting ? "waiting" : "done";
         Json completion = nullptr;
-        if (!request.running && request.lastReplyAt) completion = std::max<Seconds>(0, *request.lastReplyAt - request.startedAt);
+        if (!request.running && !request.waiting && request.lastReplyAt) completion = std::max<Seconds>(0, *request.lastReplyAt - request.startedAt);
         // Token totals are reported only when every model call recorded its usage; a partial sum would understate cost.
         const bool tokensKnown = request.modelCalls > 0 && request.usageMissing == 0;
         Json row = {{"messageId", id},

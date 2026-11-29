@@ -3231,7 +3231,7 @@ Json requestUsage(Store& store, Id message) {
 }
 
 void informationOnlySessionMessageSkipsTheEndWake() {
-    for (const std::string reason : {"finished", "failed", "waiting_for_person"})
+    for (const std::string reason : {"finished", "failed", "unknown", "waiting_for_person"})
         for (const bool wakeOnFinish : {true, false}) {
             Fixture f;
             f.model.usage = {{"input_tokens", 100}, {"output_tokens", 10}, {"input_tokens_details", {{"cached_tokens", 40}}}, {"wallMs", 5}};
@@ -3321,6 +3321,17 @@ void usageReportKeepsRequestsWithAnExpectedWakeRunning() {
     const auto finished = requestUsage(*f.store, message);
     check(finished.at("state") == "done" && finished.at("turns") == 2 && !finished.at("completionSeconds").is_null(),
           "the request did not finish after its Session wake");
+
+    f.script("Write the summary",
+             {[](const ModelInput&) { return Decision{"start_task", {{"request", "Write the summary"}}, "Start it"}; }, say("Started.")});
+    const auto asked = f.receive("waiting-task-usage", "Write the summary").at("messageId").get<Id>();
+    const auto id = TaskList(*f.store).tasks("alpha").at(0).task.id;
+    f.askInSession(id, "Which account should be used?");
+    f.reach(id, "waiting");
+    f.tick(4);
+    const auto waiting = requestUsage(*f.store, asked);
+    check(waiting.at("state") == "waiting" && waiting.at("completionSeconds").is_null(),
+          "a request whose Task waits for a person reported a completion time");
 }
 
 void turnsKeepOneToolCatalog() {
@@ -3347,7 +3358,7 @@ void turnsKeepOneToolCatalog() {
         check(sorted(input.catalog) == catalog, "the tool catalog changed between turns");
         for (const auto& tool : input.catalog) {
             const bool callable = std::ranges::find(input.tools, tool) != input.tools.end();
-            check(callable != std::ranges::count(unavailable(input), Json(tool)) > 0,
+            check(callable != (std::ranges::count(unavailable(input), Json(tool)) > 0),
                   "event.unavailableTools did not name exactly the tools the turn cannot call");
         }
     }

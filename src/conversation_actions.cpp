@@ -1019,6 +1019,7 @@ void SessionMessageStorage::wakeSessionMessages(T3& t3, std::stop_token shutdown
         if (!sqlite3_changes(database.db)) continue;
         // A message sent only to share information ends without another model call unless its Run needs a person.
         if (!wait.wakeOnEnd && reason != "waiting_for_person") {
+            database.exec("UPDATE session_message_waits SET wake_skipped=1 WHERE rowid=?", {wait.key});
             transaction.commit();
             continue;
         }
