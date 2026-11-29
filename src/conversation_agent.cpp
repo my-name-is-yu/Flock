@@ -262,6 +262,45 @@ std::optional<std::pair<Id, RunReportEntry>> currentWakeReport(Database& databas
         return std::nullopt;
     return std::pair{id, std::move(report)};
 }
+
+std::optional<std::pair<std::string, Json>> wakeEvidenceLookup(const Json& call) {
+    const auto tool = field(call, "tool");
+    const auto& args = call.at("args");
+    if (!args.is_object()) return std::nullopt;
+    if (tool == "find_tasks") {
+        auto task = args.value("taskId", Json{});
+        if (!task.is_null()) return std::pair{tool, Json{{"taskId", std::move(task)}}};
+        auto query = args.value("query", Json{});
+        if (query.is_null() || (query.is_string() && !conversation_storage::hasText(query.get_ref<const std::string&>()))) query = "";
+        return std::pair{tool, Json{{"query", std::move(query)}, {"before", std::max<Id>(0, integer(args, "before"))}}};
+    }
+    if (tool == "read_result" && args.contains("messageId")) return std::pair{tool, args.at("messageId")};
+    if (tool == "flock_session_search" || tool == "flock_session_events") return std::pair{tool, args};
+    return std::nullopt;
+}
+
+bool wakeEvidenceResolved(Database& database, Id messageId) {
+    std::set<std::pair<std::string, Json>> unresolved;
+    auto steps = database.query("SELECT decision,result FROM conversation_steps WHERE message_id=? AND result IS NOT NULL"
+                                " ORDER BY step",
+                                {messageId});
+    while (steps.next()) {
+        const auto calls = steps.json(0);
+        const auto results = steps.json(1);
+        for (std::size_t i = 0; i < calls.size() && i < results.size(); ++i) {
+            const auto& result = results.at(i);
+            if (result.value("notRun", false)) continue;
+            const auto evidence = wakeEvidenceLookup(calls.at(i));
+            if (!evidence) continue;
+            const auto& outcome = result.contains("result") ? result.at("result") : result;
+            if (outcome.value("ok", false))
+                unresolved.erase(*evidence);
+            else
+                unresolved.insert(*evidence);
+        }
+    }
+    return unresolved.empty();
+}
 }
 
 std::optional<TurnRunner::WorkLearningSource> TurnRunner::wokenLearningSource(const TaskData& task) {
@@ -870,7 +909,7 @@ FROM conversation_steps WHERE message_id=? AND json_extract(decision,'$[0].tool'
         if (field(*wake, "reason") != "finished") return false;
         const auto task = wokenTask(message);
         const auto report = task ? currentWakeReport(database, *task) : std::nullopt;
-        return sendsSucceeded && report && report->second.status == "completed";
+        return sendsSucceeded && report && report->second.status == "completed" && wakeEvidenceResolved(database, message.id);
     }
     if (!message.channelScope.empty() || message.routing.contains("sessionOrigin")) return false;
     return sendsSucceeded && (sends.number(0) > 0 || message.routing.contains("botMessage"));
@@ -882,7 +921,8 @@ void ConversationTurns::finishTurn(const Message& message, std::optional<std::st
     if (!text && !allowsSilentFinish(message)) throw ToolError("This turn requires a reply");
     auto woken = wokenTask(message);
     const auto reason = woken ? field(message.routing.at("sessionWake"), "reason") : std::string{};
-    const auto report = woken && route == reply && reason == "finished" ? currentWakeReport(database, *woken) : std::nullopt;
+    const bool reviewed = woken && route == reply && wakeEvidenceResolved(database, message.id);
+    const auto report = reviewed && reason == "finished" ? currentWakeReport(database, *woken) : std::nullopt;
     const bool completed = report && report->second.status == "completed";
     const bool pendingReceipt = sessionSendReceipts.persistPending(message.id);
     if (route == session_access || route == access || route == channel_access || route == bot_paused) {
@@ -905,7 +945,7 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
         if (completed) {
             taskRecords.completeWithReport(*woken, report->second.evidence.report, "Nobody asked for more work after the Session finished");
         } else {
-            const auto note = route != reply         ? "Flock could not finish reviewing this task."
+            const auto note = !reviewed         ? "Flock could not finish reviewing this task."
                               : reason == "failed"   ? "The Session failed."
                               : reason == "finished" ? "The Session finished without a readable report for this request."
                                                      : "This task stopped before its work finished.";
@@ -953,12 +993,14 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
         const auto results = steps.json(1);
         for (std::size_t i = 0; i < results.size(); ++i) {
             const auto& result = results.at(i);
+            const bool ok = result.value("ok", false);
             if (result.contains("artifact") && channelStorage.channelToolStatus(message.id, message.bot, result).value("ok", false))
                 artifacts.push_back(result.at("artifact"));
-            if (!result.value("ok", false) || !result.contains("effect")) continue;
-            Json action = {{"tool", calls.at(i).at("tool")}, {"effect", result.at("effect")}};
+            if (!ok || !result.contains("effect")) continue;
+            const auto& call = calls.at(i);
+            Json action = {{"tool", call.at("tool")}, {"effect", result.at("effect")}};
             if (action.at("tool") == "message_bot") {
-                const auto& sent = calls.at(i).at("args");
+                const auto& sent = call.at("args");
                 action["botId"] = sent.at("botId");
                 action["text"] = bounded(secretStorage.redactor(message.bot).text(sent.value("text", std::string{})), 2000);
                 if (result.contains("messageId")) action["messageId"] = result.at("messageId");
