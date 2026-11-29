@@ -22,8 +22,9 @@ using flockv0::test::TemporaryDirectory;
 
 namespace {
 // Regression property for 76dd381 and 6d8d719: the address for other computers was compared as text, so spellings of a
-// loopback or wildcard address such as 127.1, 0x7f.0.0.1, 2130706433 or ::ffff:127.0.0.1 were saved. Every spelling
-// of 127/8, 0.0.0.0, ::, ::1 or an IPv4-mapped address must be refused, and routable private addresses kept.
+// loopback or wildcard address such as 127.1, 0x7f.0.0.1, 2130706433 or ::ffff:127.0.0.1 were saved. Every spelling a
+// browser reads as 0/8 or 127/8, every address in ::/64 and every name for localhost must be refused, and routable
+// private addresses kept.
 std::string ipv4Spelling(Gen& gen, std::uint32_t address) {
     const auto part = [&](std::uint32_t value) {
         switch (gen.range(0, 2)) {
@@ -93,20 +94,24 @@ void remoteAddressRefusesEveryLoopbackSpelling() {
     };
     forAll("remote address refuses loopback spellings", 1500, [&](Gen& gen) {
         std::string address;
-        switch (gen.range(0, 5)) {
-        case 0: address = ipv4Spelling(gen, 0x7f000000u | static_cast<std::uint32_t>(gen.range(0, 0xffffff))); break;
-        case 1: address = ipv4Spelling(gen, 0); break;
-        case 2: address = ipv6Spelling(gen, {0, 0, 0, 0, 0, 0, 0, 1}); break;
-        case 3: address = ipv6Spelling(gen, {0, 0, 0, 0, 0, 0, 0, 0}); break;
+        const auto v4 = static_cast<std::uint32_t>(gen.range(0, 0xffffffffLL));
+        const auto high = static_cast<std::uint16_t>(v4 >> 16), low = static_cast<std::uint16_t>(v4);
+        switch (gen.range(0, 7)) {
+        case 0: address = ipv4Spelling(gen, 0x7f000000u | (v4 & 0xffffff)); break;
+        case 1: address = ipv4Spelling(gen, v4 & 0xffffff); break; // 0/8
+        case 2: address = ipv6Spelling(gen, {0, 0, 0, 0, 0, 0, 0, static_cast<std::uint16_t>(gen.range(0, 1))}); break;
+        case 3: address = ipv6Spelling(gen, {0, 0, 0, 0, 0, 0xffff, high, low}, gen.chance(0.5)); break; // mapped
+        case 4: address = ipv6Spelling(gen, {0, 0, 0, 0, 0, 0, high, low}, gen.chance(0.5)); break;      // compatible
+        case 5: address = ipv6Spelling(gen, {0, 0, 0, 0, 0xffff, 0, high, low}, gen.chance(0.5)); break; // translated
+        case 6: address = ipv4Spelling(gen, 0x7f000000u | (v4 & 0xffffff)) + "."; break;
         default: {
-            const auto v4 = static_cast<std::uint32_t>(gen.range(0, 0xffffffffLL));
-            address = ipv6Spelling(gen, {0, 0, 0, 0, 0, 0xffff, static_cast<std::uint16_t>(v4 >> 16), static_cast<std::uint16_t>(v4)},
-                                   gen.chance(0.5));
+            static const std::vector<std::string> names = {"localhost", "LocalHost", "localhost.", "mini.localhost", "MINI.LOCALHOST."};
+            address = gen.pick(names);
             break;
         }
         }
         gen.note("address", address);
-        check(!accepted(address), "A loopback, wildcard or IPv4-mapped spelling was saved as the address for other computers");
+        check(!accepted(address), "An address no other computer can reach was saved as the address for other computers");
     });
     forAll("remote address keeps private addresses", 500, [&](Gen& gen) {
         std::string address;
@@ -124,6 +129,10 @@ void remoteAddressRefusesEveryLoopbackSpelling() {
         gen.note("address", address);
         check(accepted(address), "A routable private address was refused");
     });
+    // A browser cannot open these hosts, so they are refused; a name that does not resolve yet may be a Tailscale name.
+    for (const auto* address : {"256.0.0.1", "1.2.3.4.5", "1..2", "0x100000000", "1.2.3.4.0x", "::g"})
+        check(!accepted(address), std::string("An address no browser opens was saved: ") + address);
+    check(accepted("mini.example.ts.net") && accepted("0x0a.1.2.3"), "A reachable spelling was refused");
 }
 
 }
