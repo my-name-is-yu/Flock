@@ -85,8 +85,22 @@ void runtime::TaskDecisions::launch(const TaskData& task, const Json& event, con
 }
 
 bool runtime::TaskDecisions::answerSessionQuestion(const TaskData& task, const Json& event) {
-    if (!task.activeRun || !task.question || task.question->fields.size() != 1) return false;
+    if (!task.activeRun || !task.question) return false;
     const auto& question = *task.question;
+    if (event.contains("botAnswers")) {
+        if (field(event, "requestId") != question.target.requestId) return false;
+        const Json args{{"requestId", question.target.requestId},
+                        {"answers", sessionQuestionAnswers(question.fields, event.at("botAnswers"))}};
+        return updates.change(task, [&](TaskData& current) {
+            if (!current.actionId.empty() || !current.question || current.question->target.requestId != question.target.requestId)
+                return false;
+            updates.consumeEvent(current);
+            const auto action = actionId();
+            updates.recordDecision(current, event, {{"answer_session_question", args, field(event, "reason")}}, action);
+            return dispatch.queueAction(current, action, CommandTool::answer_session_question, "", args, event);
+        });
+    }
+    if (question.fields.size() != 1) return false;
     const auto& asked = question.fields.front();
     // The person picks from the labels Flock showed, and the Session expects the option's value.
     auto answer = event.at("userAnswer").get<std::string>();
@@ -123,6 +137,14 @@ void runtime::TaskDecisions::handle(const TaskData& task, const Json& event, con
             updates.consumeEvent(current);
             if (launchDefaults && tool == CommandTool::delegate) applyLaunchDefaults(current, *launchDefaults);
             return dispatch.queueAction(current, action, tool, "Continue this Flock task.", decision.args, event);
+        }
+        if (kind == "question" && current.question && current.activeRun && current.sourceMessageId) {
+            updates.consumeEvent(current);
+            conversationTurns.enqueueTaskWake(
+                *current.sourceMessageId,
+                {current.activeRun->environmentId, current.activeRun->ref.threadId, "", "question", 0, current.id},
+                event.at("id").get<Id>());
+            return true;
         }
         if (kind == "question" && current.question && current.question->fields.size() == 1 && !event.contains("userAnswer")) {
             // Show the Session's own question to the person. Their answer goes back to the Session.

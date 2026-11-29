@@ -568,7 +568,10 @@ void taskUpdates(const std::filesystem::path& database) {
                                      .options = {{"Preview", "preview"}, {"Production", "production"}}}};
         return observed;
     };
-    model.decideNext = [](const ModelInput&) -> Decision { return reply("Unexpected turn"); };
+    model.decideNext = [](const ModelInput& input) -> Decision {
+        if (input.event.contains("sessionWake")) return {"no_reply", Json::object(), {}};
+        return reply("Unexpected turn");
+    };
     const auto target = channelPolicyTarget({channel, "workspace", "", ""});
     policyRules.setMode(root, "supervised");
     policyRules.changeRule(root, RuleKind::ask, Action::channel_post, target, true);
@@ -775,7 +778,8 @@ void taskQuestionChoices(const std::filesystem::path& database) {
         return observed;
     };
     model.decideNext = [](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake")) return reply("Noted.");
+        if (input.event.contains("sessionWake"))
+            return input.event.at("sessionWake").at("reason") == "question" ? Decision{"no_reply", Json::object(), {}} : reply("Noted.");
         if (input.event.at("turn").empty()) return {"start_task", {{"request", input.event.at("text")}}, {}};
         return reply("Task started.");
     };

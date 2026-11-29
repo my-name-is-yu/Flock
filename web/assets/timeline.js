@@ -490,6 +490,7 @@ function eventCard(event, context, place, report, dmLink, sender) {
       failed: `Work stopped before finishing in ${name}`,
       interrupted: `Work was interrupted in ${name}`,
       waiting_for_person: `Work in ${name} needs your input`,
+      question: `Work in ${name} asked a question`,
       unknown: `Flock couldn’t check the status of work in ${name}`,
       check_due: `Time to check on work in ${name}`,
     };

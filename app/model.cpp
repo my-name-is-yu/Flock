@@ -174,6 +174,15 @@ Json toolSchema(const std::string& name, const ModelInput& input) {
         text("environment", "A name or environmentId from task.environments. Omit when unchanged.", false);
         text("projectId", "The exact projectId from the chosen environment's projects. Omit when unchanged.", false);
         integer("sourceResultMessageId", "A result of this task's current revision that the change refers to.");
+    } else if (name == "answer_session_question") {
+        description = "Answer the open question from this task's Session in event.task.question. Give each field id an option value, "
+                      "your own text where the field allows it, or a list of values for a field that takes several.";
+        integer("taskId", "The task in event.task.", true);
+        fields["answers"] = {{"type", "object"},
+                             {"description", "Answers keyed by field id."},
+                             {"additionalProperties",
+                              {{"anyOf", Json::array({{{"type", "string"}}, {{"type", "array"}, {"items", {{"type", "string"}}}}})}}}};
+        required.emplace_back("answers");
     } else if (name == "answer_task_question") {
         description = "Answer a task's open user_question with the user's answer.";
         integer("taskId", "The task that asked.", true);
@@ -568,6 +577,11 @@ open a pull request with the git tools and wait_for_event, send more work with s
 person what you need. If you reply or finish silently, Flock completes the task when the current Run succeeded,
 has a readable report for the current request, and any failed evidence lookups were resolved.
 Otherwise the task stays open for your person to decide what to do next.
+When event.sessionWake.reason is question, the task's Session is asking event.task.question. Answer it with
+answer_session_question when the request, Role, memory, or history settle the answer. Otherwise use no_reply, and
+Flock shows the question to your person and passes their answer to the Session. Reply only to add context the question
+lacks. event.task.rejection says why the Session did not accept an earlier answer, and event.task.userAnswer holds your
+person's answer when it did not match the fields.
 When no_reply is offered and there is no new result, failure, or question to tell the person about, use it to end the turn
 without posting. A completed task's result remains available to the person.
 

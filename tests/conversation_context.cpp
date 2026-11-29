@@ -382,6 +382,7 @@ void sessionQuestionReachesThePerson() {
     std::vector<std::string> reasons;
     f.bot.conversation = [&](const ModelInput& input) -> Decision {
         if (input.event.contains("sessionWake")) reasons.push_back(input.event.at("sessionWake").at("reason"));
+        if (reasons.size() == 1 && reasons.back() == "question") return {"no_reply", Json::object(), {}};
         return {"reply", {{"text", "Noted"}}, "Tell the person"};
     };
     f.ticks(3);
@@ -391,12 +392,12 @@ void sessionQuestionReachesThePerson() {
     f.ticks(3);
     const auto asked = Tasks(*f.store).task(task);
     require(asked.wait && asked.wait->reason() == WaitReason::user_question && asked.wait->text == "Which format?" &&
-                f.t3.commands.size() == 1 && reasons.empty(),
+                f.t3.commands.size() == 1 && reasons == std::vector<std::string>{"question"},
             "a Session question did not reach the person as the Session asked it");
     f.t3.finish("run-1", "Used the default format");
     f.ticks(3);
     f.runtime->runConversations();
-    require(reasons == std::vector<std::string>{"finished"} && Tasks(*f.store).task(task).task.state == TaskState::completed &&
+    require(reasons == std::vector<std::string>{"question", "finished"} && Tasks(*f.store).task(task).task.state == TaskState::completed &&
                 f.t3.commands.size() == 1,
             "the finished Run did not wake the conversation and close the task");
 }

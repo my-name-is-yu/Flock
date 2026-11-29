@@ -180,6 +180,7 @@ struct Script : Model {
 struct SimulatedT3 : T3 {
     std::mutex stateMutex;
     std::function<void(const Command&)> beforeSend;
+    bool rejectNextAnswer = false;
     std::function<void(const RunRef&)> beforeObserve;
     std::vector<Command> sent, reconciled;
     std::vector<std::pair<std::string, std::string>> interrupted;
@@ -253,6 +254,8 @@ struct SimulatedT3 : T3 {
         {
             std::lock_guard lock(stateMutex);
             sent.push_back(command);
+            if (command.tool == CommandTool::answer_session_question && std::exchange(rejectNextAnswer, false))
+                return {.kind = Delivery::Kind::NotAccepted, .detail = "Choose one of the listed regions", .definitelyUnsent = true};
             check(!command.actionId.empty(), "T3 received work without a request ID");
             check(command.authGeneration == login, "a dispatched instruction lacks its authentication generation");
             const auto suffix = std::to_string(sent.size());
@@ -628,6 +631,52 @@ void questionAnswerReachesTheBotBeforeContinuingWork() {
     check(f.t3.sent.back().target.threadId == "session-1" && f.t3.sent.back().instruction.find("as CSV") != std::string::npos &&
               f.conversationMessage(added["messageId"]).contains("instructionDeliveredAt"),
           "continuation lost the additional instruction");
+}
+
+void sessionQuestionsReachTheBotFirst() {
+    Fixture f;
+    f.script("Measure the build", {start()});
+    f.receive("measure", "Measure the build");
+    const Id id = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
+    Json woken;
+    std::vector<std::string> tools;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
+        woken = input.event;
+        tools = input.tools;
+        return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, "The Role names the account"};
+    };
+    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Bot's answer did not reach the Session");
+    check(woken.at("sessionWake").at("reason") == "question" &&
+              woken.at("task").at("question").dump().find("Which account should be used?") != std::string::npos &&
+              std::ranges::find(tools, "answer_session_question") != tools.end(),
+          "the Session question did not wake the Bot with the question");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == Json{{"answer", "beta"}} &&
+              f.task(id).at("wait").is_null(),
+          "the Bot's answer was not sent or the person was asked anyway");
+
+    f.askInSession(id, "Which region?", {"east", "west"});
+    f.t3.rejectNextAnswer = true;
+    std::vector<Json> wakes;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (input.event.at("turn").empty()) wakes.push_back(input.event.at("task"));
+        if (wakes.size() == 1 && input.event.at("turn").empty())
+            return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "north"}}}}, {}};
+        if (wakes.size() == 1) return Decision{"no_reply", Json::object(), {}};
+        return Decision{"reply", {{"text", "Which region should I use?"}}, {}};
+    };
+    f.reach(id, "waiting");
+    const auto wait = f.task(id).at("wait");
+    check(wakes.size() == 2 && !wakes[0].contains("rejection") && wakes[1].value("rejection", "") == "Choose one of the listed regions",
+          "the Bot was not woken again after its answer was refused");
+    check(wait.at("reason") == "user_question" && wait.at("choices") == Json::array({"east", "west"}),
+          "the question the Bot passed on did not reach the person");
+    f.script("west", {answer(id)});
+    f.receive("region", "west", wait.at("messageId").get<Id>());
+    f.advanceUntil([&] { return f.t3.sent.size() == 4; }, "the person's answer did not reach the Session");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == Json{{"answer", "west"}},
+          "the Session did not receive the person's answer");
 }
 
 void answersStayOnTheirQuestion() {
@@ -4646,6 +4695,7 @@ int main(int argc, char** argv) {
         independentRequestQueuesSeparately();
         followUpCarriesTheReferencedReport();
         questionAnswerReachesTheBotBeforeContinuingWork();
+        sessionQuestionsReachTheBotFirst();
         answersStayOnTheirQuestion();
         answersNeedTheirOwnReplyTargetAndAStableTask();
         exactOfferedAnswersUseTheModel();

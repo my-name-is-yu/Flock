@@ -96,7 +96,7 @@ void runtime::TaskTurn::decide(const TaskData& task) {
     if (fresh && decisions.continueFreshSession(task, defaults ? &*defaults : nullptr)) return;
     if (!eventReady) return;
     if (launch) return decisions.launch(task, event, defaults ? &*defaults : nullptr);
-    if (event.contains("userAnswer")) {
+    if (event.contains("userAnswer") || event.contains("botAnswers")) {
         try {
             if (decisions.answerSessionQuestion(task, event)) return;
         } catch (const Conflict&) {
