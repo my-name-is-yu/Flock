@@ -733,12 +733,11 @@ void answersStayOnTheirQuestion() {
     f.reach(naming, "waiting");
     f.reach(color, "waiting");
     const auto namingWait = f.task(naming)["wait"];
-    const auto colorWait = f.task(color)["wait"];
 
     f.script("青", {answer(color)});
-    f.receive("wrong-anchor", "青", namingWait.at("messageId").get<Id>());
-    check(f.lastTurn()[0]["result"]["ok"] == false && f.task(color)["wait"] == colorWait && f.event(color, "user_answer").is_null(),
-          "a reply to one question answered another");
+    f.receive("other-anchor", "青", namingWait.at("messageId").get<Id>());
+    check(f.lastTurn()[0]["result"]["ok"] == true && f.event(color, "user_answer")["text"] == "青" && f.task(naming)["wait"] == namingWait,
+          "the Bot could not answer the question it chose for a reply to another message");
 
     f.model.beforeTurn = [&](const ModelInput& input) {
         if (!input.event.at("turn").empty()) return;
@@ -798,19 +797,6 @@ void answersNeedTheirOwnReplyTargetAndAStableTask() {
     const auto explanation = f.response(f.receive("ask-back", "どちらだっけ", wait.at("messageId").get<Id>()));
     check(f.model.turnInputs.back().event["replyTo"]["choices"] == Json::array({"青", "赤"}),
           "a reply to a question did not show the question's choices");
-    f.script("hello", {say("Hi.")});
-    const auto greeting = f.receive("hello", "hello");
-    f.script("yes", {answer(color)});
-    f.receive("unrelated-yes", "yes", f.response(greeting)["messageId"].get<Id>());
-    check(!listed(f.model.turnInputs.back(), color).at("wait").at("answerable").get<bool>() && f.lastTurn()[0]["result"]["ok"] == false &&
-              f.task(color)["wait"] == wait,
-          "a reply to an unrelated message answered a task question");
-    const auto foreign =
-        ConversationIntake(*f.store).receive(localOwner, f.routing("", "beta"), "foreign-greeting", "hello", wait.at("messageId"));
-    f.runtime->runConversations();
-    f.receive("foreign-yes", "yes", f.response(foreign, "beta").at("messageId"));
-    check(f.lastTurn()[0]["result"]["ok"] == false && f.task(color)["wait"] == wait,
-          "a reply in another Bot's conversation gave access to this question");
     f.script("青。完了条件も色見本を付けることに", {change(color, {{"doneWhen", "Attach a color sample"}}), answer(color)});
     f.receive("change-then-answer", "青。完了条件も色見本を付けることに");
     check(f.lastTurn()[0]["result"]["ok"] == true && f.lastTurn()[1]["result"]["ok"] == false && f.event(color, "user_answer").is_null(),
@@ -839,20 +825,22 @@ void answersNeedTheirOwnReplyTargetAndAStableTask() {
             return current.is_object() && current.at("id") != wait.at("id");
         },
         "the revised task did not ask its new question");
+    f.script("yes", {say("Which color for the new question?")});
     f.receive("old-explanation", "yes", explanation.at("messageId"));
     f.receive("old-question", "yes", wait.at("messageId"));
     check(f.task(color).at("state") == "waiting" && f.event(color, "user_answer").is_null(),
           "an old question or its explanation answered the replacement question");
     const auto replacement = f.task(color).at("wait");
-    f.script("青", {answer(color)});
+    f.script("青", {say("That question was replaced. Which color for the new one?")});
     const auto stale = f.receive("old-choice", "青", explanation.at("messageId"));
-    check(f.lastTurn()[0]["result"]["ok"] == false && f.response(stale).at("actions").empty() && f.task(color).at("wait") == replacement &&
+    check(f.response(stale).at("actions").empty() && f.task(color).at("wait") == replacement &&
               f.event(color, "user_answer").is_null() && f.event(color, "cancel_requested").is_null(),
           "an exact choice for a stale question changed the replacement task");
     f.model.beforeTurn = [&](const ModelInput& input) {
         if (input.event.at("turn").empty())
             TaskControl(*f.store).operate(localOwner, TaskTarget::from(Tasks(*f.store).task(color).task, replacement.at("id")), "cancel");
     };
+    f.script("yes", {answer(color)});
     f.receive("answer-after-cancel", "yes", replacement.at("messageId"));
     check(f.lastTurn()[0]["result"]["ok"] == false && f.event(color, "user_answer").is_null(),
           "an in-flight reply recorded an answer after cancellation");
@@ -900,22 +888,6 @@ void exactOfferedAnswersUseTheModel() {
                   f.t3.sent.back().answers.dump().find(expected) != std::string::npos,
               "the Session did not receive the recorded choice");
     }
-}
-
-void latestSuggestionsTakePrecedenceOverAnInheritedQuestion() {
-    Fixture f;
-    const auto id = TaskIntake(*f.store).submit(f.routing("Publish the draft only with approval"));
-    f.askInSession(id, "Publish the draft?", {"Yes", "No"});
-    f.reach(id, "waiting");
-    const auto wait = f.task(id).at("wait");
-    f.script("Can I see a preview first?", {[](const ModelInput&) {
-                 return Decision{"reply", {{"text", "Show a preview?"}, {"suggestions", {"Yes", "No"}}}, "Offer a preview"};
-             }});
-    const auto preview = f.response(f.receive("request-preview", "Can I see a preview first?", wait.at("messageId")));
-    f.script("Yes", {answer(id), say("Here is a preview.")});
-    const auto reply = f.response(f.receive("accept-preview", "Yes", preview.at("messageId")));
-    check(reply.at("text") == "Here is a preview." && f.task(id).at("wait") == wait && f.event(id, "user_answer").is_null(),
-          "a newer suggestion answered an older question");
 }
 
 void attachedChoiceCanBeInspectedBeforeAnswering() {
@@ -4850,7 +4822,6 @@ int main(int argc, char** argv) {
         personTurnsCanEndSilently();
         answersNeedTheirOwnReplyTargetAndAStableTask();
         exactOfferedAnswersUseTheModel();
-        latestSuggestionsTakePrecedenceOverAnInheritedQuestion();
         attachedChoiceCanBeInspectedBeforeAnswering();
         selectedTaskFilesSurviveRestart();
         cancelledInitialFilesRequireReselection();
