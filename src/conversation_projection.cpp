@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -14,10 +16,24 @@ namespace {
 // The production bridge embeds the context JSON in an input_text string.
 constexpr std::size_t toolHistoryWireBytes = 768 * 1024;
 
-std::size_t wireBytes(const Json& value) {
-    const auto encoded = value.dump(-1, ' ', false, Json::error_handler_t::replace);
+// Counts what Json::dump would write without building the string. Every step of a turn sizes the whole tool history
+// again, so allocating each entry's text made long turns spend most of their time here.
+class WireByteCounter final : public nlohmann::detail::output_adapter_protocol<char> {
+public:
+    void write_character(char c) override { count(c); }
+    void write_characters(const char* s, std::size_t length) override {
+        for (std::size_t i = 0; i < length; ++i) count(s[i]);
+    }
+    std::size_t bytes = 0;
+private:
     // dump already escaped control bytes; the outer string escapes its quotes and backslashes.
-    return encoded.size() + std::ranges::count_if(encoded, [](char c) { return c == '"' || c == '\\'; });
+    void count(char c) { bytes += c == '"' || c == '\\' ? 2 : 1; }
+};
+
+std::size_t wireBytes(const Json& value) {
+    const auto counter = std::make_shared<WireByteCounter>();
+    nlohmann::detail::serializer<Json>(counter, ' ', Json::error_handler_t::replace).dump(value, false, false, 0);
+    return counter->bytes;
 }
 
 using CallRef = std::pair<Id, Id>;
@@ -80,19 +96,22 @@ void projectToolHistory(Json& turn, const Json& redactionRevision) {
     }
 
     auto projection = Json::array();
+    std::vector<std::size_t> compactBytes;
+    compactBytes.reserve(turn.size());
     std::size_t used = 2;
     for (auto& entry : turn) {
         entry["step"] = entry.at("_ref").at("step");
         entry["callIndex"] = entry.at("_ref").at("callIndex");
         auto compact = omitted(entry);
-        used += wireBytes(compact) + 1;
+        compactBytes.push_back(wireBytes(compact));
+        used += compactBytes.back() + 1;
         projection.push_back(std::move(compact));
     }
     for (std::size_t i = turn.size(); i > 0; --i) {
         auto& full = turn.at(i - 1);
         auto& compact = projection.at(i - 1);
         full.erase("_ref");
-        const auto base = used - wireBytes(compact);
+        const auto base = used - compactBytes[i - 1];
         if (const auto bytes = wireBytes(full); bytes <= toolHistoryWireBytes && base <= toolHistoryWireBytes - bytes) {
             used = base + bytes;
             compact = std::move(full);

@@ -103,8 +103,12 @@ void ModelCalls::releaseModelCall(Id attempt) {
     if (attempt) database.exec("DELETE FROM model_attempts WHERE id=?", {attempt});
 }
 
+bool ModelCalls::usesSharedRedactor(std::string_view tool, const Json& args, bool gitNotification) {
+    return gitNotification || isGitTool(tool) || (sharedMemoryTool(tool) && args.contains("docId"));
+}
+
 SecretRedactor ModelCalls::modelCallRedactor(std::string_view bot, std::string_view tool, const Json& args, bool gitNotification) const {
-    if (gitNotification || isGitTool(tool) || (sharedMemoryTool(tool) && args.contains("docId"))) return secretStorage.sharedRedactor();
+    if (usesSharedRedactor(tool, args, gitNotification)) return secretStorage.sharedRedactor();
     return secretStorage.redactor(bot);
 }
 
