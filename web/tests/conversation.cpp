@@ -2279,7 +2279,6 @@ int main(int argc, char** argv) {
         botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-failed.sqlite", "failed", "Could not check.");
         botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-empty.sqlite", "completed", "");
         botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-handoff-failed.sqlite", "completed", "Checked.", true);
-        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-handoff-failed.sqlite", "completed", "Checked.", true);
         botMessagesStopAtTheExchangeLimit(directory.path / "message-bot-limit.sqlite");
         secretCollisionKeepsBotRoutes(directory.path / "secret-collision.db");
         botRolePreviewRedactsBeforeBounding(directory.path / "role-preview.db");
