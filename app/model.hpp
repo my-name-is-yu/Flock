@@ -20,6 +20,7 @@ public:
     ChatGPTModel(std::filesystem::path directory, chatgpt::HttpTransport, chatgpt::BrowserOpener = chatgpt::openBrowser);
     bool hasAuthentication() const override;
     ModelTurn decide(const ModelInput&) override;
+    Json respond(const Json& request, std::size_t inspectedImageBytes = 0);
     Json login(bool printUrl, bool reconsent);
     Json loginWeb(bool reconsent, std::stop_token, bool switchAccount, const CommitModelLogin&);
     Json signOut();
