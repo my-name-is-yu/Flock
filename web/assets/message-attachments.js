@@ -1,9 +1,11 @@
 import { enableBackdropDismiss } from './dialog-backdrop.mjs';
 import { node } from './dom.js';
+import { reducedMotion } from './app-state.js';
 
 const glyphs = {
   file: '<path d="M7 3h7l4 4v14H7z M14 3v5h4 M10 12h5 M10 16h5"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/>',
+  photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m3 17 5-4 3 2 4-5 6 6"/>',
 };
 
 function glyph(name) {
@@ -23,22 +25,17 @@ function fileName(name) {
   return label;
 }
 
-function fileSize(bytes) {
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
-  return `${bytes} B`;
-}
-
 function setDownload(link, file) {
   link.href = `${file.url}&download=1`;
   link.download = file.name;
   link.setAttribute('aria-label', `Download ${file.name}`);
 }
 
-function fileCard(file, note = fileSize(file.sizeBytes), available = true) {
+function fileCard(file, note, available = true) {
   const card = node(available ? 'a' : 'div', 'chat-file-card');
   const label = node('span', 'chat-file-label');
-  label.append(fileName(file.name), node('span', 'chat-file-note', note));
+  label.append(fileName(file.name));
+  if (note) label.append(node('span', 'chat-file-note', note));
   card.append(glyph('file'), label);
   if (available) {
     card.append(glyph('download'));
@@ -94,8 +91,21 @@ function photoViewer() {
       image.replaceWith(node('p', 'attachment-preview-error', available ? 'Preview unavailable.' : 'Attachment unavailable.'));
       download.hidden = !available;
     }, { once: true });
-    image.src = file.url;
-    stage.replaceChildren(image);
+    const showImage = () => {
+      image.src = file.url;
+      stage.replaceChildren(image);
+    };
+    if (file.mayAnimate && reducedMotion.matches) {
+      const play = node('button', 'attachment-preview-play', 'Show image');
+      play.type = 'button';
+      play.addEventListener('click', () => {
+        showImage();
+        close.focus();
+      });
+      stage.replaceChildren(play);
+    } else {
+      showImage();
+    }
     setDownload(download, file);
     previous.hidden = next.hidden = photos.length < 2;
   };
@@ -107,6 +117,12 @@ function photoViewer() {
     if (photos.length < 2 || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
     event.preventDefault();
     show(index + (event.key === 'ArrowLeft' ? -1 : 1));
+  });
+  reducedMotion.addEventListener('change', () => {
+    if (!dialog.open || !photos[index]?.mayAnimate) return;
+    const restoreFocus = stage.contains(document.activeElement);
+    show(index);
+    if (restoreFocus) close.focus();
   });
   dialog.addEventListener('close', () => {
     stage.replaceChildren();
@@ -147,8 +163,19 @@ function photoTile(file, photos, messageId) {
   image.loading = 'lazy';
   image.decoding = 'async';
   image.addEventListener('error', () => void replaceFailedPreview(tile, file), { once: true });
-  image.src = file.url;
-  tile.append(image);
+  if (file.mayAnimate) {
+    const picture = node('picture');
+    const source = node('source');
+    source.media = '(prefers-reduced-motion: no-preference)';
+    source.srcset = file.url;
+    picture.append(source, image);
+    const placeholder = node('span', 'chat-photo-placeholder');
+    placeholder.append(glyph('photo'), fileName(file.name));
+    tile.append(picture, placeholder);
+  } else {
+    image.src = file.url;
+    tile.append(image);
+  }
   tile.addEventListener('click', () => {
     viewer ??= photoViewer();
     viewer.open(photos, file, tile);

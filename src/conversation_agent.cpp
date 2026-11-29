@@ -48,6 +48,7 @@
 #include "flock/model_error.hpp"
 #include "flock/decision.hpp"
 #include "flock/task.hpp"
+#include "flock/session_settings.hpp"
 #include "flock/wait.hpp"
 #include "flock/outbox_instruction.hpp"
 #include "database.hpp"
@@ -705,12 +706,18 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
         auto files = attachments.selectForTask(message, args);
         const auto doneWhen = text(args, "doneWhen", limits::session_prompt::maxDecisionTextBytes, false);
         const bool resume = args.value("resume", false);
+        std::optional<SessionModelSelection> requestedSessionModel;
+        if (const auto selected = args.find("sessionModel"); selected != args.end()) {
+            const auto session = normalizeSessionSettings(*selected);
+            requestedSessionModel = SessionModelSelection{session.at("model").get<std::string>(),
+                                                          session.at("providerInstanceId").get<std::string>()};
+        }
         auto [destination, targets, commit] = taskRouting.startDestinations(message, args, resume, selectedSession, linked);
         const auto result = source(nullptr);
         if (resume && (result.is_null() || result.at("taskState") != "cancelled"))
             throw ToolError("resume requires sourceResultMessageId from a cancelled task");
         const auto id = taskOperations.startConversationTask(routing, bot, request, destination, message.id, sourceRef(result), resume,
-                                                             selectedSession);
+                                                             selectedSession, !files.empty());
         if (args.contains("projectId")) taskRouting.rememberT3Project(bot, destination.environmentId, destination.projectId);
         if (const auto selected = args.find("environments"); selected != args.end())
             for (std::size_t i = 0; i < targets.size(); ++i)
@@ -722,6 +729,11 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
             if (!doneWhen.empty()) task.criteriaProposal = TaskCriteriaProposal{doneWhen, message.id};
             if (!targets.empty()) task.destinations = std::move(targets);
             if (!commit.empty()) task.requestedCommit = std::move(commit);
+            taskRecords.save(task);
+        }
+        if (requestedSessionModel) {
+            auto task = taskRecords.load(id);
+            task.requestedSessionModel = std::move(requestedSessionModel);
             taskRecords.save(task);
         }
         Json receipt{{"ok", true}, {"effect", "started"}, {"taskId", id}};
@@ -912,7 +924,9 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
                 // The answer arrives in a later turn, where history is the only record of what was asked.
                 const auto& sent = call.at("args");
                 action["botId"] = sent.at("botId");
-                action["text"] = bounded(secretStorage.redactor(message.bot).text(sent.at("text").get<std::string>()), 2000);
+                action["text"] = bounded(secretStorage.redactor(message.bot).text(sent.value("text", std::string{})), 2000);
+                if (result.contains("messageId")) action["messageId"] = result.at("messageId");
+                if (sent.value("forward", false)) action["forwarded"] = true;
             }
             if (result.contains("taskId")) {
                 action["taskId"] = result.at("taskId");
