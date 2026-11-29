@@ -44,6 +44,8 @@ if(BUILD_TESTING)
   add_test(NAME flock_app_settings_access COMMAND flock_app_settings_access)
   flock_test_executable(flock_app_tests SOURCES tests.cpp session_tests.cpp tests/conversation_routing.cpp tests/schedules.cpp LIBRARIES flock_app_support)
   add_test(NAME flock_app COMMAND flock_app_tests)
+  flock_test_executable(flock_app_remote_address SOURCES tests/remote_address.cpp settings_system.cpp LIBRARIES flock_app_support)
+  add_test(NAME flock_app_remote_address COMMAND flock_app_remote_address)
   flock_test_executable(flock_app_chatgpt_transport SOURCES tests/chatgpt_transport.cpp LIBRARIES flock_app_support)
   add_test(NAME flock_app_chatgpt_transport COMMAND flock_app_chatgpt_transport)
   add_test(NAME flock_app_chatgpt_recordings COMMAND flock_app_chatgpt_transport --recordings

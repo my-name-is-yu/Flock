@@ -1,4 +1,5 @@
 #include "../src/tool_batch.hpp"
+#include "property.hpp"
 #include "support.hpp"
 #include "../src/model_calls.hpp"
 #include "flock/git_host.hpp"
@@ -8,7 +9,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <optional>
+#include <set>
 #include <exception>
 #include <initializer_list>
 #include <iostream>
@@ -125,6 +129,95 @@ void steps() {
           "Invalid writes must reach validation before dependent reads, and replies must wait for model review");
 }
 
+// Regression property for 290a222: a workspace write or an MCP tool call could share a step with reads that depend on
+// it, and a call with an invalid path made planning throw. For any batch, planning must not throw, the steps must cover
+// every call exactly once, a changing call must run alone and in order, every call must run after each earlier call it
+// conflicts with, and replies must wait in the last read step.
+std::optional<std::string> foldedWorkspacePath(const Json& args) {
+    if (!args.contains("path") || !args.at("path").is_string()) return std::nullopt;
+    const auto& path = args.at("path").get_ref<const std::string&>();
+    if (path.empty() || path.starts_with('/') || path.ends_with('/') || path.find('\0') != std::string::npos) return std::nullopt;
+    std::string folded;
+    std::size_t start = 0;
+    while (start <= path.size()) {
+        const auto end = std::min(path.find('/', start), path.size());
+        const auto part = path.substr(start, end - start);
+        if (part == "..") return std::nullopt;
+        if (!part.empty() && part != ".") folded += (folded.empty() ? "" : "/") + part;
+        start = end + 1;
+    }
+    for (auto& ch : folded) {
+        if (static_cast<unsigned char>(ch) >= 128) return std::nullopt; // Unicode case folding is not modelled: assume a match.
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return folded;
+}
+
+bool referenceConflict(const Decision& a, const Decision& b) {
+    if (a.tool.starts_with("workspace_") && b.tool.starts_with("workspace_") &&
+        (a.tool == "workspace_write_file" || b.tool == "workspace_write_file")) {
+        if (a.tool == "workspace_search" || b.tool == "workspace_search") return true;
+        const auto left = foldedWorkspacePath(a.args), right = foldedWorkspacePath(b.args);
+        return !left || !right || *left == *right;
+    }
+    return (a.tool == "mcp_call_tool" || b.tool == "mcp_call_tool") && a.args.contains("server") && b.args.contains("server") &&
+           a.args.at("server") == b.args.at("server");
+}
+
+void stepsProperty() {
+    test::forAll("tool batch steps respect conflicts", 3000, [](test::Gen& gen) {
+        static const std::vector<std::string> tools = {
+            "workspace_write_file", "workspace_read_file", "workspace_search", "mcp_call_tool", "mcp_read_resource", "mcp_discover",
+            "find_tasks",           "read_memory",         "web_search",       "reply",         "start_task",        "write_memory"};
+        static const std::vector<std::string> paths = {"a.txt",    "A.TXT",    "./a.txt", "dir/a.txt", "dir//a.txt", "Dir/./A.txt", "b",
+                                                       "../a.txt", "/abs.txt", "dir/",    "",          "é.txt",      "É.TXT"};
+        std::vector<ModelCall> calls;
+        std::string described;
+        for (auto count = gen.range(0, 10); count > 0; --count) {
+            Decision decision{gen.pick(tools), Json::object(), {}};
+            if (decision.tool.starts_with("workspace_") && gen.chance(0.9)) decision.args["path"] = gen.pick(paths);
+            if (decision.tool.starts_with("mcp_") && gen.chance(0.9)) decision.args["server"] = std::string(1, "ab"[gen.range(0, 1)]);
+            described += decision.tool + decision.args.dump() + " ";
+            calls.push_back({decision, {}});
+        }
+        gen.note("calls", described);
+        std::vector<StepCallIndexes> steps;
+        try {
+            steps = planSteps(calls);
+        } catch (const std::exception& error) {
+            throw std::logic_error(std::string("planning threw: ") + error.what());
+        }
+        std::vector<std::optional<std::size_t>> stepOf(calls.size());
+        for (std::size_t step = 0; step < steps.size(); ++step) {
+            check(!steps[step].empty(), "A planned step is empty");
+            for (const auto index : steps[step]) {
+                check(index < calls.size() && !stepOf[index], "A call is planned twice or does not exist");
+                stepOf[index] = step;
+            }
+        }
+        check(std::ranges::all_of(stepOf, [](const auto& step) { return step.has_value(); }), "A call was left out of the plan");
+        std::optional<std::size_t> lastChangingStep, lastReadStep;
+        for (std::size_t i = 0; i < calls.size(); ++i) {
+            static const std::set<std::string, std::less<>> reads = {
+                "workspace_read_file", "workspace_search", "mcp_read_resource", "mcp_discover", "find_tasks", "read_memory", "web_search"};
+            const bool reply = calls[i].tool == "reply";
+            const bool read = reads.contains(calls[i].tool);
+            if (!reply && !read) {
+                check(steps[*stepOf[i]].size() == 1, "A changing call shares its step");
+                check(!lastChangingStep || *lastChangingStep < *stepOf[i], "Changing calls ran out of order");
+                lastChangingStep = stepOf[i];
+            }
+            if (read) lastReadStep = std::max(lastReadStep.value_or(0), *stepOf[i]);
+            for (std::size_t earlier = 0; earlier < i; ++earlier)
+                if (referenceConflict(calls[earlier], calls[i]))
+                    check(*stepOf[earlier] < *stepOf[i],
+                          "Call " + std::to_string(i) + " runs no later than the conflicting call " + std::to_string(earlier));
+        }
+        for (std::size_t i = 0; i < calls.size(); ++i)
+            if (calls[i].tool == "reply" && lastReadStep) check(stepOf[i] == lastReadStep, "A reply did not wait in the last read step");
+    });
+}
+
 void approvalKeys() {
     check(turnCallKey(42, 3) == "turn/42/3", "Single-call approval key changed");
     check(turnCallKey(42, 3, 0) == "turn/42/3/0", "First indexed approval key changed");
@@ -137,6 +230,7 @@ int main() {
         classification();
         batchAdmission();
         steps();
+        stepsProperty();
         approvalKeys();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

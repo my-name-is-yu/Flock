@@ -24,9 +24,9 @@ public:
     void handle(const TaskData& task, const Json& event, const Json* launchDefaults);
     bool answerSessionQuestion(const TaskData& task, const Json& event);
     bool continueFreshSession(const TaskData& task, const Json* launchDefaults = nullptr);
-private:
+    // Replaces the task's saved model, provider and workspace strategy with the Bot's current launch defaults.
     static void applyLaunchDefaults(TaskData& task, const Json& defaults);
-
+private:
     ConversationTurns& conversationTurns;
     TaskEvents& taskEvents;
     TaskRecords& taskRecords;

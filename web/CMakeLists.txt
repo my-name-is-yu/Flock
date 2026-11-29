@@ -39,6 +39,9 @@ target_link_libraries(flock_web PUBLIC flock_core PRIVATE Threads::Threads OpenS
 target_compile_options(flock_web PRIVATE ${flock_warnings})
 
 if(BUILD_TESTING)
+  flock_test_executable(flock_web_json_reply SOURCES tests/json_reply.cpp LIBRARIES flock_web)
+  target_include_directories(flock_web_json_reply SYSTEM PRIVATE "${flock_httplib_SOURCE_DIR}")
+  add_test(NAME flock_web_json_reply COMMAND flock_web_json_reply)
   flock_test_executable(flock_web_git_webhooks SOURCES tests/git_webhooks.cpp LIBRARIES flock_web flock_git_test_sessions Threads::Threads OpenSSL::Crypto)
   target_include_directories(flock_web_git_webhooks SYSTEM PRIVATE "${flock_httplib_SOURCE_DIR}")
   add_test(NAME flock_web_git_webhooks COMMAND flock_web_git_webhooks)
