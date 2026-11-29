@@ -636,6 +636,8 @@ std::optional<std::string> TaskRecords::externalWaitingNote(const TaskData& task
 }
 
 Id TaskRecords::completeWithReport(TaskData& task, std::string report, std::string reason) {
+    if (const auto outcome = task.runOutcome())
+        return complete(task, {std::move(report), task.currentRevision, FanoutCompletion{task.doneWhen, *outcome, task.requestedCommit}});
     std::optional<OutboxSourceRun> source;
     if (task.lastRun) {
         auto row = database.query("SELECT id,data FROM journal WHERE task_id=? AND kind='report' ORDER BY id DESC LIMIT 1", {task.id});

@@ -99,7 +99,11 @@ struct Bot : Model {
         if (input.event.at("kind") != "conversation_turn") throw std::runtime_error("Unexpected task decision: " + input.event.dump());
         history = input.history;
         if (conversation) return conversation(input);
-        if (input.event.contains("sessionWake")) return {"reply", {{"text", "The work finished"}}, "Tell the person"};
+        if (input.event.contains("sessionWake")) {
+            if (input.event.contains("task") && input.event.at("turn").empty() && input.event.at("sessionWake").at("reason") == "finished")
+                return {"complete", {{"report", input.event.at("task").value("report", "The work finished")}}, "Close the finished task"};
+            return {"reply", {{"text", "The work finished"}}, "Tell the person"};
+        }
         if (!action.tool.empty())
             require(std::ranges::find(input.tools, action.tool) != input.tools.end(), "tool missing from conversation runtime");
         if (input.event.at("turn").empty() && !action.tool.empty()) return action;
@@ -381,7 +385,10 @@ void sessionQuestionReachesThePerson() {
     const auto task = f.start("Ask for the output format");
     std::vector<std::string> reasons;
     f.bot.conversation = [&](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake")) reasons.push_back(input.event.at("sessionWake").at("reason"));
+        if (input.event.contains("sessionWake") && input.event.at("turn").empty())
+            reasons.push_back(input.event.at("sessionWake").at("reason"));
+        if (reasons.size() == 1 && reasons.back() == "question") return {"no_reply", Json::object(), {}};
+        if (input.event.at("turn").empty()) return {"complete", {{"report", "Used the default format"}}, "The Session finished"};
         return {"reply", {{"text", "Noted"}}, "Tell the person"};
     };
     f.ticks(3);
@@ -391,12 +398,12 @@ void sessionQuestionReachesThePerson() {
     f.ticks(3);
     const auto asked = Tasks(*f.store).task(task);
     require(asked.wait && asked.wait->reason() == WaitReason::user_question && asked.wait->text == "Which format?" &&
-                f.t3.commands.size() == 1 && reasons.empty(),
+                f.t3.commands.size() == 1 && reasons == std::vector<std::string>{"question"},
             "a Session question did not reach the person as the Session asked it");
     f.t3.finish("run-1", "Used the default format");
     f.ticks(3);
     f.runtime->runConversations();
-    require(reasons == std::vector<std::string>{"finished"} && Tasks(*f.store).task(task).task.state == TaskState::completed &&
+    require(reasons == std::vector<std::string>{"question", "finished"} && Tasks(*f.store).task(task).task.state == TaskState::completed &&
                 f.t3.commands.size() == 1,
             "the finished Run did not wake the conversation and close the task");
 }

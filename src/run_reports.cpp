@@ -165,6 +165,12 @@ WHERE json_extract(effect,'$.kind')='message_session'
     const auto count = static_cast<std::size_t>(completed);
     const auto outcome = count == runs.size() ? RunOutcome::all_completed : count > 0 ? RunOutcome::partial_failure : RunOutcome::failed;
     results.outcome = outcome;
+    const bool stoppedByPerson =
+        std::ranges::all_of(runs, [](const DestinationRun& result) { return destinationRunStatusName(result.status) == "cancelled"; });
+    if (task.sourceMessageId && !stoppedByPerson) {
+        task.state = TaskState::deciding;
+        return true;
+    }
     task.state = TaskState::completed;
     auto summary = std::to_string(count) + " of " + std::to_string(runs.size()) + " T3 Runs completed";
     if (task.requestedCommit) summary += " with a verified commit";

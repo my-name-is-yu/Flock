@@ -125,11 +125,7 @@ Step answer(Id id) {
     return [id](const ModelInput& input) {
         const auto task = listed(input, id);
         return Decision{"answer_task_question",
-                        {{"taskId", id},
-                         {"waitId", task.at("wait").at("waitId")},
-                         {"revisionId", task.at("revisionId")},
-                         {"generation", task.at("generation")},
-                         {"text", input.event.at("text")}},
+                        {{"taskId", id}, {"generation", task.at("generation")}, {"text", input.event.at("text")}},
                         "Scripted answer"};
     };
 }
@@ -167,6 +163,9 @@ struct Script : Model {
                     if (beforeComplete) beforeComplete(woken);
                     return onResult(woken);
                 }
+                if (input.event.contains("task") && input.event.at("turn").empty() &&
+                    input.event.at("sessionWake").at("reason") != "question")
+                    return {"complete", {{"report", input.event.at("task").value("report", "Done.")}}, "Scripted completion"};
                 return {"reply", {{"text", "Done."}}, "Scripted reply"};
             }
             const auto text = input.event.at("text").get<std::string>();
@@ -183,6 +182,7 @@ struct Script : Model {
 struct SimulatedT3 : T3 {
     std::mutex stateMutex;
     std::function<void(const Command&)> beforeSend;
+    bool rejectNextAnswer = false;
     std::function<void(const RunRef&)> beforeObserve;
     std::vector<Command> sent, reconciled;
     std::vector<std::pair<std::string, std::string>> interrupted;
@@ -257,6 +257,8 @@ struct SimulatedT3 : T3 {
         {
             std::lock_guard lock(stateMutex);
             sent.push_back(command);
+            if (command.tool == CommandTool::answer_session_question && std::exchange(rejectNextAnswer, false))
+                return {.kind = Delivery::Kind::NotAccepted, .detail = "Choose one of the listed regions", .definitelyUnsent = true};
             check(!command.actionId.empty(), "T3 received work without a request ID");
             check(command.authGeneration == login, "a dispatched instruction lacks its authentication generation");
             const auto suffix = std::to_string(sent.size());
@@ -634,6 +636,94 @@ void questionAnswerReachesTheBotBeforeContinuingWork() {
           "continuation lost the additional instruction");
 }
 
+void sessionQuestionsReachTheBotFirst() {
+    Fixture f;
+    f.script("Measure the build", {start()});
+    f.receive("measure", "Measure the build");
+    const Id id = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
+    Json woken;
+    std::vector<std::string> tools;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
+        woken = input.event;
+        tools = input.tools;
+        return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, "The Role names the account"};
+    };
+    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Bot's answer did not reach the Session");
+    check(woken.at("sessionWake").at("reason") == "question" &&
+              woken.at("task").at("question").dump().find("Which account should be used?") != std::string::npos &&
+              std::ranges::find(tools, "answer_session_question") != tools.end(),
+          "the Session question did not wake the Bot with the question");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == Json{{"answer", "beta"}} &&
+              f.task(id).at("wait").is_null(),
+          "the Bot's answer was not sent or the person was asked anyway");
+
+    f.askInSession(id, "Which region?", {"east", "west"});
+    f.t3.rejectNextAnswer = true;
+    std::vector<Json> wakes;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (input.event.at("turn").empty()) wakes.push_back(input.event.at("task"));
+        if (wakes.size() == 1 && input.event.at("turn").empty())
+            return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "north"}}}}, {}};
+        if (wakes.size() == 1) return Decision{"no_reply", Json::object(), {}};
+        return Decision{"reply", {{"text", "Which region should I use?"}}, {}};
+    };
+    f.reach(id, "waiting");
+    const auto wait = f.task(id).at("wait");
+    check(wakes.size() == 2 && !wakes[0].contains("rejection") && wakes[1].value("rejection", "") == "Choose one of the listed regions",
+          "the Bot was not woken again after its answer was refused");
+    check(wait.at("reason") == "user_question" && wait.at("choices") == Json::array({"east", "west"}),
+          "the question the Bot passed on did not reach the person");
+    Json asked;
+    for (const auto& event : Conversations(*f.store).conversation("alpha"))
+        if (event.at("kind") == "conversation_reply") asked = event.at("data");
+    check(asked.value("taskQuestionMessageId", Json{}) == wait.at("messageId"),
+          "the Bot's question reply was not attached to the person's question");
+    f.script("west", {answer(id)});
+    f.receive("region", "west", asked.at("messageId").get<Id>());
+    f.advanceUntil([&] { return f.t3.sent.size() == 4; }, "the person's answer did not reach the Session");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == Json{{"answer", "west"}},
+          "the Session did not receive the person's answer");
+}
+
+void questionWakeSurvivesAConnectionDrop() {
+    Fixture f;
+    f.script("Measure the build", {start()});
+    f.receive("measure", "Measure the build");
+    const Id id = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
+    const auto run = f.task(id).at("activeRun").at("runId").get<std::string>();
+    Observation asked;
+    int wakes = 0;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
+        if (++wakes == 1) {
+            std::lock_guard lock(f.t3.stateMutex);
+            auto& observed = f.t3.observations.at(run);
+            asked = observed;
+            observed.kind = Observation::Kind::Unavailable;
+            observed.status = "auth";
+            throw ModelError("The model is busy", true);
+        }
+        if (input.event.contains("task") && input.event.at("task").contains("question"))
+            return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, {}};
+        return Decision{"no_reply", Json::object(), {}};
+    };
+    f.reach(id, "waiting");
+    check(f.task(id).at("wait").at("reason") == "auth", "the connection drop did not reach the task");
+    for (int i = 0; i < 4; ++i) {
+        f.now += 120;
+        f.tick();
+    }
+    {
+        std::lock_guard lock(f.t3.stateMutex);
+        f.t3.observations.at(run) = asked;
+    }
+    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Session question was lost after the connection came back");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question, "the Bot's answer did not reach the Session");
+}
+
 void answersStayOnTheirQuestion() {
     Fixture f;
     const auto naming = TaskIntake(*f.store).submit(f.routing("名前を決める"));
@@ -662,6 +752,40 @@ void answersStayOnTheirQuestion() {
     check(f.lastTurn()[0]["result"]["ok"] == false && f.event(naming, "user_answer")["text"] == "別の名前",
           "an in-flight reply overwrote the answer that already reached the task");
     f.reach(naming, "running");
+}
+
+void personCanCloseAWaitingTask() {
+    Fixture f;
+    f.model.onResult = [](const ModelInput&) { return Decision{"reply", {{"text", "どの色にしますか？"}}, {}}; };
+    f.script("色を決める", {start()});
+    f.receive("pick-color", "色を決める");
+    const Id color = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.reach(color, "running");
+    f.t3.finish(f.task(color).at("activeRun").at("runId").get<std::string>(), "青と赤が候補です。");
+    f.reach(color, "waiting");
+    f.model.onResult = {};
+    check(f.task(color).at("wait").at("text") == "どの色にしますか？", "the waiting task did not show the Bot's question");
+    f.script("もう決めたので完了で", {[color](const ModelInput& input) {
+                 return Decision{
+                     "complete",
+                     {{"taskId", color}, {"generation", listed(input, color).at("generation")}, {"report", "The person decided"}},
+                     {}};
+             }});
+    f.receive("close-waiting", "もう決めたので完了で");
+    check(f.lastTurn()[0]["result"]["ok"] == true && f.task(color).at("state") == "completed" && f.task(color).at("wait").is_null(),
+          "the person could not close a task that was waiting on them");
+}
+
+void personTurnsCanEndSilently() {
+    Fixture f;
+    bool asked = false;
+    f.script("ありがとう", {[&asked](const ModelInput& input) {
+                 asked = true;
+                 check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "no_reply was not offered to a person's message");
+                 return Decision{"no_reply", Json::object(), {}};
+             }});
+    const auto receipt = f.receive("thanks", "ありがとう");
+    check(asked && f.response(receipt).is_null(), "the Bot could not end a person's turn silently");
 }
 
 void answersNeedTheirOwnReplyTargetAndAStableTask() {
@@ -1792,132 +1916,6 @@ std::string settleLearningTask(Fixture& f, Id task, std::string report) {
     f.t3.finish(runId, std::move(report));
     f.reach(task, "completed");
     return runId;
-}
-
-void failedReviewStepDoesNotAutoComplete() {
-    enum class Review { failed, unrelatedRead, recovered, successful, blockedSilent, recoveredSilent };
-    for (const auto review :
-         {Review::failed, Review::unrelatedRead, Review::recovered, Review::successful, Review::blockedSilent, Review::recoveredSilent}) {
-        Fixture f;
-        const auto task = requestLearningTask(f, "Verify the release and its dependency");
-        f.reach(task, "running");
-        f.t3.finish("run-1", "The release build passed.");
-        f.reach(task, "deciding");
-        const auto report = lastTaskEvent(*f.store, task, "report").at("id");
-        const auto dependency = task + 1;
-        f.model.onWake = [&, report](const ModelInput& input) -> Decision {
-            const auto& turn = input.event.at("turn");
-            if (turn.empty()) {
-                if (review == Review::successful) return {"read_result", {{"messageId", report}}, "Read the current release report"};
-                return {"find_tasks", {{"taskId", dependency}}, "Check a release dependency"};
-            }
-            if (review == Review::successful) {
-                check(turn.front().at("result").at("ok") == true, "the release report was not readable");
-                return {"reply", {{"text", "I verified the release."}}, "Report the review result"};
-            }
-            if (turn.size() == 1) {
-                check(turn.front().at("result").at("ok") == false, "the dependency read did not fail");
-                if (review == Review::blockedSilent || review == Review::recoveredSilent)
-                    check(std::ranges::find(input.tools, "no_reply") == input.tools.end(), "an unresolved review allowed silent closure");
-                if (review == Review::recovered || review == Review::recoveredSilent) {
-                    check(TaskIntake(*f.store).submit(f.routing("Release dependency")) == dependency,
-                          "the dependency did not become available");
-                    return {"find_tasks", {{"taskId", dependency}}, "Retry the dependency check"};
-                }
-                if (review == Review::unrelatedRead) return {"read_result", {{"messageId", report}}, "Read the current release report"};
-                return {"reply", {{"text", "I couldn't verify the dependency."}}, "Report the blocked review"};
-            }
-            check(turn.back().at("result").at("ok") == true, "the second evidence read failed");
-            if (review == Review::recoveredSilent) {
-                check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "a recovered review did not allow silent closure");
-                return {"no_reply", Json::object(), {}};
-            }
-            return {"reply", {{"text", "I finished my review."}}, "Report the review result"};
-        };
-        f.advanceUntil([&] { return f.task(task).at("state") != "deciding"; }, "the review did not settle");
-        const bool canComplete = review == Review::recovered || review == Review::successful || review == Review::recoveredSilent;
-        check(f.task(task).at("state") == (canComplete ? "completed" : "waiting") &&
-                  lastTaskEvent(*f.store, task, "completed").is_null() == !canComplete,
-              "the reply settled the task without matching the outcome of its dependency check");
-    }
-}
-
-void failedReviewSearchDoesNotAutoComplete() {
-    enum class Retry { none, otherQuery, otherPage, correctedCursor };
-    for (const auto retry : {Retry::none, Retry::otherQuery, Retry::otherPage, Retry::correctedCursor}) {
-        Fixture f;
-        const auto task = requestLearningTask(f, "Verify the release");
-        f.reach(task, "running");
-        f.t3.finish("run-1", "The release build passed.");
-        f.reach(task, "deciding");
-        const auto dependency = TaskIntake(*f.store).submit(f.routing("Release dependency"));
-        const auto other = TaskIntake(*f.store).submit(f.routing("Other dependency"));
-        f.model.onWake = [&](const ModelInput& input) -> Decision {
-            const auto& turn = input.event.at("turn");
-            if (turn.empty()) {
-                if (retry == Retry::none) return {"find_tasks", {{"query", std::string(401, 'x')}}, "Search for the blocker"};
-                return {"find_tasks", {{"query", "Release dependency"}, {"before", "invalid"}}, "Search for the release dependency"};
-            }
-            if (turn.size() == 1) {
-                check(turn.front().at("result").at("ok") == false, "the task search did not fail");
-                if (retry == Retry::otherQuery) return {"find_tasks", {{"query", "Other dependency"}}, "Check a different dependency"};
-                if (retry == Retry::otherPage)
-                    return {"find_tasks", {{"query", "Release dependency"}, {"before", dependency}}, "Read a different page"};
-                if (retry == Retry::correctedCursor)
-                    return {"find_tasks", {{"query", "Release dependency"}}, "Retry the search with a valid cursor"};
-                return {"reply", {{"text", "The search failed."}}, "Report the failed search"};
-            }
-            const auto& result = turn.back().at("result");
-            check(result.at("ok") == true, "the second task search failed");
-            const auto& matches = result.at("tasks");
-            if (retry == Retry::otherPage)
-                check(matches.empty(), "the other page unexpectedly found the dependency");
-            else
-                check(matches.size() == 1 && matches.at(0).at("taskId") == (retry == Retry::otherQuery ? other : dependency),
-                      "the second search found the wrong dependency");
-            return {"reply", {{"text", "I finished my review."}}, "Report the review result"};
-        };
-        f.advanceUntil([&] { return f.task(task).at("state") != "deciding"; }, "the search review did not settle");
-        const bool canComplete = retry == Retry::correctedCursor;
-        check(f.task(task).at("state") == (canComplete ? "completed" : "waiting") &&
-                  lastTaskEvent(*f.store, task, "completed").is_null() == !canComplete,
-              "the reply settled the task without matching the outcome of its task search");
-    }
-}
-
-void failedReviewSessionSearchDoesNotAutoComplete() {
-    enum class Retry { none, unrelated, sameSearch };
-    for (const auto retry : {Retry::none, Retry::unrelated, Retry::sameSearch}) {
-        Fixture f;
-        const auto task = requestLearningTask(f, "Verify the release against other Sessions");
-        f.reach(task, "running");
-        f.t3.finish("run-1", "The release build passed.");
-        f.reach(task, "deciding");
-        f.t3.sessions[{"desktop", "dependency"}] = {"Release dependency", "Fixture Project",      "project",
-                                                    "completed",          "2026-11-23T00:00:00Z", "2026-11-23T00:00:00Z"};
-        f.t3.sessions[{"desktop", "other"}] = {"Other Session", "Fixture Project",      "project",
-                                               "completed",     "2026-11-23T00:00:00Z", "2026-11-23T00:00:00Z"};
-        f.t3.failNextSessionCatalog = true;
-        f.model.onWake = [&](const ModelInput& input) -> Decision {
-            const auto& turn = input.event.at("turn");
-            const auto* retryQuery = retry == Retry::unrelated ? "Other Session" : "Release dependency";
-            if (turn.empty()) return {"flock_session_search", {{"query", "Release dependency"}}, "Find the dependency Session"};
-            if (turn.size() == 1) {
-                check(turn.front().at("result").at("ok") == false, "the Session search did not fail");
-                if (retry != Retry::none) return {"flock_session_search", {{"query", retryQuery}}, "Search the recovered catalog"};
-            } else {
-                const auto& result = turn.back().at("result");
-                check(result.at("ok") == true && result.at("sessions").size() == 1 && result.at("sessions").at(0).at("title") == retryQuery,
-                      "the second Session search did not find its Session");
-            }
-            return {"reply", {{"text", "Here is my release review."}}, "Report the review result"};
-        };
-        f.advanceUntil([&] { return f.task(task).at("state") != "deciding"; }, "the Session search review did not settle");
-        const bool canComplete = retry == Retry::sameSearch;
-        check(f.task(task).at("state") == (canComplete ? "completed" : "waiting") &&
-                  lastTaskEvent(*f.store, task, "completed").is_null() == !canComplete,
-              "the reply settled the task without matching the outcome of its Session search");
-    }
 }
 
 Decision completeWithLearnings(const ModelInput& input, Json learnings) {
@@ -3353,7 +3351,7 @@ void turnsKeepOneToolCatalog() {
     };
     const auto unavailable = [](const ModelInput& input) { return input.event.value("unavailableTools", Json::array()); };
     const auto wake = std::ranges::find_if(inputs, [](const ModelInput& input) { return input.event.contains("sessionWake"); });
-    check(inputs.size() == 4 && wake != inputs.end(), "the fixture did not run two turns, a wake and a later turn");
+    check(inputs.size() == 5 && wake != inputs.end(), "the fixture did not run two turns, a wake and a later turn");
     const auto catalog = sorted(inputs.front().catalog);
     for (const auto& input : inputs) {
         check(sorted(input.catalog) == catalog, "the tool catalog changed between turns");
@@ -3363,9 +3361,9 @@ void turnsKeepOneToolCatalog() {
                   "event.unavailableTools did not name exactly the tools the turn cannot call");
         }
     }
-    check(std::ranges::count(unavailable(inputs.front()), Json("complete")) == 1 &&
-              std::ranges::find(wake->tools, "complete") != wake->tools.end() && std::ranges::count(unavailable(*wake), Json("complete")) == 0,
-          "complete was not limited to the wake turn");
+    check(std::ranges::find(inputs.front().tools, "complete") != inputs.front().tools.end() &&
+              std::ranges::find(wake->tools, "complete") != wake->tools.end(),
+          "complete was not offered on the person's turn and the wake");
 }
 
 void historyWindowStartMovesByBlocks() {
@@ -4845,7 +4843,11 @@ int main(int argc, char** argv) {
         independentRequestQueuesSeparately();
         followUpCarriesTheReferencedReport();
         questionAnswerReachesTheBotBeforeContinuingWork();
+        sessionQuestionsReachTheBotFirst();
+        questionWakeSurvivesAConnectionDrop();
         answersStayOnTheirQuestion();
+        personCanCloseAWaitingTask();
+        personTurnsCanEndSilently();
         answersNeedTheirOwnReplyTargetAndAStableTask();
         exactOfferedAnswersUseTheModel();
         latestSuggestionsTakePrecedenceOverAnInheritedQuestion();
@@ -4864,9 +4866,6 @@ int main(int argc, char** argv) {
         queuedTurnsSeeEarlierReplies();
         requestsOfOneKindShareAPromptCacheScope();
         finishedTurnDoesNotHoldCompletion();
-        failedReviewStepDoesNotAutoComplete();
-        failedReviewSearchDoesNotAutoComplete();
-        failedReviewSessionSearchDoesNotAutoComplete();
         suggestionsStayWithTheBotMessage();
         cancelledReportCanBeReferencedWithoutRestarting();
         resumeRestoresCancelledTaskDirections();

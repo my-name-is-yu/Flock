@@ -81,6 +81,7 @@ public:
     Json taskState(const TaskData& task, const conversation::Message&, bool fullContract = false) const;
     // The task this wake reports on, while it waits for the conversation to decide what happens next.
     std::optional<TaskData> wokenTask(const conversation::Message&) const;
+    std::optional<TaskData> questionWakeTask(const conversation::Message&) const;
     bool allowsSilentFinish(const conversation::Message&) const;
     void finishTurn(const conversation::Message&, std::optional<std::string> text, const Json& suggestions, ConversationReplyRoute route,
                     const conversation::QuestionAnchor* question = nullptr);

@@ -41,10 +41,9 @@ public:
         : database(database), connectors(connectors), permissions(permissions), journalStorage(journalStorage),
           channelDeliveries(channelDeliveries) {}
 
-    void limitation(Id source, std::string_view bot, std::string_view reason, bool supportsReplies);
     void approvalWaiting(Id source);
 private:
-    void post(Id source, std::string_view bot, std::string_view reason, bool supportsReplies, std::string_view followUp = {});
+    void post(Id source, std::string_view bot, std::string_view reason, bool supportsReplies);
 
     Database& database;
     const ChannelConnectors& connectors;

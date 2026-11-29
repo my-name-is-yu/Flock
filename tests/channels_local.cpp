@@ -299,17 +299,13 @@ void channels(const std::filesystem::path& database) {
     const auto unsupported = event("imessage-thread", "unsupported", "Try the channel actions");
     Channels(store).receiveChannel(imessage, "fixture-auth", unsupported, intake);
     runtime.runConversations();
-    check(transport->effects.size() == 8, "Expected five limitation notices and a normal reply");
-    for (std::size_t i = 2; i < transport->effects.size(); ++i) {
-        const auto& effect = transport->effects[i];
-        check(effect["action"] == "reply" && effect["origin"]["threadRef"] == "imessage-thread", "Unsupported action reached transport");
-        if (i < 7)
-            check(effect["payload"]["text"].get<std::string>().find("normal follow-up") != std::string::npos,
-                  "No available alternative was offered");
-    }
+    check(transport->effects.size() == 3 && transport->effects[2]["action"] == "reply" &&
+              transport->effects[2]["origin"]["threadRef"] == "imessage-thread" &&
+              transport->effects[2]["payload"]["text"] == "Available when you’re ready.",
+          "Unsupported actions reached transport or Flock posted its own notice");
     Channels(store).receiveChannel(imessage, "fixture-auth", unsupported, intake);
     runtime.runConversations();
-    check(transport->effects.size() == 8, "Unsupported notices were repeated on replay");
+    check(transport->effects.size() == 3, "The reply was repeated on replay");
 
     std::string artifact, attachmentPost, artifactPost;
     model.decideNext = [&](const ModelInput& input) -> Decision {
@@ -334,7 +330,7 @@ void channels(const std::filesystem::path& database) {
     };
     Channels(store).receiveChannel(slack, "fixture-auth", event("slack-thread", "actions", "Perform the supported actions"), intake);
     runtime.runConversations();
-    check(transport->effects.size() == 13 && transport->effects[10]["payload"]["contentBase64"] == encodeAttachment(image),
+    check(transport->effects.size() == 8 && transport->effects[5]["payload"]["contentBase64"] == encodeAttachment(image),
           "Supported actions or attachment payload missing");
     const auto artifactId = artifact.substr(artifact.find_last_of('/') + 1);
     check(artifact.starts_with("https://previews.example.com/") && Channels(store).artifact(artifactId)->bytes == "<p>Preview</p>",
@@ -367,7 +363,7 @@ void channels(const std::filesystem::path& database) {
     };
     Channels(store).receiveChannel(slack, "fixture-auth", event("slack-thread", "followup", "Look at the screenshot again"), intake);
     runtime.runConversations();
-    check(transport->effects.size() == 16, "Non-reply edits or screenshot follow-up did not reach the originating thread");
+    check(transport->effects.size() == 11, "Non-reply edits or screenshot follow-up did not reach the originating thread");
     PolicyRules policyRules{store};
     policyRules.changeNeverRule(root, Action::channel_read, channelPolicyTarget({slack, "workspace", "", ""}), true);
     check(!Channels(store).attachment(owner, attachment), "Attachment download ignored revocation");
@@ -380,7 +376,7 @@ void channels(const std::filesystem::path& database) {
     };
     Channels(store).receiveChannel(slack, "fixture-auth", event("slack-thread", "revoked", "Forward the screenshot"), intake);
     runtime.runConversations();
-    check(denied && transport->effects.size() == 17, "Bot attachment reference ignored revocation");
+    check(denied && transport->effects.size() == 12, "Bot attachment reference ignored revocation");
     policyRules.changeNeverRule(root, Action::channel_use, channelPolicyTarget({slack, "workspace", "", ""}), true);
     check(!Channels(store).artifact(artifactId), "Public preview survived source channel revocation");
     check(ChannelOrigin{slack, "a:b", "c", "d"}.key() != ChannelOrigin{slack, "a", "b:c", "d"}.key(), "Dedupe delimiters collide");
@@ -521,7 +517,8 @@ void taskUpdates(const std::filesystem::path& database) {
     model.decideNext = [&](const ModelInput& input) -> Decision {
         if (input.event.at("text") == "Publish the preview") {
             if (input.event.at("turn").empty()) return {"publish_artifact", {{"title", "test"}, {"html", "<p>test</p>"}}, {}};
-            check(input.event.at("turn").at(0).at("result").at("unsupported") == true,
+            check(input.event.at("turn").at(0).at("result").at("unsupported") == true &&
+                      input.event.at("turn").at(0).at("result").at("reason").get<std::string>().find("preview URL") != std::string::npos,
                   "Missing preview origin wasn't reported as unsupported");
             return reply("Preview unavailable.");
         }
@@ -530,8 +527,7 @@ void taskUpdates(const std::filesystem::path& database) {
     };
     Channels(store).receiveChannel(channel, "fixture-auth", publish, intake);
     runtime.runConversations();
-    check(transport->effects.size() == 2 && transport->effects.at(0).at("action") == "reply" &&
-              transport->effects.at(0).at("payload").at("text").get<std::string>().find("preview URL") != std::string::npos,
+    check(transport->effects.size() == 1 && transport->effects.at(0).at("payload").at("text") == "Preview unavailable.",
           "Publishing without a preview origin reached transport or did not explain the limitation");
     auto screenshot = event("private-origin", "screenshot", "Inspect a screenshot");
     screenshot["attachments"] =
@@ -550,7 +546,7 @@ void taskUpdates(const std::filesystem::path& database) {
     };
     Channels(store).receiveChannel(channel, "fixture-auth", screenshot, intake);
     runtime.runConversations();
-    check(inspected && transport->effects.size() == 3, "Image approval was not exercised");
+    check(inspected && transport->effects.size() == 2, "Image approval was not exercised");
     policyRules.changeRule(root, RuleKind::ask, Action::channel_read, channelTarget, false);
     policyRules.setMode(root, "full");
     model.decideNext = std::move(taskModel);
@@ -568,12 +564,15 @@ void taskUpdates(const std::filesystem::path& database) {
                                      .options = {{"Preview", "preview"}, {"Production", "production"}}}};
         return observed;
     };
-    model.decideNext = [](const ModelInput&) -> Decision { return reply("Unexpected turn"); };
+    model.decideNext = [](const ModelInput& input) -> Decision {
+        if (input.event.contains("sessionWake")) return {"no_reply", Json::object(), {}};
+        return reply("Unexpected turn");
+    };
     const auto target = channelPolicyTarget({channel, "workspace", "", ""});
     policyRules.setMode(root, "supervised");
     policyRules.changeRule(root, RuleKind::ask, Action::channel_post, target, true);
     for (int i = 0; i < 4; ++i) runtime.tick();
-    check(transport->effects.size() == 4, "Task question sent before Ask-first approval");
+    check(transport->effects.size() == 3, "Task question sent before Ask-first approval");
     const auto items = Inbox(store).inbox(owner);
     const auto card = std::ranges::find_if(items, [](const auto& item) { return item.at("itemKind") == "policy_approval"; });
     check(card != items.end(), "Task question did not create an approval");
@@ -584,7 +583,7 @@ void taskUpdates(const std::filesystem::path& database) {
     policyRules.changeRule(root, RuleKind::ask, Action::channel_post, target, false);
     runtime.tick();
 
-    check(transport->effects.size() == 5 && transport->effects.back().at("origin").at("threadRef") == "private-origin" &&
+    check(transport->effects.size() == 4 && transport->effects.back().at("origin").at("threadRef") == "private-origin" &&
               transport->effects.back().at("payload").at("suggestions") == Json::array({"Preview", "Production"}),
           "Task question was not delivered to the originating thread");
     policyRules.setMode(root, "full");
@@ -601,7 +600,9 @@ void taskUpdates(const std::filesystem::path& database) {
     check(Tasks(store).task(taskId).task.state == TaskState::waiting, "Another thread cancelled a private task");
 
     model.decideNext = [&](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake")) return reply("Private release completed.");
+        if (input.event.contains("sessionWake"))
+            return input.event.at("turn").empty() ? Decision{"complete", {{"report", input.event.at("task").at("report")}}, {}}
+                                                  : reply("Private release completed.");
         const auto& steps = input.event.at("turn");
         if (steps.empty()) return answerQuestion(taskJson(Tasks(store).task(taskId)), "Preview");
         check(steps.at(0).at("result").at("ok") == true, "Originating thread could not answer its question");
@@ -614,16 +615,16 @@ void taskUpdates(const std::filesystem::path& database) {
     t3.observeRun = [](const RunRef&) { return finished(); };
     for (int i = 0; i < 5; ++i) runtime.tick();
     runtime.runConversations();
-    check(Tasks(store).task(taskId).task.state == TaskState::completed && transport->effects.size() == 9 &&
-              transport->effects.at(7).at("origin").at("threadRef") == "private-origin" &&
-              transport->effects.at(7).at("payload").at("text") == "Session report" &&
+    check(Tasks(store).task(taskId).task.state == TaskState::completed && transport->effects.size() == 8 &&
+              transport->effects.at(6).at("origin").at("threadRef") == "private-origin" &&
+              transport->effects.at(6).at("payload").at("text") == "Session report" &&
               transport->effects.back().at("origin").at("threadRef") == "private-origin" &&
               transport->effects.back().at("payload").at("text") == "Private release completed.",
           "Task completion or the Bot's follow-up was not delivered to the originating thread");
     check(Channels(store).receiveChannel(channel, "fixture-auth", original, intake) == receipt, "Task-start event changed on replay");
     Channels(store).receiveChannel(channel, "fixture-auth", answer, intake);
     runtime.runConversations();
-    check(transport->effects.size() == 9, "Task replay repeated a channel update");
+    check(transport->effects.size() == 8, "Task replay repeated a channel update");
 }
 
 void compactedContextIsWebScoped(const std::filesystem::path& database) {
@@ -775,7 +776,8 @@ void taskQuestionChoices(const std::filesystem::path& database) {
         return observed;
     };
     model.decideNext = [](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake")) return reply("Noted.");
+        if (input.event.contains("sessionWake"))
+            return input.event.at("sessionWake").at("reason") == "question" ? Decision{"no_reply", Json::object(), {}} : reply("Noted.");
         if (input.event.at("turn").empty()) return {"start_task", {{"request", input.event.at("text")}}, {}};
         return reply("Task started.");
     };

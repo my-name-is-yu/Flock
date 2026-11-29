@@ -228,7 +228,12 @@ AssignedRun runtime::OutboxDispatch::recordRunAssignment(const TaskData& task, c
 }
 
 void runtime::OutboxDispatch::writeDestinationReport(TaskData& task, DestinationRun& run, const Observation& observed) {
-    if (taskRunReports.recordDestinationReport(task, run, observed) && task.state == TaskState::cancelling) runs.cancelDone(task);
+    if (!taskRunReports.recordDestinationReport(task, run, observed)) return;
+    if (task.state == TaskState::cancelling)
+        runs.cancelDone(task);
+    else if (task.state == TaskState::deciding)
+        taskEvents.event(task, "runs-settled/" + std::to_string(task.generation),
+                         {{"kind", "result"}, {"status", task.runOutcome() == RunOutcome::all_completed ? "completed" : "failed"}});
 }
 
 bool runtime::OutboxDispatch::setDestinationStatus(DestinationRun& run, DestinationRunPhase status, std::string detail) {
@@ -393,6 +398,15 @@ SELECT id,?,stopped_through FROM session_participations WHERE id=? AND stopped_t
                 outboxStorage.recordUnconfirmedAnswer(task.id, *saved);
             else
                 outboxStorage.setOutboxPhase(key, OutboxPhase::closed);
+            if (!gone && !cancelling && task.sourceMessageId && task.question && task.activeRun) {
+                task.actionId.clear();
+                task.t3CheckAt.reset();
+                const auto detail = bounded(outcome.detail.empty() ? "The Session did not accept the answer." : outcome.detail, 2048);
+                taskEvents.event(task, "answer-rejected/" + key, {{"kind", "question"}, {"rejection", detail}});
+                task.question->target = questionTarget(task);
+                task.state = TaskState::deciding;
+                return true;
+            }
             questions.closeQuestion(task, gone ? "question_gone" : "answer_rejected", gone ? "resolved_or_expired" : "requires_t3");
             task.actionId.clear();
             task.t3CheckAt.reset();

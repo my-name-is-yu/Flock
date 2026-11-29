@@ -56,6 +56,13 @@ AND NOT EXISTS (
   SELECT 1 FROM policy_approvals approval WHERE approval.task=task.id AND turn=0 AND status='pending'
 )
 UNION ALL
+SELECT task.id,NULL FROM tasks task JOIN events event ON event.task_id=task.id AND event.id=json_extract(task.data,'$.eventId')
+WHERE task.state IN ('queued','deciding') AND event.consumed=0
+AND EXISTS (SELECT 1 FROM task_run_destinations WHERE task_id=task.id)
+AND NOT EXISTS (
+  SELECT 1 FROM task_run_destinations WHERE task_id=task.id AND status IN ('queued','running','confirmation_pending')
+)
+UNION ALL
 SELECT slot.id,slot.action_id FROM slots slot JOIN tasks task ON task.id=slot.id
 WHERE slot.action_id IS NOT NULL AND (task.state='cancelling' OR EXISTS (
   SELECT 1 FROM outbox stop WHERE stop.id=slot.action_id AND stop.stop_operation IS NOT NULL

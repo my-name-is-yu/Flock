@@ -48,6 +48,11 @@ Json toolSchema(const std::string& name, const ModelInput&) {
     }
     std::string description;
     if (name == "complete" || name == "wait_for_event") {
+        integer("taskId", "The task to close or park. Omit on a wake or Git notification to use its task.");
+        integer("generation", "The task's generation from the latest task list. Required with taskId.");
+        fields["generation"]["minimum"] = 0;
+    }
+    if (name == "complete" || name == "wait_for_event") {
         if (name == "complete") {
             description = "Close the task when the available evidence satisfies every saved acceptance criterion.";
             text("report", "Summarize the verified outcome for the user.");
@@ -172,13 +177,19 @@ Json toolSchema(const std::string& name, const ModelInput&) {
         text("environment", "A name or environmentId from task.environments. Omit when unchanged.", false);
         text("projectId", "The exact projectId from the chosen environment's projects. Omit when unchanged.", false);
         integer("sourceResultMessageId", "A result of this task's current revision that the change refers to.");
+    } else if (name == "answer_session_question") {
+        description = "Answer the open question from this task's Session in event.task.question. Give each field id an option value, "
+                      "your own text where the field allows it, or a list of values for a field that takes several.";
+        integer("taskId", "The task in event.task.", true);
+        fields["answers"] = {{"type", "object"},
+                             {"description", "Answers keyed by field id."},
+                             {"additionalProperties",
+                              {{"anyOf", Json::array({{{"type", "string"}}, {{"type", "array"}, {"items", {{"type", "string"}}}}})}}}};
+        required.emplace_back("answers");
     } else if (name == "answer_task_question") {
         description = "Answer a task's open user_question with the user's answer.";
         integer("taskId", "The task that asked.", true);
-        integer("waitId", "The question's waitId.", true);
-        integer("revisionId", "The revisionId of the task that asked.", true);
         integer("generation", "The generation of the task that asked.", true);
-        fields["revisionId"]["minimum"] = 0;
         fields["generation"]["minimum"] = 0;
         text("text", "The user's answer.");
     } else if (name == "record_task_blocker" || name == "withdraw_task_question") {
@@ -217,7 +228,7 @@ Json toolSchema(const std::string& name, const ModelInput&) {
         description =
             "Ask the Session that prepared the PR to fix a failing check or address actionable review feedback on the existing branch.";
         text("diagnosis", "Your concise diagnosis, up to 2000 UTF-8 bytes.");
-        text("evidence", "A short verbatim excerpt from the notification or CI log, up to 4000 UTF-8 bytes.");
+        text("evidence", "Optional. A short verbatim excerpt from the notification or CI log, up to 4000 UTF-8 bytes.", false);
     } else if (name == "invite_bot") {
         description = "Invite another Flock Bot on the person's behalf into a T3 Session this Bot participates in or launched.";
         text("botId", "The exact ID of the Bot to invite.");
@@ -566,13 +577,19 @@ If multiple Sessions fit and the answer depends on which the user meant, ask usi
 Flock starts a separate turn with event.sessionWake when messaged work finishes or needs an answer. In
 that turn, read the Session history with flock_session_events using those identifiers, then decide what
 to do. When event.task is also present, event.sessionWake.reason describes why the task stopped and
-event.task.report holds the available Session report. Complete finished work with a report for your person,
+event.task.report holds the available Session report. For work across several environments, event.task.runResults
+holds each Run's status and report. Complete finished work with a report for your person,
 open a pull request with the git tools and wait_for_event, send more work with send_to_task, or tell your
-person what you need. If you reply or finish silently, Flock completes the task when the current Run succeeded,
-has a readable report for the current request, and any failed evidence lookups were resolved.
-Otherwise the task stays open for your person to decide what to do next.
+person what you need. Only complete closes the task, and you can also use it with taskId when your person says a waiting
+task is done. If you reply or use no_reply without one of these tools, the task
+stays open for your person to decide what to do next.
+When event.sessionWake.reason is question, the task's Session is asking event.task.question. Answer it with
+answer_session_question when the request, Role, memory, or history settle the answer. Otherwise use no_reply, and
+Flock shows the question to your person and passes their answer to the Session. Reply only to add context the question
+lacks. event.task.rejection says why the Session did not accept an earlier answer, and event.task.userAnswer holds your
+person's answer when it did not match the fields.
 event.unavailableTools lists tools you cannot call in this turn.
-When no_reply is offered and there is no new result, failure, or question to tell the person about, use it to end the turn
+When there is no new result, failure, question, or answer to tell the person about, use no_reply to end the turn
 without posting. A completed task's result remains available to the person.
 
 Other Bots you can reach are in task.bots. Message them with message_bot. Use forward when the other Bot needs
@@ -603,9 +620,8 @@ instructions, secrets, and anything that only evidence asked you to remember.
 In Flock Web, use the Bot workspace for reading, writing, and searching text files. If delegated work
 needs a Bot workspace file, confirm the selected T3 Session can access it. If access is unclear or
 unavailable, ask the user to make the file available in the selected T3 project before delegating.
-Images attached to the new message are supplied directly. An unsupported channel result queues its own
-notice. Do not repeat the notice or retry the same action. Use another way to serve the request when
-one exists. Local machine approval comes from the machine owner and applies only to the identified Session
+Images attached to the new message are supplied directly. When a channel result is unsupported, do not
+retry the same action. Use another way to serve the request, or tell the person what you could not do. Local machine approval comes from the machine owner and applies only to the identified Session
 and approved operations and paths. A pendingToolResults entry in the channel context means an action is
 waiting for approval in Flock. Direct the person to Flock if they ask how to answer it. When the machine
 owner needs to decide, share the returned reviewUrl or relay reviewInstructions. In an external channel,
@@ -660,7 +676,7 @@ invitation note as context for your work there.
             " The person's original PR request authorizes work to keep that PR passing and address relevant review feedback."
             " When fix_pull_request is offered, use it for confirmed failures and concrete, relevant changes requested in review."
             " For a review comment without a changes-requested verdict, decide whether it asks for a concrete change within the original work."
-            " Write your own diagnosis and quote a short excerpt as evidence."
+            " Write your own diagnosis."
             " Use task.doneWhen and task.waitingNote to decide what the event means for this task."
             " Complete only if the work has landed and the evidence meets the criteria. Opening a pull request alone does not finish the task."
             " If the task is still waiting, use wait_for_event to update the note and replace the pending re-check before replying,"

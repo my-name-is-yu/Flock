@@ -263,7 +263,12 @@ void notesAcrossConversationAndWork() {
     static constexpr auto explanation = "The Session supplied the evidence required for completion.";
     struct ModelFixture final : Model {
         std::vector<Json> requests;
-        ModelTurn decide(const ModelInput& input) override { return {{choose(input)}}; }
+        ModelTurn decide(const ModelInput& input) override {
+            auto next = choose(input);
+            if (!input.event.contains("sessionWake")) return {{std::move(next)}};
+            return {{{"complete", {{"report", input.event.at("task").at("report")}}, "The Session returned the required evidence"},
+                     std::move(next)}};
+        }
         Decision choose(const ModelInput& input) {
             requests.push_back(responseRequest(input));
             const auto context = Json::parse(requestText(requests.back()));

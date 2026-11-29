@@ -111,9 +111,21 @@ struct Runtime::Impl {
         if (work.destinationAction) {
             auto& run = destinationRun(task, *work.destinationAction);
             if (run.outstanding()) dispatch.stepDestination(task, run);
+            task = updates.snapshot(id);
+        }
+        if (!task.runResults().empty()) {
+            // Once every destination settles, the task's events go to its Bot.
+            if (!task.sourceMessageId || std::ranges::any_of(task.runResults(), &DestinationRun::outstanding) ||
+                (task.state != TaskState::deciding && task.state != TaskState::queued))
+                return;
+            Json event;
+            {
+                std::lock_guard guard(database.mutex);
+                event = taskEvents.currentEvent(task);
+            }
+            if (!event.is_null() && event.at("consumed") != true) decisions.handle(task, event, nullptr);
             return;
         }
-        if (!task.runResults().empty()) return;
         if (runs.shouldStop(task))
             dispatch.stop(task);
         else if (task.pendingRunReport)
