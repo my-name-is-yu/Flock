@@ -5,5 +5,4 @@
 namespace flockv0 {
 struct RunRef;
 Json runJson(const RunRef&);
-RunRef runRef(const Json&);
 }

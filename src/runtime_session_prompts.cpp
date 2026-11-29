@@ -288,8 +288,4 @@ runtime::SessionPrompts::WorkPrompt runtime::SessionPrompts::workPrompt(const Ta
                                                                         std::size_t actionIdBytes) {
     return workPrompt(task, event, actionIdBytes, nullptr);
 }
-
-std::vector<OutboxInstruction> runtime::SessionPrompts::pendingInstructions(const TaskData& task, const Json& event) {
-    return workPrompt(task, event, 0).pending;
-}
 }

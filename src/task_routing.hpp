@@ -70,7 +70,6 @@ public:
     void applyProjectCatalog(TaskData& task, const ProjectCatalog& catalog);
     void assignProject(TaskData&, std::string_view project);
     std::set<std::string> registeredT3Environments(std::string_view bot);
-    std::string taskEnvironment(std::string_view bot, const Json& routing, std::string_view name = {});
     TaskRoute taskRoute(std::string_view bot, const Json& routing, std::string_view name, const TaskData* movingTask = nullptr,
                         const TaskDestinations* linked = nullptr);
     StartDestinations startDestinations(const conversation::Message&, const Json& args, bool resume, const WorkSession* selectedSession,

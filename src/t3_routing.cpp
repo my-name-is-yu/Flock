@@ -200,10 +200,6 @@ std::string TaskRouting::defaultT3Environment(std::string_view bot, std::string_
     return connected.size() == 1 ? *connected.begin() : std::string{};
 }
 
-std::string TaskRouting::taskEnvironment(std::string_view bot, const Json& routing, std::string_view name) {
-    return taskRoute(bot, routing, name).environmentId;
-}
-
 TaskRoute TaskRouting::taskRoute(std::string_view bot, const Json& routing, std::string_view name, const TaskData* movingTask,
                                  const TaskDestinations* linked) {
     using conversation_storage::ToolError;

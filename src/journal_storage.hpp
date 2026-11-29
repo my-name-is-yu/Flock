@@ -23,7 +23,6 @@ struct SendStartedEntry;
 struct SessionStop;
 struct SettledRunReport;
 struct TaskRevisionEntry;
-struct ToolErrorEntry;
 struct UserAnswerEntry;
 struct Wait;
 enum class JournalKind;
@@ -35,7 +34,6 @@ public:
 
     Id journal(Id, const Wait&);
     Id journal(Id, const CompletionEntry&);
-    Id journal(Id, const ToolErrorEntry&);
     Id journal(Id, const DecisionEntry&);
     Id journalCancelRequested(Id, SessionStop);
     Id journalCancelled(Id);

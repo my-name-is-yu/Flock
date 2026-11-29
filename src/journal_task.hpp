@@ -33,13 +33,6 @@ struct CompletionEntry {
     const OutboxSourceRun* source() const;
 };
 
-struct ToolErrorEntry {
-    Id eventId;
-    std::string tool, error;
-    bool unknownDelivery;
-    std::variant<Json, std::string> arguments;
-};
-
 struct DecisionEntry {
     Id eventId;
     std::optional<Id> revisionId;
@@ -50,8 +43,6 @@ struct DecisionEntry {
 
 CompletionEntry decodeCompletion(Id, const Json&);
 Json encodeCompletion(const CompletionEntry&);
-ToolErrorEntry decodeToolError(Id, const Json&);
-Json encodeToolError(const ToolErrorEntry&);
 DecisionEntry decodeJournalDecision(Id, const Json&);
 Json encodeJournalDecision(const DecisionEntry&);
 }

@@ -112,9 +112,6 @@ Json runJson(const RunRef& run) {
     if (!run.gatewayEnvironmentId.empty()) result["gatewayEnvironmentId"] = run.gatewayEnvironmentId;
     return result;
 }
-RunRef runRef(const Json& data) {
-    return {field(data, "threadId"), field(data, "runId"), field(data, "link"), field(data, "gatewayEnvironmentId")};
-}
 
 Store::Impl::Impl(Store& store, std::filesystem::path file, StoreOptions options)
     : store(store), options(std::move(options)), path(std::move(file)) {
