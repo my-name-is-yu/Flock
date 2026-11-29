@@ -9,8 +9,10 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace flockv0 {
@@ -153,29 +155,37 @@ WHERE kind='conversation_reply' AND reply_to_message_id IS NOT NULL GROUP BY rep
     while (replies.next())
         if (auto* request = requestFor(replies.number(0)))
             request->lastReplyAt = std::max(request->lastReplyAt.value_or(0), replies.number(1));
-    auto tasks = database_.query(R"SQL(
-SELECT t.source_message_id,t.state,
-  (SELECT count(*) FROM runs r WHERE r.task_id=t.id AND r.cancelled_before_start=0)
-FROM tasks t WHERE t.source_message_id IS NOT NULL
+    // A Run is counted once by its identity. Session message receipts come first: a later send to a saved destination
+    // replaces the Run ID in runs, so only its receipt keeps the earlier Run, attributed to the message that sent it.
+    std::set<std::tuple<std::string, std::string, std::string>> seenRuns;
+    auto sends = database_.query(R"SQL(
+SELECT message_id,environment,thread,run,wake_on_end,notified,run_finished FROM session_message_waits ORDER BY rowid
 )SQL");
+    while (sends.next()) {
+        auto* request = requestFor(sends.number(0));
+        if (!seenRuns.emplace(sends.string(1), sends.string(2), sends.string(3)).second || !request) continue;
+        ++request->sessionMessageRuns;
+        const bool wakeOnEnd = sends.number(4) != 0;
+        // A wake that is still expected means the request has more turns to come.
+        if (wakeOnEnd && sends.number(5) == 0) request->running = true;
+        if (!wakeOnEnd && sends.number(6) != 0) ++request->skippedSessionWakes;
+    }
+    auto runs = database_.query(R"SQL(
+SELECT t.source_message_id,r.environment_id,r.thread_id,r.run_id FROM runs r JOIN tasks t ON t.id=r.task_id
+WHERE t.source_message_id IS NOT NULL AND r.cancelled_before_start=0 ORDER BY r.rowid
+)SQL");
+    while (runs.next())
+        if (seenRuns.emplace(runs.string(1), runs.string(2), runs.string(3)).second)
+            if (auto* request = requestFor(runs.number(0))) ++request->taskRuns;
+    auto tasks = database_.query("SELECT source_message_id,state FROM tasks WHERE source_message_id IS NOT NULL");
     while (tasks.next())
         if (auto* request = requestFor(tasks.number(0))) {
             ++request->tasks;
-            request->taskRuns += tasks.number(2);
             const auto state = tasks.string(1);
             if (state == "waiting" || state == "external_waiting")
                 request->waiting = true;
             else if (state != "completed" && state != "cancelled")
                 request->running = true;
-        }
-    auto sends = database_.query(R"SQL(
-SELECT message_id,count(*),count(*) FILTER (WHERE wake_on_end=0 AND run_finished=1)
-FROM session_message_waits WHERE task_id IS NULL GROUP BY message_id
-)SQL");
-    while (sends.next())
-        if (auto* request = requestFor(sends.number(0))) {
-            request->sessionMessageRuns += sends.number(1);
-            request->skippedSessionWakes += sends.number(2);
         }
 
     auto rows = Json::array();
@@ -185,7 +195,8 @@ FROM session_message_waits WHERE task_id IS NULL GROUP BY message_id
         const auto state = request.running ? "running" : request.waiting ? "waiting" : "done";
         Json completion = nullptr;
         if (!request.running && request.lastReplyAt) completion = std::max<Seconds>(0, *request.lastReplyAt - request.startedAt);
-        const bool tokensKnown = request.modelCalls > request.usageMissing;
+        // Token totals are reported only when every model call recorded its usage; a partial sum would understate cost.
+        const bool tokensKnown = request.modelCalls > 0 && request.usageMissing == 0;
         Json row = {{"messageId", id},
                     {"bot", request.bot},
                     {"source", request.source},
@@ -238,6 +249,7 @@ FROM session_message_waits WHERE task_id IS NULL GROUP BY message_id
             {"requests", std::move(rows)},
             {"missing",
              {"T3 Worker token usage", "time spent waiting for the model budget",
+              "token totals of requests with a model call that recorded no usage",
               "completion time of requests that are still running or end without a reply"}}};
 }
 }

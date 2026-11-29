@@ -3288,6 +3288,39 @@ void usageReportSeparatesRequestsAndMarksMissingUsage() {
     check(later.at("requests").empty() && later.at("summary").at("modelCalls").at("total").is_null(),
           "the usage report included requests before --since");
     check(report.dump().find("First request") == std::string::npos, "the usage report exposed message text");
+
+    f.script("Mixed usage", {[&](const ModelInput&) {
+                                 f.model.usage = Json::object();
+                                 return Decision{"find_tasks", Json::object(), "Look for earlier work"};
+                             },
+                             [&](const ModelInput&) {
+                                 f.model.usage = {{"input_tokens", 70}, {"output_tokens", 7}};
+                                 return Decision{"reply", {{"text", "Nothing earlier."}}, "Report"};
+                             }});
+    const auto mixed = requestUsage(*f.store, f.receive("usage-mixed", "Mixed usage").at("messageId").get<Id>());
+    check(mixed.at("modelCalls") == 2 && mixed.at("tokens").at("callsWithoutUsage") == 1 && mixed.at("tokens").at("input").is_null() &&
+              UsageReport(*f.store).report().at("summary").at("inputTokens").at("total") == 50,
+          "a request with a call that recorded no usage reported a partial token total");
+}
+
+void usageReportKeepsRequestsWithAnExpectedWakeRunning() {
+    Fixture f;
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    f.t3.sessions[{"desktop", "session-pending"}] = {"Existing Session",     "Project", "project", "running", "2026-11-25T00:00:00Z",
+                                                     "2026-11-25T00:00:00Z", {},        false};
+    f.t3.waitForSessionRuns = true;
+    const Json args{{"environmentId", "desktop"}, {"threadId", "session-pending"}, {"text", "Check the release"}};
+    f.script("Ask the Session", {[&](const ModelInput&) { return Decision{"message_session", args, "Ask it"}; }, say("Asked.")});
+    const auto message = f.receive("pending-session-wake", "Ask the Session").at("messageId").get<Id>();
+    f.tick(2);
+    const auto pending = requestUsage(*f.store, message);
+    check(pending.at("state") == "running" && pending.at("completionSeconds").is_null() && pending.at("t3Runs") == 1,
+          "a request waiting for its Session wake was reported as done");
+    f.t3.finish(f.t3.sent.at(0).target.threadId == "session-pending" ? f.t3.delivered(f.t3.sent.at(0).actionId).runId : "", "Checked");
+    f.tick(4);
+    const auto finished = requestUsage(*f.store, message);
+    check(finished.at("state") == "done" && finished.at("turns") == 2 && !finished.at("completionSeconds").is_null(),
+          "the request did not finish after its Session wake");
 }
 
 void ordinarySessionApprovalKeepsItsPayload() {
@@ -4779,6 +4812,7 @@ int main(int argc, char** argv) {
         ordinarySessionApprovalKeepsItsPayload();
         informationOnlySessionMessageSkipsTheEndWake();
         usageReportSeparatesRequestsAndMarksMissingUsage();
+        usageReportKeepsRequestsWithAnExpectedWakeRunning();
         lateSavedDestinationReceiptKeepsTaskAndSlot();
         pinnedDestinationFollowupKeepsVerificationContract();
         preparedSavedSessionSendSettlesAfterAccessLoss();
