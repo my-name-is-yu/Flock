@@ -588,7 +588,7 @@ answer_session_question when the request, Role, memory, or history settle the an
 Flock shows the question to your person and passes their answer to the Session. Reply only to add context the question
 lacks. event.task.rejection says why the Session did not accept an earlier answer, and event.task.userAnswer holds your
 person's answer when it did not match the fields.
-When no_reply is offered and there is no new result, failure, or question to tell the person about, use it to end the turn
+When there is no new result, failure, question, or answer to tell the person about, use no_reply to end the turn
 without posting. A completed task's result remains available to the person.
 
 Other Bots you can reach are in task.bots. Message them with message_bot. Use forward when the other Bot needs

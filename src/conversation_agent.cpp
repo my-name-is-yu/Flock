@@ -944,11 +944,7 @@ FROM conversation_steps WHERE message_id=? AND json_extract(decision,'$[0].tool'
 )SQL",
                                 {message.id});
     sends.next();
-    const bool sendsSucceeded = sends.number(0) == sends.number(1);
-    const auto wake = message.routing.find("sessionWake");
-    if (wake != message.routing.end()) return sendsSucceeded;
-    if (!message.channelScope.empty() || message.routing.contains("sessionOrigin")) return false;
-    return sendsSucceeded && (sends.number(0) > 0 || message.routing.contains("botMessage"));
+    return sends.number(0) == sends.number(1);
 }
 
 void ConversationTurns::finishTurn(const Message& message, std::optional<std::string> text, const Json& suggestions,

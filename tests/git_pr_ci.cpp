@@ -113,6 +113,7 @@ private:
                 std::vector<std::string> expected{"reply", "read_tool_result", "git_pr_status"};
                 if (gitEvent.at("headSha") != "") expected.push_back("git_commit_status");
                 if (gitEvent.at("jobId") != 0) expected.push_back("git_read_ci_logs");
+                expected.push_back("no_reply");
                 if (input.task.contains("waitingNote")) expected.push_back("wait_for_event");
                 check(input.tools == expected, "Webhook supplied unexpected tools or changed their order");
                 if (gitEvent.at("jobId") == 81)

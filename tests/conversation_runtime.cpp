@@ -738,6 +738,18 @@ void personCanCloseAWaitingTask() {
           "the person could not close a task that was waiting on them");
 }
 
+void personTurnsCanEndSilently() {
+    Fixture f;
+    bool asked = false;
+    f.script("ありがとう", {[&asked](const ModelInput& input) {
+                 asked = true;
+                 check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "no_reply was not offered to a person's message");
+                 return Decision{"no_reply", Json::object(), {}};
+             }});
+    const auto receipt = f.receive("thanks", "ありがとう");
+    check(asked && f.response(receipt).is_null(), "the Bot could not end a person's turn silently");
+}
+
 void answersNeedTheirOwnReplyTargetAndAStableTask() {
     Fixture f;
     const auto color = TaskIntake(*f.store).submit(f.routing("色を決める"));
@@ -4601,6 +4613,7 @@ int main(int argc, char** argv) {
         sessionQuestionsReachTheBotFirst();
         answersStayOnTheirQuestion();
         personCanCloseAWaitingTask();
+        personTurnsCanEndSilently();
         answersNeedTheirOwnReplyTargetAndAStableTask();
         exactOfferedAnswersUseTheModel();
         latestSuggestionsTakePrecedenceOverAnInheritedQuestion();
