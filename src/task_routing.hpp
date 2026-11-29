@@ -77,9 +77,9 @@ public:
     TaskDestinations discoverTaskDestinations(T3&, const conversation::Message&, bool listProjects, const Json* change = nullptr);
     TaskChange taskChange(const conversation::Message&, const Json& args, const TaskData& task, const TaskDestinations& linked);
     std::string defaultT3Environment(std::string_view bot, std::string_view configured, std::string_view preferred);
-private:
+    // The preferred project if listed, else the remembered one if listed, else the only project, else none.
     static std::string selectT3Project(const std::vector<T3Project>&, std::string_view preferred, std::string_view remembered);
-
+private:
     Database& database;
     const Policy& permissions;
     WaitStorage& waitStorage;
