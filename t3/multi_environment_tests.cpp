@@ -147,6 +147,9 @@ struct Script final : Model {
                       {{"taskId", cancelTask}, {"generation", cancelGeneration}, {"destination", linkedOnly ? nativeChoice : "env-mini"}},
                       "Stop only Mini"}}};
             const auto& turn = input.event.at("turn");
+            if (turn.empty() && input.event.contains("sessionWake") && input.event.contains("task") &&
+                input.event.at("sessionWake").at("reason") == "finished")
+                return {{{"complete", {{"report", input.event.at("task").value("report", "Done.")}}, "The Session finished"}}};
             if (turn.empty() && input.event.value("text", "") == request) {
                 Json args{{"request", request}};
                 if (!selectedEnvironment.empty()) args["environment"] = selectedEnvironment;

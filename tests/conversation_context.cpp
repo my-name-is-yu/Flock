@@ -99,7 +99,11 @@ struct Bot : Model {
         if (input.event.at("kind") != "conversation_turn") throw std::runtime_error("Unexpected task decision: " + input.event.dump());
         history = input.history;
         if (conversation) return conversation(input);
-        if (input.event.contains("sessionWake")) return {"reply", {{"text", "The work finished"}}, "Tell the person"};
+        if (input.event.contains("sessionWake")) {
+            if (input.event.contains("task") && input.event.at("turn").empty() && input.event.at("sessionWake").at("reason") == "finished")
+                return {"complete", {{"report", input.event.at("task").value("report", "The work finished")}}, "Close the finished task"};
+            return {"reply", {{"text", "The work finished"}}, "Tell the person"};
+        }
         if (!action.tool.empty())
             require(std::ranges::find(input.tools, action.tool) != input.tools.end(), "tool missing from conversation runtime");
         if (input.event.at("turn").empty() && !action.tool.empty()) return action;
@@ -381,8 +385,10 @@ void sessionQuestionReachesThePerson() {
     const auto task = f.start("Ask for the output format");
     std::vector<std::string> reasons;
     f.bot.conversation = [&](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake")) reasons.push_back(input.event.at("sessionWake").at("reason"));
+        if (input.event.contains("sessionWake") && input.event.at("turn").empty())
+            reasons.push_back(input.event.at("sessionWake").at("reason"));
         if (reasons.size() == 1 && reasons.back() == "question") return {"no_reply", Json::object(), {}};
+        if (input.event.at("turn").empty()) return {"complete", {{"report", "Used the default format"}}, "The Session finished"};
         return {"reply", {{"text", "Noted"}}, "Tell the person"};
     };
     f.ticks(3);

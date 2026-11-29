@@ -604,7 +604,9 @@ void taskUpdates(const std::filesystem::path& database) {
     check(Tasks(store).task(taskId).task.state == TaskState::waiting, "Another thread cancelled a private task");
 
     model.decideNext = [&](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake")) return reply("Private release completed.");
+        if (input.event.contains("sessionWake"))
+            return input.event.at("turn").empty() ? Decision{"complete", {{"report", input.event.at("task").at("report")}}, {}}
+                                                  : reply("Private release completed.");
         const auto& steps = input.event.at("turn");
         if (steps.empty()) return answerQuestion(taskJson(Tasks(store).task(taskId)), "Preview");
         check(steps.at(0).at("result").at("ok") == true, "Originating thread could not answer its question");

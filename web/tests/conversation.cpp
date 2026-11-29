@@ -1175,7 +1175,8 @@ void botStartedTaskKeepsItsBotOrigin(const std::filesystem::path& path, std::str
     model.script = [&](const ModelInput& input) -> Decision {
         if (input.event.contains("sessionWake")) {
             woke = true;
-            check(input.event.contains("task") && input.event.contains("botMessage"), "the task wake lost the Bot that asked for the work");
+            check(!input.event.at("turn").empty() || (input.event.contains("task") && input.event.contains("botMessage")),
+                  "the task wake lost the Bot that asked for the work");
             for (const auto* tool : {"request_bot_change", "update_bot_setup", "write_memory", "create_schedule", "request_secret_input"})
                 check(std::ranges::find(input.tools, tool) == input.tools.end(), "a Bot-started task woke with the person's authority");
             const bool silentAvailable = std::ranges::find(input.tools, "no_reply") != input.tools.end();
@@ -1183,13 +1184,13 @@ void botStartedTaskKeepsItsBotOrigin(const std::filesystem::path& path, std::str
                 check(!silentAvailable, "A failed Bot handoff still allowed the task wake to finish silently");
                 return {"reply", {{"text", "The report could not be delivered to the requesting Bot."}}, "Report the failed handoff"};
             }
-            check(silentAvailable == canFinishSilently,
-                  "The silent tool was unavailable for a readable success or allowed for other results");
+            if (!canFinishSilently) return {"reply", {{"text", replyText}}, {}};
+            if (input.event.at("turn").empty())
+                return {"complete", {{"report", input.event.at("task").at("report")}}, "The Session report answers the request"};
             if (failHandoff) {
                 handoffAttempted = true;
                 return {"message_bot", {{"botId", "ernest"}, {"text", "The task completed."}}, "Return the result"};
             }
-            if (!canFinishSilently) return {"reply", {{"text", replyText}}, {}};
             return {"no_reply", Json::object(), {}};
         }
         if (!input.event.at("turn").empty()) return {"reply", {{"text", "Done."}}, "Tell the person"};
@@ -1433,7 +1434,11 @@ Json chatGPTToolCall(std::string_view name, Json arguments, std::string_view rea
 }
 
 Json chatGPTConversationTool(const Json& task, const Json& event) {
-    if (event.contains("sessionWake")) return chatGPTToolCall("reply", {{"text", "The work finished."}});
+    if (event.contains("sessionWake")) {
+        if (event.contains("task") && event.at("turn").empty() && event.at("sessionWake").at("reason") == "finished")
+            return chatGPTToolCall("complete", {{"report", event.at("task").at("report")}});
+        return chatGPTToolCall("reply", {{"text", "The work finished."}});
+    }
     const auto text = event.at("text").get<std::string>();
     const auto& steps = event.at("turn");
     if (event.contains("botMessage") && steps.empty()) {

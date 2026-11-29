@@ -164,6 +164,9 @@ struct Script : Model {
                     if (beforeComplete) beforeComplete(woken);
                     return onResult(woken);
                 }
+                if (input.event.contains("task") && input.event.at("turn").empty() &&
+                    input.event.at("sessionWake").at("reason") == "finished")
+                    return {"complete", {{"report", input.event.at("task").value("report", "Done.")}}, "Scripted completion"};
                 return {"reply", {{"text", "Done."}}, "Scripted reply"};
             }
             const auto text = input.event.at("text").get<std::string>();
@@ -1837,132 +1840,6 @@ std::string settleLearningTask(Fixture& f, Id task, std::string report) {
     f.t3.finish(runId, std::move(report));
     f.reach(task, "completed");
     return runId;
-}
-
-void failedReviewStepDoesNotAutoComplete() {
-    enum class Review { failed, unrelatedRead, recovered, successful, blockedSilent, recoveredSilent };
-    for (const auto review :
-         {Review::failed, Review::unrelatedRead, Review::recovered, Review::successful, Review::blockedSilent, Review::recoveredSilent}) {
-        Fixture f;
-        const auto task = requestLearningTask(f, "Verify the release and its dependency");
-        f.reach(task, "running");
-        f.t3.finish("run-1", "The release build passed.");
-        f.reach(task, "deciding");
-        const auto report = lastTaskEvent(*f.store, task, "report").at("id");
-        const auto dependency = task + 1;
-        f.model.onWake = [&, report](const ModelInput& input) -> Decision {
-            const auto& turn = input.event.at("turn");
-            if (turn.empty()) {
-                if (review == Review::successful) return {"read_result", {{"messageId", report}}, "Read the current release report"};
-                return {"find_tasks", {{"taskId", dependency}}, "Check a release dependency"};
-            }
-            if (review == Review::successful) {
-                check(turn.front().at("result").at("ok") == true, "the release report was not readable");
-                return {"reply", {{"text", "I verified the release."}}, "Report the review result"};
-            }
-            if (turn.size() == 1) {
-                check(turn.front().at("result").at("ok") == false, "the dependency read did not fail");
-                if (review == Review::blockedSilent || review == Review::recoveredSilent)
-                    check(std::ranges::find(input.tools, "no_reply") == input.tools.end(), "an unresolved review allowed silent closure");
-                if (review == Review::recovered || review == Review::recoveredSilent) {
-                    check(TaskIntake(*f.store).submit(f.routing("Release dependency")) == dependency,
-                          "the dependency did not become available");
-                    return {"find_tasks", {{"taskId", dependency}}, "Retry the dependency check"};
-                }
-                if (review == Review::unrelatedRead) return {"read_result", {{"messageId", report}}, "Read the current release report"};
-                return {"reply", {{"text", "I couldn't verify the dependency."}}, "Report the blocked review"};
-            }
-            check(turn.back().at("result").at("ok") == true, "the second evidence read failed");
-            if (review == Review::recoveredSilent) {
-                check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "a recovered review did not allow silent closure");
-                return {"no_reply", Json::object(), {}};
-            }
-            return {"reply", {{"text", "I finished my review."}}, "Report the review result"};
-        };
-        f.advanceUntil([&] { return f.task(task).at("state") != "deciding"; }, "the review did not settle");
-        const bool canComplete = review == Review::recovered || review == Review::successful || review == Review::recoveredSilent;
-        check(f.task(task).at("state") == (canComplete ? "completed" : "waiting") &&
-                  lastTaskEvent(*f.store, task, "completed").is_null() == !canComplete,
-              "the reply settled the task without matching the outcome of its dependency check");
-    }
-}
-
-void failedReviewSearchDoesNotAutoComplete() {
-    enum class Retry { none, otherQuery, otherPage, correctedCursor };
-    for (const auto retry : {Retry::none, Retry::otherQuery, Retry::otherPage, Retry::correctedCursor}) {
-        Fixture f;
-        const auto task = requestLearningTask(f, "Verify the release");
-        f.reach(task, "running");
-        f.t3.finish("run-1", "The release build passed.");
-        f.reach(task, "deciding");
-        const auto dependency = TaskIntake(*f.store).submit(f.routing("Release dependency"));
-        const auto other = TaskIntake(*f.store).submit(f.routing("Other dependency"));
-        f.model.onWake = [&](const ModelInput& input) -> Decision {
-            const auto& turn = input.event.at("turn");
-            if (turn.empty()) {
-                if (retry == Retry::none) return {"find_tasks", {{"query", std::string(401, 'x')}}, "Search for the blocker"};
-                return {"find_tasks", {{"query", "Release dependency"}, {"before", "invalid"}}, "Search for the release dependency"};
-            }
-            if (turn.size() == 1) {
-                check(turn.front().at("result").at("ok") == false, "the task search did not fail");
-                if (retry == Retry::otherQuery) return {"find_tasks", {{"query", "Other dependency"}}, "Check a different dependency"};
-                if (retry == Retry::otherPage)
-                    return {"find_tasks", {{"query", "Release dependency"}, {"before", dependency}}, "Read a different page"};
-                if (retry == Retry::correctedCursor)
-                    return {"find_tasks", {{"query", "Release dependency"}}, "Retry the search with a valid cursor"};
-                return {"reply", {{"text", "The search failed."}}, "Report the failed search"};
-            }
-            const auto& result = turn.back().at("result");
-            check(result.at("ok") == true, "the second task search failed");
-            const auto& matches = result.at("tasks");
-            if (retry == Retry::otherPage)
-                check(matches.empty(), "the other page unexpectedly found the dependency");
-            else
-                check(matches.size() == 1 && matches.at(0).at("taskId") == (retry == Retry::otherQuery ? other : dependency),
-                      "the second search found the wrong dependency");
-            return {"reply", {{"text", "I finished my review."}}, "Report the review result"};
-        };
-        f.advanceUntil([&] { return f.task(task).at("state") != "deciding"; }, "the search review did not settle");
-        const bool canComplete = retry == Retry::correctedCursor;
-        check(f.task(task).at("state") == (canComplete ? "completed" : "waiting") &&
-                  lastTaskEvent(*f.store, task, "completed").is_null() == !canComplete,
-              "the reply settled the task without matching the outcome of its task search");
-    }
-}
-
-void failedReviewSessionSearchDoesNotAutoComplete() {
-    enum class Retry { none, unrelated, sameSearch };
-    for (const auto retry : {Retry::none, Retry::unrelated, Retry::sameSearch}) {
-        Fixture f;
-        const auto task = requestLearningTask(f, "Verify the release against other Sessions");
-        f.reach(task, "running");
-        f.t3.finish("run-1", "The release build passed.");
-        f.reach(task, "deciding");
-        f.t3.sessions[{"desktop", "dependency"}] = {"Release dependency", "Fixture Project",      "project",
-                                                    "completed",          "2026-11-23T00:00:00Z", "2026-11-23T00:00:00Z"};
-        f.t3.sessions[{"desktop", "other"}] = {"Other Session", "Fixture Project",      "project",
-                                               "completed",     "2026-11-23T00:00:00Z", "2026-11-23T00:00:00Z"};
-        f.t3.failNextSessionCatalog = true;
-        f.model.onWake = [&](const ModelInput& input) -> Decision {
-            const auto& turn = input.event.at("turn");
-            const auto* retryQuery = retry == Retry::unrelated ? "Other Session" : "Release dependency";
-            if (turn.empty()) return {"flock_session_search", {{"query", "Release dependency"}}, "Find the dependency Session"};
-            if (turn.size() == 1) {
-                check(turn.front().at("result").at("ok") == false, "the Session search did not fail");
-                if (retry != Retry::none) return {"flock_session_search", {{"query", retryQuery}}, "Search the recovered catalog"};
-            } else {
-                const auto& result = turn.back().at("result");
-                check(result.at("ok") == true && result.at("sessions").size() == 1 && result.at("sessions").at(0).at("title") == retryQuery,
-                      "the second Session search did not find its Session");
-            }
-            return {"reply", {{"text", "Here is my release review."}}, "Report the review result"};
-        };
-        f.advanceUntil([&] { return f.task(task).at("state") != "deciding"; }, "the Session search review did not settle");
-        const bool canComplete = retry == Retry::sameSearch;
-        check(f.task(task).at("state") == (canComplete ? "completed" : "waiting") &&
-                  lastTaskEvent(*f.store, task, "completed").is_null() == !canComplete,
-              "the reply settled the task without matching the outcome of its Session search");
-    }
 }
 
 Decision completeWithLearnings(const ModelInput& input, Json learnings) {
@@ -4715,9 +4592,6 @@ int main(int argc, char** argv) {
         queuedTurnsSeeEarlierReplies();
         requestsOfOneKindShareAPromptCacheScope();
         finishedTurnDoesNotHoldCompletion();
-        failedReviewStepDoesNotAutoComplete();
-        failedReviewSearchDoesNotAutoComplete();
-        failedReviewSessionSearchDoesNotAutoComplete();
         suggestionsStayWithTheBotMessage();
         cancelledReportCanBeReferencedWithoutRestarting();
         resumeRestoresCancelledTaskDirections();

@@ -1310,7 +1310,10 @@ void conversationTaskUsesRequestedSessionModelAfterRestart() {
               savedSession.value("providerInstanceId", std::string{}) == "provider-default",
           "the per-task selection changed the Bot's saved Session defaults");
 
-    f.model.script = [](const ModelInput&) -> Decision { return {"reply", {{"text", "Completed."}}, "Close the completed task"}; };
+    f.model.script = [](const ModelInput& input) -> Decision {
+        if (!input.event.at("turn").empty()) return {"reply", {{"text", "Completed."}}, "Tell the person"};
+        return {"complete", {{"report", "Completed."}}, "Close the completed task"};
+    };
     f.t3.finish("run-1");
     f.reach(task, "completed");
     ConversationIntake(*f.store).receive(localOwner, {"alpha", "", "e", "p"}, "work-with-default", "Use Bot defaults");
@@ -1331,7 +1334,7 @@ void conversationTaskUsesRequestedSessionModelAfterRestart() {
           "a follow-up that omitted sessionModel did not use the unchanged Bot defaults");
 }
 
-void conversationWakeNeedsAReviewedResultToAutoComplete() {
+void conversationWakeReplyLeavesTaskOpen() {
     struct Scenario {
         const char* status;
         bool modelFails;
@@ -1366,14 +1369,8 @@ void conversationWakeNeedsAReviewedResultToAutoComplete() {
             f.runtime->runConversations();
         }
         check(reviewed && f.logs(id, "report") == 1, "the task wake lost its Session report");
-        if (succeeded && !modelFails && readable) {
-            check(f.task(id).at("state") == "completed" && lastTaskEvent(*f.store, id, "completed").at("data").at("text") == "checked",
-                  "a normal review did not close the task with its Session report");
-        } else {
-            check(f.task(id).at("state") == "waiting" && f.task(id).at("wait").at("reason") == "user_question" &&
-                      f.logs(id, "completed") == 0,
-                  "a failed Session or review let the task close automatically");
-        }
+        check(f.task(id).at("state") == "waiting" && f.task(id).at("wait").at("reason") == "user_question" && f.logs(id, "completed") == 0,
+              "a reply closed the task without the Bot's complete");
     }
 }
 
@@ -1484,7 +1481,7 @@ int main() {
              {"project owners on task pages", taskPagesShowProjectOwners},
              {"Conversation task launches its request", conversationTaskLaunchesItsRequest},
              {"Conversation task keeps its requested Session model after restart", conversationTaskUsesRequestedSessionModelAfterRestart},
-             {"conversation wake requires a reviewed result for automatic completion", conversationWakeNeedsAReviewedResultToAutoComplete},
+             {"conversation wake reply leaves the task open", conversationWakeReplyLeavesTaskOpen},
              {"Recovered Run accepts its original question", recoveredRunAcceptsQuestion},
              {"wake turn instruction becomes one follow-up", wakeTurnInstructionBecomesOneFollowUp},
              {"Session question accepts the shown choice", sessionQuestionAcceptsTheShownChoice},
