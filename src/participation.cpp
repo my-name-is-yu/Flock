@@ -262,6 +262,10 @@ unsigned T3Connections::port() const {
     return row.next() ? static_cast<unsigned>(row.number(0)) : 0;
 }
 
+bool T3Connections::configured() const {
+    return port() != 0;
+}
+
 bool t3EnvironmentConnected(const Database& database, std::string_view environment) {
     std::lock_guard lock(database.mutex);
     return database.query("SELECT 1 FROM t3_connected_environments WHERE environment_id=?", {environment}).next();
