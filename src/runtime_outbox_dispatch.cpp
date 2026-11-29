@@ -228,7 +228,12 @@ AssignedRun runtime::OutboxDispatch::recordRunAssignment(const TaskData& task, c
 }
 
 void runtime::OutboxDispatch::writeDestinationReport(TaskData& task, DestinationRun& run, const Observation& observed) {
-    if (taskRunReports.recordDestinationReport(task, run, observed) && task.state == TaskState::cancelling) runs.cancelDone(task);
+    if (!taskRunReports.recordDestinationReport(task, run, observed)) return;
+    if (task.state == TaskState::cancelling)
+        runs.cancelDone(task);
+    else if (task.state == TaskState::deciding)
+        taskEvents.event(task, "runs-settled/" + std::to_string(task.generation),
+                         {{"kind", "result"}, {"status", task.runOutcome() == RunOutcome::all_completed ? "completed" : "failed"}});
 }
 
 bool runtime::OutboxDispatch::setDestinationStatus(DestinationRun& run, DestinationRunPhase status, std::string detail) {

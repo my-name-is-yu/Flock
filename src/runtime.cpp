@@ -111,6 +111,15 @@ struct Runtime::Impl {
         if (work.destinationAction) {
             auto& run = destinationRun(task, *work.destinationAction);
             if (run.outstanding()) dispatch.stepDestination(task, run);
+            task = updates.snapshot(id);
+            if (task.state != TaskState::deciding || !task.sourceMessageId) return;
+            Json event;
+            {
+                std::lock_guard guard(database.mutex);
+                event = taskEvents.currentEvent(task);
+            }
+            if (!event.is_null() && event.at("consumed") != true && event.at("kind") == "result" && !event.contains("userAnswer"))
+                decisions.handle(task, event, nullptr);
             return;
         }
         if (!task.runResults().empty()) return;

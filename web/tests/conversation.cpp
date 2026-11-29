@@ -570,6 +570,9 @@ void parallelVerificationInView(const std::filesystem::path& path) {
         ModelTurn decide(const ModelInput& input) override {
             if (input.event.at("kind") != "conversation_turn")
                 return {{{"delegate", {{"instruction", "Run the checks"}}, "Verify both worktrees"}}};
+            if (input.event.contains("sessionWake"))
+                return {{input.event.at("turn").empty() ? Decision{"complete", {{"report", "One check failed."}}, "Report the checks"}
+                                                        : Decision{"reply", {{"text", "One check failed."}}, "Tell the person"}}};
             if (input.event.at("turn").empty())
                 return {{{"start_task",
                           {{"request", "Verify the release"},
@@ -636,6 +639,7 @@ void parallelVerificationInView(const std::filesystem::path& path) {
           "the verification status is not associated with the initial request");
     t3.miniFinished = true;
     runtime.tick();
+    runtime.runConversations();
     const auto settled = browser.get("/api/view?bot=release");
     check(settled.at("parallelTasks").empty(), "settled verification is still active");
     unsigned reports = 0;

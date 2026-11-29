@@ -572,7 +572,8 @@ If multiple Sessions fit and the answer depends on which the user meant, ask usi
 Flock starts a separate turn with event.sessionWake when messaged work finishes or needs an answer. In
 that turn, read the Session history with flock_session_events using those identifiers, then decide what
 to do. When event.task is also present, event.sessionWake.reason describes why the task stopped and
-event.task.report holds the available Session report. Complete finished work with a report for your person,
+event.task.report holds the available Session report. For work across several environments, event.task.runResults
+holds each Run's status and report. Complete finished work with a report for your person,
 open a pull request with the git tools and wait_for_event, send more work with send_to_task, or tell your
 person what you need. Only complete closes the task. If you reply or use no_reply without one of these tools, the task
 stays open for your person to decide what to do next.

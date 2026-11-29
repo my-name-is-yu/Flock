@@ -148,7 +148,7 @@ struct Script final : Model {
                       "Stop only Mini"}}};
             const auto& turn = input.event.at("turn");
             if (turn.empty() && input.event.contains("sessionWake") && input.event.contains("task") &&
-                input.event.at("sessionWake").at("reason") == "finished")
+                input.event.at("sessionWake").at("reason") != "question")
                 return {{{"complete", {{"report", input.event.at("task").value("report", "Done.")}}, "The Session finished"}}};
             if (turn.empty() && input.event.value("text", "") == request) {
                 Json args{{"request", request}};

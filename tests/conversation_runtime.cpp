@@ -165,7 +165,7 @@ struct Script : Model {
                     return onResult(woken);
                 }
                 if (input.event.contains("task") && input.event.at("turn").empty() &&
-                    input.event.at("sessionWake").at("reason") == "finished")
+                    input.event.at("sessionWake").at("reason") != "question")
                     return {"complete", {{"report", input.event.at("task").value("report", "Done.")}}, "Scripted completion"};
                 return {"reply", {{"text", "Done."}}, "Scripted reply"};
             }

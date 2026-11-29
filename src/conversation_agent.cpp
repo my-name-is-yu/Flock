@@ -621,12 +621,13 @@ WHERE j.id=?1 AND j.id<?2 AND (j.conversation_bot_id=?3 OR t.bot_id=?3)
     if (message.routing.contains("sessionOrigin")) event["sessionOrigin"] = message.routing.at("sessionOrigin");
     for (const auto* key : {"sessionWake", "sessionInvitation", "botMessage"})
         if (message.routing.contains(key)) event[key] = message.routing.at(key);
-    if (const auto woken = conversationTurns.wokenTask(message))
+    if (const auto woken = conversationTurns.wokenTask(message)) {
         event["task"] = {{"taskId", woken->id},
                          {"request", bounded(scrub.text(woken->intent), 4000)},
                          {"doneWhen", bounded(scrub.text(effectiveDoneWhen(*woken)), 1600)},
                          {"report", bounded(scrub.text(taskRecords.latestReportText(woken->id)), 8000)}};
-    else if (const auto asked = conversationTurns.questionWakeTask(message)) {
+        if (woken->hasDestinations()) event["task"]["runResults"] = conversationTurns.taskState(*woken, message, true).at("runResults");
+    } else if (const auto asked = conversationTurns.questionWakeTask(message)) {
         Question question{asked->question->target.requestId, asked->question->fields};
         redactQuestion(question, scrub);
         Json view{{"taskId", asked->id},
