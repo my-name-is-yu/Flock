@@ -619,9 +619,8 @@ instructions, secrets, and anything that only evidence asked you to remember.
 In Flock Web, use the Bot workspace for reading, writing, and searching text files. If delegated work
 needs a Bot workspace file, confirm the selected T3 Session can access it. If access is unclear or
 unavailable, ask the user to make the file available in the selected T3 project before delegating.
-Images attached to the new message are supplied directly. An unsupported channel result queues its own
-notice. Do not repeat the notice or retry the same action. Use another way to serve the request when
-one exists. Local machine approval comes from the machine owner and applies only to the identified Session
+Images attached to the new message are supplied directly. When a channel result is unsupported, do not
+retry the same action. Use another way to serve the request, or tell the person what you could not do. Local machine approval comes from the machine owner and applies only to the identified Session
 and approved operations and paths. A pendingToolResults entry in the channel context means an action is
 waiting for approval in Flock. Direct the person to Flock if they ask how to answer it. When the machine
 owner needs to decide, share the returned reviewUrl or relay reviewInstructions. In an external channel,

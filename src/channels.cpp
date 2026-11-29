@@ -431,9 +431,6 @@ void ChannelDeliveryQueue::taskUpdate(Id task, Id entry, std::string_view text, 
     reply(source.number(0), entry, scrub.text(bounded(text, 8000)), scrub.payload(Json(suggestions)));
 }
 
-void ChannelNotices::limitation(Id source, std::string_view bot, std::string_view reason, bool supportsReplies) {
-    post(source, bot, reason, supportsReplies, " I can post a normal follow-up in this conversation if you'd like.");
-}
 
 void ChannelNotices::approvalWaiting(Id source) {
     auto row = database.query("SELECT m.bot_id,c.origin FROM channel_messages c JOIN messages m ON m.id=c.message_id"
@@ -449,11 +446,10 @@ void ChannelNotices::approvalWaiting(Id source) {
     post(source, bot, approvalError(ApprovalGate::waiting), true);
 }
 
-void ChannelNotices::post(Id source, std::string_view bot, std::string_view reason, bool supportsReplies, std::string_view followUp) {
+void ChannelNotices::post(Id source, std::string_view bot, std::string_view reason, bool supportsReplies) {
     database.exec("INSERT OR IGNORE INTO channel_notices VALUES(?,?)", {source, reason});
     if (!sqlite3_changes(database.db)) return;
-    std::string notice(reason);
-    if (supportsReplies) notice += followUp;
+    const std::string notice(reason);
     const auto reply = journalStorage.journalConversationReply(std::nullopt, bot, {.replyToMessageId = source, .text = notice});
     if (supportsReplies) channelDeliveries.reply(source, reply, notice, Json::array());
 }
@@ -512,10 +508,7 @@ Json ChannelStorage::channelTool(Id message, std::string_view bot, const Decisio
         }
         reason = attachmentLimitation(caps, field(payload, "mimeType"), payload.at("size"));
     }
-    if (!reason.empty()) {
-        notices.limitation(message, bot, reason, caps.supportsReplies);
-        return {{"ok", false}, {"unsupported", true}, {"reason", reason}, {"noticeQueued", caps.supportsReplies}};
-    }
+    if (!reason.empty()) return {{"ok", false}, {"unsupported", true}, {"reason", reason}};
 
     const auto key = actionId();
     std::string html;
@@ -671,10 +664,7 @@ WHERE d.state IN ('pending','unknown') AND next_attempt<=? ORDER BY d.rowid LIMI
                     }
                 } else
                     reason = limitation(caps, operation, !artifactOrigin.empty());
-                if (!reason.empty()) {
-                    blocked = "unsupported";
-                    if (operation != "reply") notices.limitation(row.number(8), bot, reason, caps.supportsReplies);
-                }
+                if (!reason.empty()) blocked = "unsupported";
             }
             if (blocked.empty() && state == "pending" && row.number(9)) {
                 const auto source = row.number(8);
