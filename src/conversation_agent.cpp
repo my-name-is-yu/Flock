@@ -955,9 +955,11 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
                                                        {"delivery", "not_accepted"},
                                                        {"error", "The turn ended before the T3 Session message was sent."}})}));
     }
+    std::optional<conversation::QuestionAnchor> opened;
     if (woken) {
-        waitStorage.wait(*woken, ModelQuestionWait{}, "Reply with what to do next, or cancel it.");
+        const auto waitId = waitStorage.wait(*woken, ModelQuestionWait{}, "Reply with what to do next, or cancel it.");
         taskRecords.save(*woken);
+        opened = conversation::QuestionAnchor{waitStorage.waitAnchor(woken->id, waitId), woken->id};
     }
     if (auto asked = questionWakeTask(message)) {
         auto& question = *asked->question;
@@ -968,10 +970,12 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
             const auto text = !first.prompt.empty() ? first.prompt : !first.header.empty() ? first.header : "The Session needs an answer.";
             const auto waitId = waitStorage.wait(*asked, ModelQuestionWait{std::move(choices), {}, question.target.requestId}, text);
             question.target = questionTarget(*asked, waitId);
+            opened = conversation::QuestionAnchor{waitStorage.waitAnchor(asked->id, waitId), asked->id};
         } else
             waitStorage.wait(*asked, SimpleWaitReason::t3_input, "Answer the Session's question in T3.");
         taskRecords.save(*asked);
     }
+    if (!question && opened && opened->messageId) question = &*opened;
     const auto close = [&](const Json& replyId) {
         modelCalls.releaseModelCall(modelCalls.takeReservedConversationCall(message.id));
         database.exec("UPDATE conversation_turns SET status='done',reply_id=?,silent=? WHERE message_id=?",

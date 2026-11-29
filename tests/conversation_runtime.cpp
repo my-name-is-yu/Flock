@@ -675,8 +675,13 @@ void sessionQuestionsReachTheBotFirst() {
           "the Bot was not woken again after its answer was refused");
     check(wait.at("reason") == "user_question" && wait.at("choices") == Json::array({"east", "west"}),
           "the question the Bot passed on did not reach the person");
+    Json asked;
+    for (const auto& event : Conversations(*f.store).conversation("alpha"))
+        if (event.at("kind") == "conversation_reply") asked = event.at("data");
+    check(asked.value("taskQuestionMessageId", Json{}) == wait.at("messageId"),
+          "the Bot's question reply was not attached to the person's question");
     f.script("west", {answer(id)});
-    f.receive("region", "west", wait.at("messageId").get<Id>());
+    f.receive("region", "west", asked.at("messageId").get<Id>());
     f.advanceUntil([&] { return f.t3.sent.size() == 4; }, "the person's answer did not reach the Session");
     check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == Json{{"answer", "west"}},
           "the Session did not receive the person's answer");
