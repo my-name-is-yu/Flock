@@ -318,9 +318,10 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
     options.automationError = [](std::string_view error) { std::cerr << "Unable to fire automations: " << error << '\n'; };
     options.storageContention = [](std::string_view error) { std::cerr << "Flock storage busy: " << error << '\n'; };
     options.intake = intake;
+    options.modelCatalog = loadSetupModelCatalog;
     const SoulLoader soul = [&](std::string_view botId) { return bots.soul(botId); };
-    options.applyBotChange = [&](const BotChange& change) {
-        bots.apply(change);
+    options.applyBotChange = [&](const BotChange& change, const Json& catalog) {
+        bots.apply(change, catalog);
         skillsChanged = true;
     };
     options.reconcileBotCreation = [&](const BotChange& change) { return bots.reconcileCreation(change); };
@@ -330,10 +331,11 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
         [&] { return activeBotCards(store, bots.cards()); },
         intake,
         [&](const Person& creator, const Json& profile, const std::optional<AvatarImage>& image) {
+            const auto catalog = profile.is_object() ? loadSetupModelCatalog() : Json::array();
             auto created = BotAccess{store}.createOwnedBot(creator, [&](const auto& publishOwned) {
                 return bots.create(profile, image, publishOwned, [&](auto bot, auto environment, auto project) {
                     BotAccess{store}.rememberProjectAssignment(creator, bot, environment, project);
-                });
+                }, catalog);
             });
             syncBotSkills();
             return created;

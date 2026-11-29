@@ -66,7 +66,7 @@ struct Runtime::Impl {
 
     void runTurn(Id id) {
         turnRunner.runTurn(id, model, t3, soul, options.clock, *options.botTools, options.gitHost.get(), options.applyBotChange,
-                           options.reconcileBotCreation, options.intake, options.peers, workers.stopToken());
+                           options.modelCatalog, options.reconcileBotCreation, options.intake, options.peers, workers.stopToken());
     }
 
     void wakeExternalEvents() {

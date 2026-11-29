@@ -84,7 +84,8 @@ public:
           turnResults(turnResults), conversationTurns(conversationTurns) {}
 
     void runTurn(Id messageId, Model&, T3&, const SoulLoader&, const std::function<Seconds()>&, const BotTools&, GitHost*,
-                 const ApplyBotChange&, const ReconcileBotCreation&, const IntakeResolver&, const PeerResolver&, std::stop_token);
+                 const ApplyBotChangeWithModelCatalog&, const std::function<Json()>&, const ReconcileBotCreation&, const IntakeResolver&,
+                 const PeerResolver&, std::stop_token);
     std::optional<Json> applyLocalConversationCall(const conversation::Message&, int step, const Decision&, std::string_view key,
                                                    Seconds now, ApprovalWait, const WorkSession* selectedSession,
                                                    const TaskDestinations& linked, const BotTools&);

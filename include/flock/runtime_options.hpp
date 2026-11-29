@@ -21,7 +21,8 @@ struct RuntimeOptions {
     std::shared_ptr<const BotTools> botTools = {};
     std::shared_ptr<GitHost> gitHost = {};
     std::function<void(std::string_view)> storageContention = {};
-    ApplyBotChange applyBotChange = {};
+    std::function<Json()> modelCatalog = {};
+    ApplyBotChangeWithModelCatalog applyBotChange = {};
     // Supply this when applyBotChange can throw after publishing. On exhaustion,
     // confirm publication by request key or release any unpublished reservation.
     ReconcileBotCreation reconcileBotCreation = {};

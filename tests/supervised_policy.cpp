@@ -150,7 +150,7 @@ void reopen(const std::filesystem::path& path) {
     Adapter adapter;
     int applied = 0;
     RuntimeOptions options;
-    options.applyBotChange = [&](const BotChange&) { ++applied; };
+    options.applyBotChange = [&](const BotChange&, const Json&) { ++applied; };
     Runtime runtime(reopened, model, adapter, [](auto) { return std::string{}; }, options);
     runtime.runConversations();
     const auto items = Inbox(reopened).inbox(requester);

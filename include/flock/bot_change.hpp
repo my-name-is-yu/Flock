@@ -1,5 +1,7 @@
 #pragma once
 
+#include "flock/json.hpp"
+
 #include <exception>
 #include <functional>
 #include <optional>
@@ -18,6 +20,7 @@ struct BotChange {
 };
 
 using ApplyBotChange = std::function<void(const BotChange&)>;
+using ApplyBotChangeWithModelCatalog = std::function<void(const BotChange&, const Json&)>;
 using ReconcileBotCreation = std::function<bool(const BotChange&)>;
 using PublishOwnedBot = std::function<void(std::string_view, const std::function<void()>&)>;
 
