@@ -191,10 +191,7 @@ Json toolSchema(const std::string& name, const ModelInput& input) {
     } else if (name == "answer_task_question") {
         description = "Answer a task's open user_question with the user's answer.";
         integer("taskId", "The task that asked.", true);
-        integer("waitId", "The question's waitId.", true);
-        integer("revisionId", "The revisionId of the task that asked.", true);
         integer("generation", "The generation of the task that asked.", true);
-        fields["revisionId"]["minimum"] = 0;
         fields["generation"]["minimum"] = 0;
         text("text", "The user's answer.");
     } else if (name == "record_task_blocker" || name == "withdraw_task_question") {

@@ -123,11 +123,7 @@ Step answer(Id id) {
     return [id](const ModelInput& input) {
         const auto task = listed(input, id);
         return Decision{"answer_task_question",
-                        {{"taskId", id},
-                         {"waitId", task.at("wait").at("waitId")},
-                         {"revisionId", task.at("revisionId")},
-                         {"generation", task.at("generation")},
-                         {"text", input.event.at("text")}},
+                        {{"taskId", id}, {"generation", task.at("generation")}, {"text", input.event.at("text")}},
                         "Scripted answer"};
     };
 }

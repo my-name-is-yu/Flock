@@ -834,16 +834,13 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
     }
     if (tool == "answer_task_question") {
         const auto taskId = identifier(args, "taskId", true);
-        const auto waitId = identifier(args, "waitId", true);
         const auto task = conversationTurns.ownTask(taskId, message);
+        expectGeneration(task);
         const auto answer = text(args, "text", limits::messages::maxWaitAnswerBytes, true);
         const auto wait = waitStorage.currentWait(taskId);
-        if (!wait || wait->id != waitId)
-            throw ToolError("That question is no longer open",
-                            {{"taskId", task.id}, {"current", conversationTurns.taskState(task, message)}});
         if (const auto error = conversationTurns.questionAnswerError(task, message, wait))
             throw ToolError(error, {{"taskId", task.id}, {"current", conversationTurns.taskState(task, message)}});
-        const TaskTarget target{bot, task.id, waitId, identifier(args, "revisionId", true, 0), identifier(args, "generation", true, 0)};
+        const TaskTarget target{bot, task.id, wait->id, task.currentRevision.value_or(0), task.generation};
         taskOperations.operate(conversationMessages.actor(message), target, "answer", {{"text", answer}}, message.id,
                                InboxKind::user_question);
         return {{"ok", true}, {"effect", "answered"}, {"taskId", task.id}};
