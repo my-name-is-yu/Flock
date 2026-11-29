@@ -1,4 +1,5 @@
 #include "flock/t3_connection.hpp"
+#include <sqlite3.h>
 #include "support.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/task_history.hpp"
@@ -678,6 +679,40 @@ void compactedContextIsWebScoped(const std::filesystem::path& database) {
     check(channelContextIsolated, "Channel called Web tools by ID or received Web context");
 }
 
+void managersUseBotToolsInChannels(const std::filesystem::path& database) {
+    Store store(database);
+    SessionAdapter t3;
+    Script model;
+    auto transport = std::make_shared<RecordedTransport>();
+    transport->loseNextSlackReply = false;
+    connect(store, transport);
+    shareBot(store, "release");
+    Runtime runtime(store, model, t3, [](auto) { return std::string{}; });
+    bool offered = true;
+    Json result;
+    model.decideNext = [&](const ModelInput& input) -> Decision {
+        offered = std::ranges::find(input.tools, "read_memory") != input.tools.end();
+        check(std::ranges::find(input.tools, "compact_conversation") == input.tools.end(), "Channel advertised Web context tools");
+        const auto& steps = input.event.at("turn");
+        if (steps.empty()) return {"read_memory", Json::object(), {}};
+        result = steps.at(0).at("result");
+        return reply("Checked");
+    };
+    Channels(store).receiveChannel(ChannelKind::slack, "fixture-auth", event("managed", "member", "Read memory"), intake);
+    runtime.runConversations();
+    check(!offered && result.at("ok") == false, "A member who cannot manage the Bot used Bot-wide tools in a channel");
+
+    sqlite3* db = nullptr;
+    check(sqlite3_open(database.c_str(), &db) == SQLITE_OK, "could not open fixture database");
+    const auto granted = sqlite3_exec(db, "INSERT INTO bot_owners VALUES('release','fixture-user')", nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    check(granted == SQLITE_OK, "could not grant Bot ownership");
+    result = nullptr;
+    Channels(store).receiveChannel(ChannelKind::slack, "fixture-auth", event("managed", "owner", "Read memory"), intake);
+    runtime.runConversations();
+    check(offered && result.at("ok") != false, "A Bot manager could not use Bot-wide tools in a channel");
+}
+
 void sessionEvidence(const std::filesystem::path& database) {
     Store store(database);
     SessionAdapter t3;
@@ -964,6 +999,7 @@ int main() {
         taskUpdates(temp.path / "task-updates.db");
         compactedContextIsWebScoped(temp.path / "compacted-context-scope.db");
         sessionEvidence(temp.path / "session-evidence.db");
+        managersUseBotToolsInChannels(temp.path / "managers-channel-tools.db");
         taskQuestionChoices(temp.path / "task-question-choices.db");
         local(temp.path / "local.db", std::filesystem::canonical(path).string());
     } catch (const std::exception& error) {

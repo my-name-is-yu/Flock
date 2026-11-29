@@ -783,7 +783,8 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
     if (auto result = channelStorage.channelTool(message.id, bot, decision); !result.is_null()) return result;
     if (auto result = localMachineStorage.localMachineTool(bot, message.channelScope, decision); !result.is_null()) return result;
     if (std::ranges::find(webTools, tool) != webTools.end()) {
-        if (!message.channelScope.empty()) throw ToolError("Use Flock Web for this action");
+        if (!message.channelScope.empty() && !permissions.allows(conversationMessages.actor(message), Action::bot_settings, bot))
+            throw ToolError("Only someone who manages this Bot can use this action here");
         if (tool == "continue_fresh_session") {
             auto task = conversationTurns.ownTask(identifier(args, "taskId", true), message);
             if (task.hasDestinations()) throw ToolError("Use a new request to run more work across T3 environments");
@@ -1221,7 +1222,10 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         }
     };
     const bool notification = message.principalSource == PrincipalSource::gitWebhook;
-    const bool web = message.channelScope.empty() && !notification;
+    const bool web = !notification && (message.channelScope.empty() || [&] {
+        std::lock_guard lock(database.mutex);
+        return permissions.allows(conversationMessages.actor(message), Action::bot_settings, message.bot);
+    }());
     auto tools = notification ? std::vector<std::string>{"reply", "read_tool_result"} : turnTools;
     if (gitHost && notification) {
         appendGitNotificationTools(message.routing.at("gitEvent"), tools);
@@ -1234,6 +1238,8 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
     if (web) tools.emplace_back("message_bot");
     if (web) {
         tools.insert(tools.end(), webTools.begin(), webTools.end());
+        if (!message.channelScope.empty())
+            std::erase_if(tools, [](const auto& tool) { return tool == "compact_conversation" || tool == "expand_context"; });
         tools.insert(tools.end(), botToolNames().begin(), botToolNames().end());
     }
     if (botSetup && (message.principalSource == PrincipalSource::web || message.principalSource == PrincipalSource::trusted))
