@@ -3323,6 +3323,64 @@ void usageReportKeepsRequestsWithAnExpectedWakeRunning() {
           "the request did not finish after its Session wake");
 }
 
+void turnsKeepOneToolCatalog() {
+    Fixture f;
+    f.script("Start the report",
+             {[](const ModelInput&) { return Decision{"start_task", {{"request", "Write the report"}}, "Start it"}; }, say("Started.")});
+    f.receive("stable-catalog-start", "Start the report");
+    const auto id = TaskList(*f.store).tasks("alpha").at(0).task.id;
+    f.reach(id, "running");
+    f.t3.finish(f.task(id).at("activeRun").at("runId").get<std::string>(), "The report is written");
+    f.reach(id, "completed");
+    f.script("Anything else?", {say("No.")});
+    f.receive("stable-catalog-later", "Anything else?");
+    const auto& inputs = f.model.turnInputs;
+    const auto sorted = [](std::vector<std::string> tools) {
+        std::ranges::sort(tools);
+        return tools;
+    };
+    const auto unavailable = [](const ModelInput& input) { return input.event.value("unavailableTools", Json::array()); };
+    const auto wake = std::ranges::find_if(inputs, [](const ModelInput& input) { return input.event.contains("sessionWake"); });
+    check(inputs.size() == 4 && wake != inputs.end(), "the fixture did not run two turns, a wake and a later turn");
+    const auto catalog = sorted(inputs.front().catalog);
+    for (const auto& input : inputs) {
+        check(sorted(input.catalog) == catalog, "the tool catalog changed between turns");
+        for (const auto& tool : input.catalog) {
+            const bool callable = std::ranges::find(input.tools, tool) != input.tools.end();
+            check(callable != std::ranges::count(unavailable(input), Json(tool)) > 0,
+                  "event.unavailableTools did not name exactly the tools the turn cannot call");
+        }
+    }
+    check(std::ranges::count(unavailable(inputs.front()), Json("complete")) == 1 &&
+              std::ranges::find(wake->tools, "complete") != wake->tools.end() && std::ranges::count(unavailable(*wake), Json("complete")) == 0,
+          "complete was not limited to the wake turn");
+}
+
+void historyWindowStartMovesByBlocks() {
+    Fixture f;
+    std::vector<std::pair<Id, std::size_t>> windows;
+    f.model.beforeTurn = [&](const ModelInput& input) {
+        const auto& history = input.history;
+        windows.emplace_back(history.empty() ? 0 : history.front().at("messageId").get<Id>(), history.size());
+    };
+    for (int i = 0; i < 48; ++i) {
+        const auto text = "Message " + std::to_string(i);
+        f.script(text, {say("Noted.")});
+        f.receive("window-" + std::to_string(i), text);
+    }
+    std::size_t starts = 0;
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        check(windows[i].second <= limits::conversation_context::maxEntries &&
+                  (i < 32 || windows[i].second >= limits::conversation_context::maxEntries / 2),
+              "the history window left its size range");
+        if (i > 1 && windows[i].first != windows[i - 1].first) ++starts;
+    }
+    // Turn i sees 2i earlier entries. The start stays on the first message until turn 33 sees 66 entries, then drops
+    // the oldest 32 and stays there through the last turn, which sees 94.
+    check(starts == 1 && windows[33].second == 34 && windows[33].first == windows.back().first && windows.back().second == 62,
+          "the history window start moved with every turn");
+}
+
 void ordinarySessionApprovalKeepsItsPayload() {
     Fixture f;
     T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
@@ -4813,6 +4871,8 @@ int main(int argc, char** argv) {
         informationOnlySessionMessageSkipsTheEndWake();
         usageReportSeparatesRequestsAndMarksMissingUsage();
         usageReportKeepsRequestsWithAnExpectedWakeRunning();
+        turnsKeepOneToolCatalog();
+        historyWindowStartMovesByBlocks();
         lateSavedDestinationReceiptKeepsTaskAndSlot();
         pinnedDestinationFollowupKeepsVerificationContract();
         preparedSavedSessionSendSettlesAfterAccessLoss();
