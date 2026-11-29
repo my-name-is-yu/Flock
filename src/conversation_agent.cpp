@@ -308,7 +308,10 @@ Json TurnRunner::applyWokenTaskDecision(const Message& message, const Decision& 
     } else
         task = conversationTurns.wokenTask(message);
     if (!task) throw ToolError("Name the task with taskId and generation");
-    if (std::ranges::any_of(task->runResults(), &DestinationRun::outstanding))
+    constexpr auto unconfirmedSends = "SELECT 1 FROM conversation_steps WHERE json_extract(effect,'$.kind')='message_session' "
+                                      "AND json_extract(effect,'$.taskId')=? LIMIT 1";
+    const bool unconfirmedSend = task->hasDestinations() && database.query(unconfirmedSends, {task->id}).next();
+    if (unconfirmedSend || std::ranges::any_of(task->runResults(), &DestinationRun::outstanding))
         throw ToolError("A destination Run is still working",
                         {{"taskId", task->id}, {"current", conversationTurns.taskState(*task, message)}});
     const auto clearWait = [&] {
