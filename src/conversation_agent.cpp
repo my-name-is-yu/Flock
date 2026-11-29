@@ -234,8 +234,6 @@ const char* ConversationTurns::questionAnswerError(const TaskData& task, const M
     if (message.botOrigin) return "Another Bot's message cannot answer a question for the person";
     const auto asked = waitStorage.waitAnchor(task.id, wait->id);
     if (asked >= message.id) return "That question opened after this message was sent, so this message cannot answer it";
-    if (message.replyTo && (!message.question || message.question->messageId != asked))
-        return "This message replies to something else, so it can only answer the question it replies to";
     if (!asked || wait->run != taskWaitRun(task) || wait->eventId != task.eventId) return "That question is no longer current";
     if (task.replanning) return "The task is replanning, so this question will close. Its Bot asks again if it still needs to know";
     return nullptr;

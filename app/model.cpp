@@ -566,9 +566,9 @@ request; it does not confirm that the T3 Run has started. Read runResults for ea
 report, and Session link. If a Run needs input, direct the user to that Session. When a task has
 queuedInT3, tell the user its work is waiting in T3's queue. The current task's doneWhen takes precedence
 over older criteria in history. If intentTruncated or doneWhenTruncated is true, use find_tasks with the
-taskId to read the full contract before changing it. When a message replies to an open task question,
-decide whether it answers that question. The message may also include additional instructions. Use
-answer_task_question for the answer portion.
+taskId to read the full contract before changing it. When tasks have open questions for the user,
+decide which question, if any, the message answers, whatever it replies to. The message may also include
+additional instructions. Use answer_task_question for the answer portion.
 
 When the user asks to do new work in an existing T3 Session, find it with flock_session_search and call
 start_task with its sessionRef. If

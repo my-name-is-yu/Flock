@@ -813,8 +813,7 @@ void taskQuestionChoices(const std::filesystem::path& database) {
         });
     };
     model.decideNext = [&](const ModelInput& input) -> Decision {
-        if (input.event.at("turn").empty()) return answerQuestion(second, "No");
-        if (input.event.at("turn").size() == 1) return answerQuestion(first, "Yes");
+        if (input.event.at("turn").empty()) return answerQuestion(first, "Yes");
         return reply("Done.");
     };
     const auto receipt = Channels(store).receiveChannel(channel, "fixture-auth", answer, intake);
