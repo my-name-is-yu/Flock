@@ -28,6 +28,7 @@ struct ModelImage {
 struct ModelInput {
     Json task, event, history;
     BotNotes notes;
+    // The tools this turn may call.
     std::vector<std::string> tools;
     std::string feedback;
     Json config = Json::object(); // Adapter settings only. Never serialize into the prompt.
@@ -36,6 +37,9 @@ struct ModelInput {
     // Requests with the same scope share a prompt prefix. Sent only as a hashed cache key, never in the prompt.
     std::string cacheScope{};
     bool gitReadOnly = false;
+    // Tool definitions sent to the model: a superset of tools that stays the same across turns so the request prefix
+    // can be served from the prompt cache. Empty sends tools.
+    std::vector<std::string> catalog{};
 };
 class Model {
 public:

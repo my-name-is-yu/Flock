@@ -1171,6 +1171,20 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         }
         return std::tuple{std::move(offered), std::move(machines), followupStatus};
     };
+    // Every tool this path can ever offer, so the definitions sent stay the same from turn to turn.
+    auto catalog = tools;
+    {
+        std::vector<std::string> extras{"no_reply", "complete", "wait_for_event"};
+        if (notification)
+            extras.emplace_back("fix_pull_request");
+        else {
+            extras.insert(extras.end(), {"write_memory", "revert_memory_edit"});
+            if (localMachineStorage.hasMachines()) extras.emplace_back("request_local_machine_connection");
+        }
+        for (auto& tool : extras)
+            if (conversation::allowsTurnTool(message, tool) && std::ranges::find(catalog, tool) == catalog.end())
+                catalog.push_back(std::move(tool));
+    }
     const bool ja = japanese(message.text);
     const auto finishError = [&](std::string text) {
         std::lock_guard lock(database.mutex);
@@ -1355,6 +1369,15 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                     if (!bots.empty()) context["task"]["bots"] = std::move(bots);
                 }
                 if (std::ranges::find(offered, "write_memory") != offered.end()) context["event"]["memoryVersion"] = botNotes.memoryVersion;
+                if (!learningRunId.empty() && context["event"].contains("task")) context["event"]["task"]["resultRunId"] = learningRunId;
+                auto sent = catalog;
+                for (const auto& tool : offered)
+                    if (std::ranges::find(sent, tool) == sent.end()) sent.push_back(tool);
+                std::vector<std::string> unavailable;
+                for (const auto& tool : sent)
+                    if (std::ranges::find(offered, tool) == offered.end()) unavailable.push_back(tool);
+                std::ranges::sort(unavailable);
+                if (!unavailable.empty()) context["event"]["unavailableTools"] = unavailable;
                 input = {.task = context.at("task"),
                          .event = context.at("event"),
                          .history = context.at("history"),
@@ -1365,7 +1388,8 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                          .images = std::move(images),
                          .learningRunId = learningRunId,
                          .cacheScope = Json::array({"conversation", message.bot, message.channelScope}).dump(),
-                         .gitReadOnly = message.botOrigin};
+                         .gitReadOnly = message.botOrigin,
+                         .catalog = std::move(sent)};
                 transaction.commit();
             }
             ConversationModelCheckpoint checkpoint{0, step, Json::object(), ConversationModelFailure{{}, ModelErrorCode::inference_failed}};
