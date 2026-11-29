@@ -294,7 +294,7 @@ CallOutcome TurnRunner::executeConversationBotChange(const Message& message, int
     const auto id = message.id;
     Json result;
     {
-        std::lock_guard lock(database.mutex);
+        std::unique_lock lock(database.mutex);
         try {
             if (!allowsTurnTool(message, decision.tool)) throw ToolError("This action needs a message from the person");
             if (!message.channelScope.empty()) throw ToolError("Use Flock Web for this action");
@@ -320,9 +320,28 @@ CallOutcome TurnRunner::executeConversationBotChange(const Message& message, int
                 if (gate != ApprovalGate::allow) throw ToolError(std::string(approvalError(gate)));
             }
             constexpr int maxCreationAttempts = 4;
+            Json modelCatalog = Json::array();
+            if (ctx.applyBotChange && ctx.modelCatalog) {
+                lock.unlock();
+                modelCatalog = ctx.modelCatalog();
+                lock.lock();
+                if (!allowsTurnTool(message, decision.tool)) throw ToolError("This action needs a message from the person");
+                if (!message.channelScope.empty()) throw ToolError("Use Flock Web for this action");
+                if (operation != "create_bot" || !validBotId(target)) throw ToolError("Bot change denied by policy");
+                Transaction authorization(database.db);
+                if (!conversationTurns.authorizeTurn(message) || ctx.shutdown.stop_requested()) {
+                    authorization.commit();
+                    return stop;
+                }
+                if (!permissions.allows(actor, Action::bot_create, target)) throw ToolError("Bot change denied by policy");
+                const auto gate = policyApprovals.approveAction(policyApprovals.policyOrigin(message), {Action::bot_create, target}, key,
+                                                                payload, ctx.clock(), false);
+                authorization.commit();
+                if (gate == ApprovalGate::waiting) return waiting;
+                if (gate != ApprovalGate::allow) throw ToolError(std::string(approvalError(gate)));
+            }
             auto retries = database.query("SELECT failures FROM conversation_retries WHERE message_id=?", {id});
             const bool exhausted = retries.next() && retries.number(0) >= maxCreationAttempts - 1;
-            const Json modelCatalog = ctx.applyBotChange && ctx.modelCatalog ? ctx.modelCatalog() : Json::array();
             const ApplyBotChange apply = ctx.applyBotChange
                                              ? ApplyBotChange{[&](const BotChange& change) {
                                                    ctx.applyBotChange(change, modelCatalog);

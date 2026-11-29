@@ -49,9 +49,11 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -61,6 +63,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -976,7 +979,28 @@ void conversationCreatedBotAvatars() {
     const Json modelCatalog = Json::array({
         {{"slug", "runtime-catalog-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"medium"})}},
     });
-    options.modelCatalog = [&] { return modelCatalog; };
+    std::promise<void> databaseReadFinished;
+    auto databaseReadFuture = databaseReadFinished.get_future();
+    std::thread databaseReadProbe;
+    std::exception_ptr databaseReadError;
+    bool checkedCatalogCallback = false;
+    bool databaseAvailableDuringCatalog = false;
+    options.modelCatalog = [&] {
+        if (!checkedCatalogCallback) {
+            checkedCatalogCallback = true;
+            databaseReadProbe = std::thread([&] {
+                try {
+                    static_cast<void>(Policy{store}.mode());
+                } catch (...) {
+                    databaseReadError = std::current_exception();
+                }
+                databaseReadFinished.set_value();
+            });
+            databaseAvailableDuringCatalog =
+                databaseReadFuture.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        }
+        return modelCatalog;
+    };
     options.applyBotChange = [&](const BotChange& change, const Json& catalog) { bots.apply(change, catalog); };
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, options);
     int sequence = 0;
@@ -993,8 +1017,11 @@ void conversationCreatedBotAvatars() {
             if (card.at("id") == id) return card.at("avatar");
         return Json{};
     };
-    check(create("icon-bot", {{"kind", "icon"}, {"icon", "compass"}, {"color", "#929dee"}}).at("status") == "applied" &&
-              stored("icon-bot") == Json{{"kind", "icon"}, {"icon", "compass"}, {"color", "#929dee"}},
+    const auto iconResult = create("icon-bot", {{"kind", "icon"}, {"icon", "compass"}, {"color", "#929dee"}});
+    if (databaseReadProbe.joinable()) databaseReadProbe.join();
+    if (databaseReadError) std::rethrow_exception(databaseReadError);
+    check(checkedCatalogCallback && databaseAvailableDuringCatalog, "Bot catalog lookup blocked concurrent database access");
+    check(iconResult.at("status") == "applied" && stored("icon-bot") == Json{{"kind", "icon"}, {"icon", "compass"}, {"color", "#929dee"}},
           "Conversation creation did not save the requested icon avatar");
     const auto iconBot = bots.get("icon-bot");
     check(iconBot.settings.at("model") == "runtime-catalog-slug" && iconBot.settings.at("reasoningEffort") == "medium",
