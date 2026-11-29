@@ -37,6 +37,7 @@
 #include "flock/t3_mcp.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
+#include "flock/usage_report.hpp"
 #include "flock/wait.hpp"
 #include "flock/web.hpp"
 #include "flock/task_target.hpp"
@@ -78,6 +79,7 @@ constexpr std::string_view usage = R"(Usage: flock [--home DIRECTORY] COMMAND
   tasks [BOT] [--before ID] [--limit N]
   status TASK
   history TASK [--after ID] [--limit N]
+  usage [--since UNIX_SECONDS]
   answer TASK WAIT REVISION GENERATION TEXT
   cancel TASK [WAIT REVISION GENERATION]
   t3 connect [MCP_URL] [--port PORT]
@@ -557,6 +559,15 @@ int runCli(Arguments& args) {
         args.end();
         auto store = openStore(home);
         print(taskJson(Tasks(store).task(id)));
+    } else if (command == "usage") {
+        Seconds since = 0;
+        if (args.peek() == "--since") {
+            args.pop("--since");
+            since = number(args, "--since", 0);
+        }
+        args.end();
+        auto store = openStore(home);
+        print(UsageReport(store).report(since));
     } else if (command == "history" || command == "tasks")
         taskCommand(home, command, args);
     else if (command == "answer" || command == "cancel")

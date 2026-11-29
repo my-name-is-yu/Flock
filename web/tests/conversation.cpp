@@ -2082,6 +2082,8 @@ void demoUsesSeparateTasksForImplementationAndVerification(const std::filesystem
     const auto& actions = reply.at("actions");
     check(actions.size() == 2 && actions[0].at("tool") == "start_task" && actions[1].at("tool") == "start_task",
           "The Demo did not start two ordinary tasks in one conversation");
+    // The catalog also carries no_reply, complete and wait_for_event when this turn cannot call them, so every turn sends
+    // the same definitions; event.unavailableTools names the ones the turn cannot call.
     check(model.definitions == 50, "The default Web conversation provider catalog changed");
 
     const Id implementation = actions[0].at("taskId"), verification = actions[1].at("taskId");

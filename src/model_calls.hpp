@@ -18,6 +18,9 @@ class Model;
 class SecretRedactor;
 struct ModelInput;
 enum class ModelErrorCode;
+namespace conversation_storage {
+class ToolHistoryCache;
+}
 
 bool modelArgumentsContainProtected(const SecretRedactor&, std::string_view tool, const Json& args);
 bool repairableModelOutput(ModelErrorCode);
@@ -45,7 +48,8 @@ public:
     static bool usesSharedRedactor(std::string_view tool, const Json& args, bool gitNotification);
     SecretRedactor modelCallRedactor(std::string_view bot, std::string_view tool, const Json& args, bool gitNotification) const;
     ModelCall checkModelCall(std::string_view bot, Decision, const std::vector<std::string>& offered, bool gitNotification);
-    CheckedModelTurn callModel(std::string_view bot, Model&, const ModelInput&);
+    // A conversation turn passes the history its tool calls were kept in.
+    CheckedModelTurn callModel(std::string_view bot, Model&, ModelInput, conversation_storage::ToolHistoryCache* = nullptr);
 private:
     Database& database;
     BotLifecycleStorage& botLifecycle;
