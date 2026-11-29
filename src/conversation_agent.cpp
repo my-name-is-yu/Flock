@@ -289,9 +289,26 @@ std::optional<TurnRunner::WorkLearningSource> TurnRunner::wokenLearningSource(co
 }
 
 Json TurnRunner::applyWokenTaskDecision(const Message& message, const Decision& decision, Seconds now) {
-    auto task = conversationTurns.wokenTask(message);
-    if (!task) throw ToolError("The task is no longer waiting for this conversation");
-    const auto& args = decision.args;
+    auto args = decision.args;
+    std::optional<TaskData> task;
+    if (args.contains("taskId")) {
+        if (message.botOrigin) throw ToolError("This action needs a message from the person");
+        task = conversationTurns.ownTask(identifier(args, "taskId", true), message);
+        if (identifier(args, "generation", true, 0) != task->generation)
+            throw ToolError("stale", {{"applied", 0}, {"taskId", task->id}, {"current", conversationTurns.taskState(*task, message)}});
+        const auto wait = waitStorage.currentWait(task->id);
+        const bool idle = task->actionId.empty() && !task->activeRun && task->pendingInstructions.empty() && !task->replanning;
+        const bool answerable = task->state == TaskState::external_waiting ||
+                                (task->state == TaskState::waiting && wait && wait->reason() == WaitReason::user_question);
+        if (!idle || !answerable)
+            throw ToolError("The task is " + std::string(taskStateName(task->state)) + " and cannot be closed or parked now",
+                            {{"taskId", task->id}, {"current", conversationTurns.taskState(*task, message)}});
+        if (wait) waitStorage.clearWait(*task, "bot_decision");
+        args.erase("taskId");
+        args.erase("generation");
+    } else
+        task = conversationTurns.wokenTask(message);
+    if (!task) throw ToolError("Name the task with taskId and generation");
     if (decision.tool == "wait_for_event") {
         if (args.size() != 2 || !args.contains("note") || !args.contains("checkAgainAfterMinutes"))
             throw ToolError("Provide a waiting note and a re-check time");
@@ -1171,7 +1188,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                 }
             }
         } else {
-            if (conversationTurns.wokenTask(message)) {
+            if (!message.botOrigin || conversationTurns.wokenTask(message)) {
                 offered.push_back("complete");
                 offered.push_back("wait_for_event");
             }

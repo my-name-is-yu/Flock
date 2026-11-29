@@ -717,6 +717,26 @@ void answersStayOnTheirQuestion() {
     f.reach(naming, "running");
 }
 
+void personCanCloseAWaitingTask() {
+    Fixture f;
+    f.model.onResult = [](const ModelInput&) { return Decision{"reply", {{"text", "どの色にしますか？"}}, {}}; };
+    f.script("色を決める", {start()});
+    f.receive("pick-color", "色を決める");
+    const Id color = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.reach(color, "running");
+    f.t3.finish(f.task(color).at("activeRun").at("runId").get<std::string>(), "青と赤が候補です。");
+    f.reach(color, "waiting");
+    f.model.onResult = {};
+    f.script("もう決めたので完了で", {[color](const ModelInput& input) {
+                 return Decision{"complete",
+                                 {{"taskId", color}, {"generation", listed(input, color).at("generation")}, {"report", "The person decided"}},
+                                 {}};
+             }});
+    f.receive("close-waiting", "もう決めたので完了で");
+    check(f.lastTurn()[0]["result"]["ok"] == true && f.task(color).at("state") == "completed" && f.task(color).at("wait").is_null(),
+          "the person could not close a task that was waiting on them");
+}
+
 void answersNeedTheirOwnReplyTargetAndAStableTask() {
     Fixture f;
     const auto color = TaskIntake(*f.store).submit(f.routing("色を決める"));
@@ -4579,6 +4599,7 @@ int main(int argc, char** argv) {
         questionAnswerReachesTheBotBeforeContinuingWork();
         sessionQuestionsReachTheBotFirst();
         answersStayOnTheirQuestion();
+        personCanCloseAWaitingTask();
         answersNeedTheirOwnReplyTargetAndAStableTask();
         exactOfferedAnswersUseTheModel();
         latestSuggestionsTakePrecedenceOverAnInheritedQuestion();

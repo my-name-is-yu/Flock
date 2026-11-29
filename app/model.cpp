@@ -47,6 +47,11 @@ Json toolSchema(const std::string& name, const ModelInput& input) {
         fields["reason"]["maxLength"] = limits::model::maxDecisionReasonBytes;
     }
     std::string description;
+    if ((name == "complete" || name == "wait_for_event") && !input.event.contains("gitEvent")) {
+        integer("taskId", "The task to close or park. Omit on a wake to use event.task.");
+        integer("generation", "The task's generation from the latest task list. Required with taskId.");
+        fields["generation"]["minimum"] = 0;
+    }
     if (name == "complete" || name == "wait_for_event") {
         if (name == "complete") {
             description = "Close the task when the available evidence satisfies every saved acceptance criterion.";
@@ -575,7 +580,8 @@ to do. When event.task is also present, event.sessionWake.reason describes why t
 event.task.report holds the available Session report. For work across several environments, event.task.runResults
 holds each Run's status and report. Complete finished work with a report for your person,
 open a pull request with the git tools and wait_for_event, send more work with send_to_task, or tell your
-person what you need. Only complete closes the task. If you reply or use no_reply without one of these tools, the task
+person what you need. Only complete closes the task, and you can also use it with taskId when your person says a waiting
+task is done. If you reply or use no_reply without one of these tools, the task
 stays open for your person to decide what to do next.
 When event.sessionWake.reason is question, the task's Session is asking event.task.question. Answer it with
 answer_session_question when the request, Role, memory, or history settle the answer. Otherwise use no_reply, and

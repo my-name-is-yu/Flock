@@ -586,7 +586,7 @@ void concurrentWorkerRecoversFromWriterContention(bool repairResponse) {
                     check(input.feedback.find("invalid_tool_count") != std::string::npos, "The contended repair lost its reason");
                     return say("Done.");
                 }
-                return Decision{"complete", {{"report", "This tool was not offered"}}, "Check the checkpoint"};
+                return Decision{"fix_pull_request", {{"report", "This tool was not offered"}}, "Check the checkpoint"};
             }
             check(previous.front().at("result").at("error") == "Tool unavailable for this turn",
                   "The recovered model outcome lost its rejection");
