@@ -306,11 +306,12 @@ bool SessionSendReceipts::recordRun(Id message, const SessionSendReceipt& receip
     using enum SessionSendOutcome::Status;
     if (outcome.status != Started && outcome.status != Queued) return false;
     database.exec("INSERT OR IGNORE INTO session_message_waits(message_id,bot,environment,thread,run,title,notified,gateway_environment,"
-                  "task_id,action_id,delivery,link,interrupt_at) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,0),NULLIF(?,''),?,?,?)",
+                  "task_id,action_id,delivery,link,interrupt_at,wake_on_end) VALUES(?,?,?,?,?,?,?,?,NULLIF(?,0),NULLIF(?,''),?,?,?,?)",
                   {message, receipt.bot, target.environmentId, target.threadId, outcome.run.runId, receipt.title,
                    interruptAt || !receipt.notify || sessionParticipations.stopped(receipt.bot, target, message) ? 1 : 0,
                    target.gatewayEnvironmentId, receipt.taskId, receipt.actionId, outcome.status == Queued ? "queued" : "started",
-                   secretStorage.redactor(receipt.bot).text(outcome.run.link), interruptAt ? Json(*interruptAt) : Json(nullptr)});
+                   secretStorage.redactor(receipt.bot).text(outcome.run.link), interruptAt ? Json(*interruptAt) : Json(nullptr),
+                   receipt.wakeOnEnd ? 1 : 0});
     if (!receipt.taskId || receipt.actionId.empty()) return true;
     auto task = taskRecords.load(receipt.taskId);
     if (terminal(task)) return true;
@@ -358,6 +359,7 @@ UPDATE conversation_steps SET effect=NULL WHERE message_id=? AND step=?
         result = {{"ok", true}, {"delivery", outcome.status == Queued ? "queued" : "started"}};
         if (receipt.hasAttachments) result["attachmentDelivery"] = "accepted_by_t3";
         if (receipt.notify) result.update({{"environmentId", target.environmentId}, {"threadId", target.threadId}});
+        if (receipt.notify && !receipt.wakeOnEnd) result["wakeOnFinish"] = false;
     } else {
         result = toolFailure(outcome.detail.empty() ? "Could not confirm delivery to T3" : outcome.detail);
         if (!settled) result["delivery"] = "unknown";
@@ -496,6 +498,7 @@ struct SessionMessageStorage::SessionSend {
     Id savedTaskId = 0, savedGeneration = 0;
     std::string savedActionId;
     bool includesSavedContent = false;
+    bool wakeOnEnd = true;
     std::vector<TaskAttachmentRef> attachmentRefs;
     std::string title, error;
 
@@ -565,6 +568,10 @@ void SessionMessageStorage::addressSessionSend(SessionSend& send) {
         command.environmentId = conversation_storage::text(decision.args, "environmentId", 256, true);
         command.target.threadId = conversation_storage::text(decision.args, "threadId", 256, true);
         command.instruction = conversation_storage::text(decision.args, "text", limits::messages::maxBodyBytes, true);
+        if (const auto wake = decision.args.find("wakeOnFinish"); wake != decision.args.end()) {
+            if (!wake->is_boolean()) throw ToolError("wakeOnFinish must be true or false");
+            send.wakeOnEnd = wake->get<bool>();
+        }
     }
     const auto name = message.routing.at("config").value("botDisplayName", message.bot);
     command.instruction = name + ": " + command.instruction;
@@ -803,7 +810,7 @@ void SessionMessageStorage::deliverSessionSend(SessionSend& send) {
                                                                                  sessionSendOutcome(send.target, std::move(receipt)),
                                                                                  send.step, send.savedTaskId, send.savedActionId,
                                                                                  send.command.actionId, !send.fixesPullRequest(),
-                                                                                 !send.attachmentRefs.empty()})
+                                                                                 !send.attachmentRefs.empty(), send.wakeOnEnd})
                                 .first;
     Transaction transaction(database.db);
     receipts.persist(message.id, checkpoint->second);
@@ -959,11 +966,12 @@ void SessionMessageStorage::wakeSessionMessages(T3& t3, std::stop_token shutdown
         std::string bot;
         SessionTarget target;
         std::string run, title;
+        bool wakeOnEnd;
     };
     std::vector<Wait> waits;
     {
         std::lock_guard lock(database.mutex);
-        auto rows = database.query("SELECT rowid,message_id,bot,environment,thread,run,title,gateway_environment "
+        auto rows = database.query("SELECT rowid,message_id,bot,environment,thread,run,title,gateway_environment,wake_on_end "
                                    "FROM session_message_waits WHERE notified=0 ORDER BY rowid");
         while (rows.next())
             waits.push_back({rows.number(0),
@@ -971,7 +979,8 @@ void SessionMessageStorage::wakeSessionMessages(T3& t3, std::stop_token shutdown
                              rows.string(2),
                              {rows.string(3), rows.string(4), rows.string(7)},
                              rows.string(5),
-                             rows.string(6)});
+                             rows.string(6),
+                             rows.number(8) != 0});
     }
     for (const auto& wait : waits) {
         if (shutdown.stop_requested()) return;
@@ -1008,6 +1017,12 @@ void SessionMessageStorage::wakeSessionMessages(T3& t3, std::stop_token shutdown
         }
         settle(reason == "finished" || reason == "failed");
         if (!sqlite3_changes(database.db)) continue;
+        // A message sent only to share information ends without another model call unless its Run needs a person.
+        if (!wait.wakeOnEnd && reason != "waiting_for_person") {
+            database.exec("UPDATE session_message_waits SET wake_skipped=1 WHERE rowid=?", {wait.key});
+            transaction.commit();
+            continue;
+        }
         const auto source = conversationMessages.load(wait.message);
         auto routing = source.routing;
         routing.erase("sessionInvitation");

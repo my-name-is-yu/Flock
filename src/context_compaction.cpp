@@ -112,17 +112,30 @@ Json ConversationContextStorage::conversationHistory(const conversation::Message
                    {"summary", saved.at("summary")}};
         remaining -= summary.dump().size();
     }
-    auto rows = database_.query(
-        R"SQL(
-SELECT entry.id,entry.task_id,entry.kind,entry.data,entry.text,entry.wait_id,turn.silent FROM compactable_messages entry
+    constexpr auto eligible = R"SQL(
+FROM compactable_messages entry
 LEFT JOIN channel_messages source ON source.message_id=entry.source_message_id
 LEFT JOIN conversation_turns turn ON turn.message_id=entry.id AND entry.kind='conversation_message'
 WHERE entry.bot_id=? AND entry.id>?
   AND (entry.kind NOT IN ('conversation_message','conversation_reply') OR entry.source_message_id<?)
   AND (?='' OR (source.scope_key=? AND entry.kind!='user_answer'))
-ORDER BY entry.id DESC LIMIT ?
-)SQL",
-        {message.bot, boundary, message.id, message.channelScope, message.channelScope, limits::conversation_context::maxEntries});
+)SQL";
+    const Json filter{message.bot, boundary, message.id, message.channelScope, message.channelScope};
+    // The window's oldest entry moves forward a block at a time instead of with every new entry, so consecutive turns
+    // share the history prefix and the prompt cache can reuse it. The window holds between half and all of maxEntries.
+    using limits::conversation_context::maxEntries;
+    constexpr Id block = maxEntries / 2;
+    auto counted = database_.query((std::string("SELECT count(*) ") + eligible).c_str(), filter);
+    counted.next();
+    const auto available = counted.number(0);
+    const auto dropped = available > Id{maxEntries} ? (available - Id{maxEntries} + block - 1) / block * block : 0;
+    auto window = filter;
+    window.push_back(available - dropped);
+    auto rows = database_.query(
+        (std::string("SELECT entry.id,entry.task_id,entry.kind,entry.data,entry.text,entry.wait_id,turn.silent ") + eligible +
+         "ORDER BY entry.id DESC LIMIT ?")
+            .c_str(),
+        window);
     while (rows.next()) {
         const auto kind = rows.string(2);
         const auto id = rows.number(0);

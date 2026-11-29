@@ -735,16 +735,18 @@ void responseContract() {
           "Responses call did not map to core decision");
     const auto learnings = Json::array({{{"text", "./scripts/verify.sh runs the full check."}, {"runId", "verified-run"}}});
     const auto learningCall = modelCall("complete", {{"reason", "Evidence provided"}, {"report", "Done"}, {"learnings", learnings}});
-    rejects<ModelError>([&] { responseDecision(learningCall, completeRequest); }, "An ineligible task was offered learnings");
     input.learningRunId = "verified-run";
     const auto learningRequest = responseRequest(input);
     const auto& completion = toolParameters(learningRequest, "complete");
     const auto& learningSchema = completion.at("properties").at("learnings");
+    // The Run is named in event.task.resultRunId and checked when the learnings are merged, so the schema stays the same
+    // for every task and the tool definitions can be reused from the prompt cache.
     check(completion.at("required") == Json::array({"report"}) && learningSchema.at("maxItems") == 12 &&
               learningSchema.at("items").at("properties").at("text").at("maxLength") == 1000 &&
-              learningSchema.at("items").at("properties").at("runId").at("enum") == Json::array({"verified-run"}) &&
+              !learningSchema.at("items").at("properties").at("runId").contains("enum") &&
+              toolParameters(completeRequest, "complete") == completion &&
               responseDecision(learningCall, learningRequest).calls.at(0).args.at("learnings") == learnings,
-          "Completion did not round-trip optional learnings scoped to the verified Run");
+          "Completion did not round-trip optional learnings with a schema independent of the verified Run");
     check(responseDecision(modelCall("complete", {{"report", "Done"}}), completeRequest).calls.at(0).reason.empty(),
           "Completion without a reason was rejected");
     rejects<ModelError>([&] { responseDecision(modelCall("complete", {{"report", "Done"}, {"reason", " \t"}}), completeRequest); },

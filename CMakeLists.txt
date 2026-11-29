@@ -152,6 +152,7 @@ add_library(flock_core STATIC
   src/task_storage.cpp
   src/tool_batch.cpp
   src/traffic_recording.cpp
+  src/usage_report.cpp
   src/wait.cpp
 )
 target_include_directories(flock_core PUBLIC include)

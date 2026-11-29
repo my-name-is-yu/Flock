@@ -45,6 +45,7 @@
 #include "flock/t3_session.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
+#include "flock/usage_report.hpp"
 #include "flock/task_target.hpp"
 
 #include <nlohmann/json.hpp>
@@ -148,7 +149,8 @@ struct Script : Model {
     std::function<Decision(const ModelInput&)> onResult;
     std::function<Decision(const ModelInput&)> onWake;
     std::vector<ModelInput> turnInputs;
-    ModelTurn decide(const ModelInput& input) override { return {{choose(input)}}; }
+    Json usage = Json::object();
+    ModelTurn decide(const ModelInput& input) override { return {{choose(input)}, usage}; }
     Decision choose(const ModelInput& input) {
         const auto kind = input.event.value("kind", "");
         if (kind == "conversation_turn") {
@@ -197,6 +199,7 @@ struct SimulatedT3 : T3 {
     bool deferNextRunId = false;
     std::string login = "original-login";
     InterruptOutcome interruptOutcome = InterruptOutcome::Requested;
+    std::string sessionWakeReason = "finished";
 
     void setBeforeObserve(std::function<void(const RunRef&)> callback) {
         std::lock_guard lock(stateMutex);
@@ -237,7 +240,7 @@ struct SimulatedT3 : T3 {
         sessionWakeCalls.emplace_back(target, run);
         const auto observation = observations.find(run.runId);
         if (waitForSessionRuns && observation != observations.end() && observation->second.kind == Observation::Kind::Running) return {};
-        return "finished";
+        return sessionWakeReason;
     }
     Delivery send(const Command& command, const SendAuthorization& authorizeAfterStaging) override {
         if (!command.attachments.empty() && (!authorizeAfterStaging || !authorizeAfterStaging()))
@@ -3220,6 +3223,175 @@ void acceptedLegacyDestinationStopSurvivesRestart() {
     check(f.event(id, "report").at("stopRequested") == true, "the saved stop was recorded as an unexpected cancellation");
 }
 
+Json requestUsage(Store& store, Id message) {
+    const auto report = UsageReport(store).report();
+    for (const auto& row : report.at("requests"))
+        if (row.at("messageId") == message) return row;
+    throw std::runtime_error("the request is missing from the usage report");
+}
+
+void informationOnlySessionMessageSkipsTheEndWake() {
+    for (const std::string reason : {"finished", "failed", "unknown", "waiting_for_person"})
+        for (const bool wakeOnFinish : {true, false}) {
+            Fixture f;
+            f.model.usage = {{"input_tokens", 100}, {"output_tokens", 10}, {"input_tokens_details", {{"cached_tokens", 40}}}, {"wallMs", 5}};
+            T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+            f.t3.sessions[{"desktop", "session-shared"}] = {"Existing Session",     "Project", "project", "running", "2026-11-25T00:00:00Z",
+                                                            "2026-11-25T00:00:00Z", {},        false};
+            f.t3.sessionWakeReason = reason;
+            Json args{{"environmentId", "desktop"}, {"threadId", "session-shared"}, {"text", "The release notes are published"}};
+            if (!wakeOnFinish) args["wakeOnFinish"] = false;
+            Json sendResult;
+            f.script("Tell the Session",
+                     {[&](const ModelInput&) { return Decision{"message_session", args, "Share the published notes"}; },
+                      [&](const ModelInput& input) {
+                          sendResult = input.event.at("turn").at(0).at("result");
+                          return Decision{"reply", {{"text", "Shared."}}, "Report the send"};
+                      }});
+            const auto message = f.receive("shared-session-message", "Tell the Session").at("messageId").get<Id>();
+            f.tick(4);
+            const auto wakes = std::ranges::count_if(f.model.turnInputs, [](const ModelInput& input) {
+                return input.event.contains("sessionWake");
+            });
+            const bool woken = wakeOnFinish || reason == "waiting_for_person";
+            check(f.t3.sent.size() == 1 && f.t3.sessionWakeCalls.size() == 1 && wakes == (woken ? 1 : 0) &&
+                      sendResult.value("ok", false) && sendResult.contains("wakeOnFinish") == !wakeOnFinish,
+                  "an information-only Session message changed which Run outcomes wake the Bot");
+            const auto usage = requestUsage(*f.store, message);
+            const auto calls = woken ? 3 : 2;
+            check(usage.at("state") == "done" && usage.at("turns") == (woken ? 2 : 1) && usage.at("modelCalls") == calls &&
+                      usage.at("t3Runs") == 1 && usage.at("sessionMessageRuns") == 1 &&
+                      usage.at("skippedSessionWakes") == (woken ? 0 : 1) && usage.at("tokens").at("input") == 100 * calls &&
+                      usage.at("tokens").at("cachedInput") == 40 * calls && usage.at("tokens").at("output") == 10 * calls &&
+                      usage.at("modelWallMs") == 5 * calls && usage.at("tokens").at("callsWithoutUsage") == 0 &&
+                      !usage.at("completionSeconds").is_null(),
+                  "the usage report did not attribute the send, its wake, and their tokens to the request");
+        }
+}
+
+void usageReportSeparatesRequestsAndMarksMissingUsage() {
+    Fixture f;
+    f.script("First request", {say("First.")});
+    f.script("Second request", {say("Second.")});
+    const auto first = f.receive("usage-first", "First request").at("messageId").get<Id>();
+    f.model.usage = {{"input_tokens", 50}, {"output_tokens", 5}};
+    const auto second = f.receive("usage-second", "Second request").at("messageId").get<Id>();
+    const auto report = UsageReport(*f.store).report();
+    const auto withoutUsage = requestUsage(*f.store, first), withUsage = requestUsage(*f.store, second);
+    check(report.at("summary").at("requests") == 2 && report.at("summary").at("modelCalls").at("total") == 2 &&
+              report.at("summary").at("inputTokens").at("requests") == 1 &&
+              report.at("summary").at("inputTokens").at("total") == 50 && withoutUsage.at("tokens").at("input").is_null() &&
+              withoutUsage.at("tokens").at("callsWithoutUsage") == 1 && withUsage.at("tokens").at("input") == 50 &&
+              withUsage.at("source") == "conversation" && withUsage.at("t3Runs") == 0,
+          "the usage report merged requests or reported missing token usage as zero");
+    const auto later = UsageReport(*f.store).report(f.now + 3600);
+    check(later.at("requests").empty() && later.at("summary").at("modelCalls").at("total").is_null(),
+          "the usage report included requests before --since");
+    check(report.dump().find("First request") == std::string::npos, "the usage report exposed message text");
+
+    f.script("Mixed usage", {[&](const ModelInput&) {
+                                 f.model.usage = Json::object();
+                                 return Decision{"find_tasks", Json::object(), "Look for earlier work"};
+                             },
+                             [&](const ModelInput&) {
+                                 f.model.usage = {{"input_tokens", 70}, {"output_tokens", 7}};
+                                 return Decision{"reply", {{"text", "Nothing earlier."}}, "Report"};
+                             }});
+    const auto mixed = requestUsage(*f.store, f.receive("usage-mixed", "Mixed usage").at("messageId").get<Id>());
+    check(mixed.at("modelCalls") == 2 && mixed.at("tokens").at("callsWithoutUsage") == 1 && mixed.at("tokens").at("input").is_null() &&
+              UsageReport(*f.store).report().at("summary").at("inputTokens").at("total") == 50,
+          "a request with a call that recorded no usage reported a partial token total");
+}
+
+void usageReportKeepsRequestsWithAnExpectedWakeRunning() {
+    Fixture f;
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    f.t3.sessions[{"desktop", "session-pending"}] = {"Existing Session",     "Project", "project", "running", "2026-11-25T00:00:00Z",
+                                                     "2026-11-25T00:00:00Z", {},        false};
+    f.t3.waitForSessionRuns = true;
+    const Json args{{"environmentId", "desktop"}, {"threadId", "session-pending"}, {"text", "Check the release"}};
+    f.script("Ask the Session", {[&](const ModelInput&) { return Decision{"message_session", args, "Ask it"}; }, say("Asked.")});
+    const auto message = f.receive("pending-session-wake", "Ask the Session").at("messageId").get<Id>();
+    f.tick(2);
+    const auto pending = requestUsage(*f.store, message);
+    check(pending.at("state") == "running" && pending.at("completionSeconds").is_null() && pending.at("t3Runs") == 1,
+          "a request waiting for its Session wake was reported as done");
+    f.t3.finish(f.t3.sent.at(0).target.threadId == "session-pending" ? f.t3.delivered(f.t3.sent.at(0).actionId).runId : "", "Checked");
+    f.tick(4);
+    const auto finished = requestUsage(*f.store, message);
+    check(finished.at("state") == "done" && finished.at("turns") == 2 && !finished.at("completionSeconds").is_null(),
+          "the request did not finish after its Session wake");
+
+    f.script("Write the summary",
+             {[](const ModelInput&) { return Decision{"start_task", {{"request", "Write the summary"}}, "Start it"}; }, say("Started.")});
+    const auto asked = f.receive("waiting-task-usage", "Write the summary").at("messageId").get<Id>();
+    const auto id = TaskList(*f.store).tasks("alpha").at(0).task.id;
+    f.askInSession(id, "Which account should be used?");
+    f.reach(id, "waiting");
+    f.tick(4);
+    const auto waiting = requestUsage(*f.store, asked);
+    check(waiting.at("state") == "waiting" && waiting.at("completionSeconds").is_null(),
+          "a request whose Task waits for a person reported a completion time");
+}
+
+void turnsKeepOneToolCatalog() {
+    Fixture f;
+    f.script("Start the report",
+             {[](const ModelInput&) { return Decision{"start_task", {{"request", "Write the report"}}, "Start it"}; }, say("Started.")});
+    f.receive("stable-catalog-start", "Start the report");
+    const auto id = TaskList(*f.store).tasks("alpha").at(0).task.id;
+    f.reach(id, "running");
+    f.t3.finish(f.task(id).at("activeRun").at("runId").get<std::string>(), "The report is written");
+    f.reach(id, "completed");
+    f.script("Anything else?", {say("No.")});
+    f.receive("stable-catalog-later", "Anything else?");
+    const auto& inputs = f.model.turnInputs;
+    const auto sorted = [](std::vector<std::string> tools) {
+        std::ranges::sort(tools);
+        return tools;
+    };
+    const auto unavailable = [](const ModelInput& input) { return input.event.value("unavailableTools", Json::array()); };
+    const auto wake = std::ranges::find_if(inputs, [](const ModelInput& input) { return input.event.contains("sessionWake"); });
+    check(inputs.size() == 4 && wake != inputs.end(), "the fixture did not run two turns, a wake and a later turn");
+    const auto catalog = sorted(inputs.front().catalog);
+    for (const auto& input : inputs) {
+        check(sorted(input.catalog) == catalog, "the tool catalog changed between turns");
+        for (const auto& tool : input.catalog) {
+            const bool callable = std::ranges::find(input.tools, tool) != input.tools.end();
+            check(callable != (std::ranges::count(unavailable(input), Json(tool)) > 0),
+                  "event.unavailableTools did not name exactly the tools the turn cannot call");
+        }
+    }
+    check(std::ranges::count(unavailable(inputs.front()), Json("complete")) == 1 &&
+              std::ranges::find(wake->tools, "complete") != wake->tools.end() && std::ranges::count(unavailable(*wake), Json("complete")) == 0,
+          "complete was not limited to the wake turn");
+}
+
+void historyWindowStartMovesByBlocks() {
+    Fixture f;
+    std::vector<std::pair<Id, std::size_t>> windows;
+    f.model.beforeTurn = [&](const ModelInput& input) {
+        const auto& history = input.history;
+        windows.emplace_back(history.empty() ? 0 : history.front().at("messageId").get<Id>(), history.size());
+    };
+    for (int i = 0; i < 48; ++i) {
+        const auto text = "Message " + std::to_string(i);
+        f.script(text, {say("Noted.")});
+        f.receive("window-" + std::to_string(i), text);
+    }
+    std::size_t starts = 0;
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        check(windows[i].second <= limits::conversation_context::maxEntries &&
+                  (i < 32 || windows[i].second >= limits::conversation_context::maxEntries / 2),
+              "the history window left its size range");
+        if (i > 1 && windows[i].first != windows[i - 1].first) ++starts;
+    }
+    // Turn i sees 2i earlier entries. The start stays on the first message until turn 33 sees 66 entries, then drops
+    // the oldest 32 and stays there through the last turn, which sees 94.
+    check(starts == 1 && windows[33].second == 34 && windows[33].first == windows.back().first && windows.back().second == 62,
+          "the history window start moved with every turn");
+}
+
 void ordinarySessionApprovalKeepsItsPayload() {
     Fixture f;
     T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
@@ -4707,6 +4879,11 @@ int main(int argc, char** argv) {
         savedDestinationFollowupStopTargetsOnlyItsRun("cancelled");
         acceptedLegacyDestinationStopSurvivesRestart();
         ordinarySessionApprovalKeepsItsPayload();
+        informationOnlySessionMessageSkipsTheEndWake();
+        usageReportSeparatesRequestsAndMarksMissingUsage();
+        usageReportKeepsRequestsWithAnExpectedWakeRunning();
+        turnsKeepOneToolCatalog();
+        historyWindowStartMovesByBlocks();
         lateSavedDestinationReceiptKeepsTaskAndSlot();
         pinnedDestinationFollowupKeepsVerificationContract();
         preparedSavedSessionSendSettlesAfterAccessLoss();

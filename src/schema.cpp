@@ -9,7 +9,7 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 30;
+constexpr Id schemaVersion = 31;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
@@ -176,6 +176,8 @@ CREATE TABLE session_message_waits(
   task_id INTEGER REFERENCES tasks(id), action_id TEXT REFERENCES outbox(id),
   delivery TEXT NOT NULL DEFAULT 'started', link TEXT NOT NULL DEFAULT '',
   run_finished INTEGER NOT NULL DEFAULT 0, interrupt_at INTEGER, session_missing INTEGER NOT NULL DEFAULT 0,
+  wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
+  wake_skipped INTEGER NOT NULL DEFAULT 0 CHECK(wake_skipped IN (0,1)),
   PRIMARY KEY(message_id,environment,thread,run));
 CREATE TABLE task_revisions(
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
