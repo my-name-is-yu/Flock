@@ -469,7 +469,7 @@ void scopedCompactionPages() {
     require(calls > 1 && reviewed, "multi-step expansion did not respect the evidence budget");
 }
 
-void historyKeepsLargestFittingPrefix() {
+void historyKeepsWholeEntriesWithinItsBudget() {
     Fixture f;
     std::string original;
     constexpr std::size_t filler = 15'000;
@@ -477,16 +477,16 @@ void historyKeepsLargestFittingPrefix() {
     const Id target = f.turn(original);
     for (std::size_t used = filler; used + filler < maxBytes; used += filler) f.turn(std::string(filler, 'x'));
     f.turn("Inspect history near its byte limit");
-    auto history = f.bot.history;
-    const auto partial = std::ranges::find_if(history, [&](const Json& entry) { return entry["messageId"] == target; });
-    require(partial != history.end(), "history dropped a message whose prefix fit");
-    const auto excerpt = partial->at("text").get<std::string>();
-    require(!excerpt.empty() && excerpt.size() < original.size() && original.starts_with(excerpt) && history.dump().size() <= maxBytes,
-            "history prefix did not fit the serialized byte budget");
-    auto next = excerpt.size() + 1;
-    while ((static_cast<unsigned char>(original.at(next)) & 0xc0) == 0x80) ++next;
-    (*partial)["text"] = original.substr(0, next);
-    require(history.dump().size() > maxBytes, "the next character should exceed the remaining serialized bytes");
+    const auto& history = f.bot.history;
+    // Entries that no longer fit are dropped whole, so the kept history does not change between turns until the start
+    // moves again.
+    require(!history.empty() && history.dump().size() <= maxBytes, "history exceeded its serialized byte budget");
+    require(std::ranges::none_of(history, [&](const Json& entry) { return entry["messageId"] == target; }),
+            "history kept a cut copy of an entry that did not fit");
+    for (const auto& entry : history)
+        if (entry.value("role", "") == "user")
+            require(entry.at("text").get<std::string>().size() == filler || entry.at("text") == "Inspect history near its byte limit",
+                    "history cut the text of a kept entry");
 }
 
 void compactConversationAcrossRestart() {
@@ -537,7 +537,7 @@ int main() {
         sessionQuestionReachesThePerson();
         stopBeforeFirstSend();
         scopedCompactionPages();
-        historyKeepsLargestFittingPrefix();
+        historyKeepsWholeEntriesWithinItsBudget();
         compactConversationAcrossRestart();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
