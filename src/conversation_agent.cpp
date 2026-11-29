@@ -432,6 +432,19 @@ std::optional<OutboxSource> sourceRef(const Json& result) {
 
 Json TurnRunner::conversationSteps(const Message& message, int step, std::vector<ModelImage>& images) {
     Json turn = Json::array();
+    // Every saved call is checked with one of two redactors. Building one reads the protected inputs, so build each
+    // once for the whole history instead of once per call: a long turn would otherwise pay for its history twice.
+    std::optional<SecretRedactor> botRedactor, sharedRedactor;
+    const auto shared = [&]() -> const SecretRedactor& {
+        if (!sharedRedactor) sharedRedactor.emplace(secretStorage.sharedRedactor());
+        return *sharedRedactor;
+    };
+    const bool gitNotification = message.principalSource == PrincipalSource::gitWebhook;
+    const auto callRedactor = [&](std::string_view tool, const Json& args) -> const SecretRedactor& {
+        if (ModelCalls::usesSharedRedactor(tool, args, gitNotification)) return shared();
+        if (!botRedactor) botRedactor.emplace(modelCalls.modelCallRedactor(message.bot, tool, args, gitNotification));
+        return *botRedactor;
+    };
     auto steps = database.query("SELECT decision,result,step FROM conversation_steps WHERE message_id=? AND step<?"
                                 " AND result IS NOT NULL ORDER BY step",
                                 {message.id, step});
@@ -454,16 +467,13 @@ Json TurnRunner::conversationSteps(const Message& message, int step, std::vector
                     args = Json::object();
                     result = {{"ok", false}, {"error", "Memory access denied"}};
                 } else {
-                    const auto shared = secretStorage.sharedRedactor();
-                    args = shared.record(std::move(args));
-                    result = shared.record(std::move(result));
+                    args = shared().record(std::move(args));
+                    result = shared().record(std::move(result));
                 }
             }
             const auto tool = field(decision, "tool");
             if ((decision.contains("rejection") && result.value("untrustedData", false)) ||
-                modelArgumentsContainProtected(
-                    modelCalls.modelCallRedactor(message.bot, tool, args, message.principalSource == PrincipalSource::gitWebhook), tool,
-                    args)) {
+                modelArgumentsContainProtected(callRedactor(tool, args), tool, args)) {
                 args = Json::object();
                 result = toolFailure("Saved tool history is unavailable. Check the target before retrying.");
             }

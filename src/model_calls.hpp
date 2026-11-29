@@ -41,6 +41,8 @@ public:
     void recordBotTool(std::string_view scope, Id messageId);
     Id takeReservedConversationCall(Id messageId);
     void releaseModelCall(Id attempt);
+    // Whether a call's arguments are checked against the shared redactor rather than the Bot's own.
+    static bool usesSharedRedactor(std::string_view tool, const Json& args, bool gitNotification);
     SecretRedactor modelCallRedactor(std::string_view bot, std::string_view tool, const Json& args, bool gitNotification) const;
     ModelCall checkModelCall(std::string_view bot, Decision, const std::vector<std::string>& offered, bool gitNotification);
     CheckedModelTurn callModel(std::string_view bot, Model&, const ModelInput&);
