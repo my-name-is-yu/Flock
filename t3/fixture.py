@@ -100,9 +100,12 @@ class Fixture(BaseHTTPRequestHandler):
             assert len(raw) == upload["sizeBytes"]
             upload["bytes"] = base64.b64encode(raw).decode()
             if state.get("moveThreadOnUpload"):
-                state["selectedProject"] = "other-project"
+                key = "selectedProject" if state.get("scenario") == "selected-session" else "threadProjectId"
+                state[key] = "other-project"
             if state.get("archiveProjectOnUpload"):
                 state["archiveProject"] = True
+            if state.get("holdQueueOnUpload"):
+                state["heldQueue"] = True
             self.reply(code=201)
             return
         if self.path == "/token":
@@ -428,7 +431,10 @@ class Fixture(BaseHTTPRequestHandler):
                     return {"items": [entry], "nextCursor": None}
                 return {"items": [], "nextCursor": None}
             assert args["action"] == "list" and args["threadId"] == "thread"
-            return {"items": [], "nextCursor": None}
+            if state.get("moveThreadOnQueueList"):
+                state["threadProjectId"] = "other-project"
+            items = [{"queuedRunId": "held-run", "text": "Held work", "truncated": False}] if state.get("heldQueue") else []
+            return {"items": items, "nextCursor": None}
         if name == "t3_thread_list":
             if args.get("allProjects") is True:
                 assert "projectId" not in args and not args["includeSubagents"]
@@ -592,6 +598,7 @@ class Fixture(BaseHTTPRequestHandler):
             if state.get("personFinished") and state["botRunStatus"] == "queued":
                 active = None
         summary = self.summary(thread_id) | {"activeRunId": active, "latestRunId": latest,
+                                             "projectId": state.get("threadProjectId", "project"),
                                              "archived": state.get("threadArchived", False),
                                              "pendingRequestCount": count}
         if state.get("sessionWakeFixture"):
