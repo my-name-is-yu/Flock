@@ -297,21 +297,25 @@ Json TurnRunner::applyWokenTaskDecision(const Message& message, const Decision& 
         if (identifier(args, "generation", true, 0) != task->generation)
             throw ToolError("stale", {{"applied", 0}, {"taskId", task->id}, {"current", conversationTurns.taskState(*task, message)}});
         const auto wait = waitStorage.currentWait(task->id);
-        const bool idle = task->actionId.empty() && !task->activeRun && task->pendingInstructions.empty() && !task->replanning;
+        const bool idle = task->actionId.empty() && !task->activeRun && task->pendingInstructions.empty() && !task->replanning &&
+                          std::ranges::none_of(task->runResults(), &DestinationRun::outstanding);
         const bool answerable = task->state == TaskState::external_waiting ||
                                 (task->state == TaskState::waiting && wait && wait->reason() == WaitReason::user_question);
         if (!idle || !answerable)
             throw ToolError("The task is " + std::string(taskStateName(task->state)) + " and cannot be closed or parked now",
                             {{"taskId", task->id}, {"current", conversationTurns.taskState(*task, message)}});
-        if (wait) waitStorage.clearWait(*task, "bot_decision");
         args.erase("taskId");
         args.erase("generation");
     } else
         task = conversationTurns.wokenTask(message);
     if (!task) throw ToolError("Name the task with taskId and generation");
+    const auto clearWait = [&] {
+        if (waitStorage.currentWait(task->id)) waitStorage.clearWait(*task, "bot_decision");
+    };
     if (decision.tool == "wait_for_event") {
         if (args.size() != 2 || !args.contains("note") || !args.contains("checkAgainAfterMinutes"))
             throw ToolError("Provide a waiting note and a re-check time");
+        clearWait();
         waitForExternalEvent(*task, args, now);
         taskRecords.save(*task);
     } else {
@@ -319,6 +323,7 @@ Json TurnRunner::applyWokenTaskDecision(const Message& message, const Decision& 
         if (args.size() != (learnings == args.end() ? 1u : 2u)) throw ToolError("Provide a report and optional learnings");
         const auto source = learnings == args.end() ? std::nullopt : wokenLearningSource(*task);
         if (learnings != args.end() && !source) throw ToolError("This task's Session report cannot be learned from");
+        clearWait();
         const auto completion = taskRecords.completeWithReport(
             *task, text(args, "report", limits::session_prompt::maxDecisionTextBytes, true), decision.reason);
         if (source) memoryStorage.learnFromWork(*task, completion, source->report, source->runId, *learnings, now);

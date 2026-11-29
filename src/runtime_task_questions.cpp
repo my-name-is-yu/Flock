@@ -4,6 +4,7 @@
 #include "runtime_task_questions.hpp"
 #include "record_decode.hpp"
 #include "runtime_task_updates.hpp"
+#include "task_events.hpp"
 #include "flock/types.hpp"
 #include "flock/task.hpp"
 #include "flock/task_interaction.hpp"
@@ -50,6 +51,10 @@ void runtime::TaskQuestions::resumeQuestion(TaskData& task) {
             }
         }
     }
+    // Nobody held the question when the connection dropped, so hand it over again.
+    if (!waitId && task.actionId.empty())
+        TaskEvents(database).event(task, "question-resumed/" + target.requestId + "/" + std::to_string(target.eventId),
+                                   {{"kind", "question"}});
     question.target = questionTarget(task, restoredQuestion);
 }
 }

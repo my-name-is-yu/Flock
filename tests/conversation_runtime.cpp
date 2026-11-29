@@ -683,6 +683,43 @@ void sessionQuestionsReachTheBotFirst() {
           "the Session did not receive the person's answer");
 }
 
+void questionWakeSurvivesAConnectionDrop() {
+    Fixture f;
+    f.script("Measure the build", {start()});
+    f.receive("measure", "Measure the build");
+    const Id id = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
+    const auto run = f.task(id).at("activeRun").at("runId").get<std::string>();
+    Observation asked;
+    int wakes = 0;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
+        if (++wakes == 1) {
+            std::lock_guard lock(f.t3.stateMutex);
+            auto& observed = f.t3.observations.at(run);
+            asked = observed;
+            observed.kind = Observation::Kind::Unavailable;
+            observed.status = "auth";
+            throw ModelError("The model is busy", true);
+        }
+        if (input.event.contains("task") && input.event.at("task").contains("question"))
+            return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, {}};
+        return Decision{"no_reply", Json::object(), {}};
+    };
+    f.reach(id, "waiting");
+    check(f.task(id).at("wait").at("reason") == "auth", "the connection drop did not reach the task");
+    for (int i = 0; i < 4; ++i) {
+        f.now += 120;
+        f.tick();
+    }
+    {
+        std::lock_guard lock(f.t3.stateMutex);
+        f.t3.observations.at(run) = asked;
+    }
+    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Session question was lost after the connection came back");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question, "the Bot's answer did not reach the Session");
+}
+
 void answersStayOnTheirQuestion() {
     Fixture f;
     const auto naming = TaskIntake(*f.store).submit(f.routing("名前を決める"));
@@ -4608,6 +4645,7 @@ int main(int argc, char** argv) {
         followUpCarriesTheReferencedReport();
         questionAnswerReachesTheBotBeforeContinuingWork();
         sessionQuestionsReachTheBotFirst();
+        questionWakeSurvivesAConnectionDrop();
         answersStayOnTheirQuestion();
         personCanCloseAWaitingTask();
         personTurnsCanEndSilently();
