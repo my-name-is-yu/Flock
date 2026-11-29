@@ -22,5 +22,7 @@ struct SessionSendReceipt {
     std::string actionId, requestId;
     bool notify = true;
     bool hasAttachments = false;
+    // False when the message only shares information: the Bot wakes for a question from its Run, not for the Run's end.
+    bool wakeOnEnd = true;
 };
 }

@@ -212,6 +212,9 @@ Json toolSchema(const std::string& name, const ModelInput& input) {
         text("environmentId", "Environment ID from flock_session_search.");
         text("threadId", "Thread ID from flock_session_search.");
         text("text", "Message to send to the Session.");
+        fields["wakeOnFinish"] = {{"type", "boolean"},
+                                  {"description", "Set false when the message only shares information and nothing you do next depends "
+                                                  "on how its work ends. You are still woken if the Session asks a question."}};
     } else if (name == "fix_pull_request") {
         description =
             "Ask the Session that prepared the PR to fix a failing check or address actionable review feedback on the existing branch.";
