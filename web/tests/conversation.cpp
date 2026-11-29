@@ -1015,6 +1015,87 @@ void conversationMessagesAnotherBot(const std::filesystem::path& path) {
 
 }
 
+void conversationMessagesMultipleBotsSilently(const std::filesystem::path& path) {
+    struct ScriptedModel final : Model {
+        std::function<Decision(const ModelInput&)> script;
+        ModelTurn decide(const ModelInput& input) override { return {{script(input)}}; }
+    } model;
+    model.script = [&](const ModelInput& input) -> Decision {
+        check(input.event.at("kind") == "conversation_turn", "Bot messaging started a task decision");
+        const auto& steps = input.event.at("turn");
+        const auto from = input.event.contains("botMessage") ? input.event.at("botMessage").at("fromBotId").get<std::string>() : "";
+        const auto silent = [&]() -> Decision {
+            check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "The Bot could not finish silently");
+            return {"no_reply", Json::object(), {}};
+        };
+        if (from.empty()) {
+            if (steps.empty()) return {"message_bot", {{"botId", "reviewer"}, {"text", "Can we ship today?"}}, "Ask Reviewer"};
+            if (steps.size() == 1) return {"message_bot", {{"botId", "verifier"}, {"text", "Did the checks pass?"}}, "Ask Verifier"};
+            return silent();
+        }
+        if (from == "ernest") {
+            check(input.event.at("botMessage").at("fromName") == "ernest", "The receiving Bot lost the original sender");
+            for (const auto* tool : {"request_bot_change", "update_bot_setup", "write_memory", "create_schedule", "request_secret_input"})
+                check(std::ranges::find(input.tools, tool) == input.tools.end(), "another Bot's message was given the person's authority");
+            if (!steps.empty()) return silent();
+            const auto answer = input.event.at("text") == "Can we ship today?" ? "Yes, ship it." : "All checks passed.";
+            return {"message_bot", {{"botId", "ernest"}, {"text", answer}}, "Answer Ernest"};
+        }
+        check((from == "reviewer" || from == "verifier") && input.event.at("botMessage").at("depth") == 2,
+              "A Bot answer did not reach Ernest");
+        check(std::ranges::any_of(input.history,
+                                  [](const Json& entry) {
+                                      return entry.contains("actions") && entry.at("actions").size() == 2 &&
+                                             entry.at("actions").at(0).at("text") == "Can we ship today?" &&
+                                             entry.at("actions").at(1).at("text") == "Did the checks pass?";
+                                  }),
+              "Ernest's history lost the consultation after finishing silently");
+        if (!std::ranges::any_of(input.history, [&](const Json& entry) {
+                return entry.contains("botMessage") && entry.at("botMessage").at("fromBotId") != from;
+            }))
+            return silent();
+        return {"reply", {{"text", "Reviewer says we can ship. Verifier says the checks passed."}}, "Relay both answers"};
+    };
+
+    Store store(path);
+    FixedT3 t3;
+    const auto peers = [](std::string_view bot) -> std::vector<PeerBot> {
+        if (bot == "ernest")
+            return {{"Reviewer", {"reviewer", "", "local-env", "ernest"}}, {"Verifier", {"verifier", "", "local-env", "ernest"}}};
+        if (bot == "reviewer" || bot == "verifier") return {{"Ernest", {"ernest", "", "local-env", std::string(bot)}}};
+        return {};
+    };
+    auto web = callbacks();
+    web.bots = [] {
+        return Json::array({{{"id", "ernest"}, {"name", "Ernest"}},
+                            {{"id", "reviewer"}, {"name", "Reviewer"}},
+                            {{"id", "verifier"}, {"name", "Verifier"}}});
+    };
+    const IntakeResolver intake = [](std::string_view bot, std::string_view request) {
+        return Intake{std::string(bot), std::string(request), "local-env", ""};
+    };
+    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, RuntimeOptions{.peers = peers, .intake = intake});
+    const auto server = startWeb(store, 0, web);
+    Browser browser(*server);
+
+    const Json consultation{{"botId", "ernest"}, {"clientMessageId", "ship"}, {"text", "Ask Reviewer and Verifier"}};
+    const auto admitted = browser.post("/api/messages", consultation, 201);
+    for (int i = 0; i < 6; ++i) runtime.runConversations();
+    const auto reviewer = browser.get("/api/view?bot=reviewer").at("events");
+    const auto inbound = std::ranges::find_if(
+        reviewer, [](const Json& event) { return event.at("kind") == "conversation_message" && event.at("data").contains("botMessage"); });
+    check(inbound != reviewer.end() && inbound->at("data").at("botMessage").at("fromBotId") == "ernest" &&
+              inbound->at("data").at("text") == "Can we ship today?",
+          "Reviewer's conversation did not show who sent the Bot message");
+    const auto ernest = browser.get("/api/view?bot=ernest");
+    check(std::ranges::count_if(ernest.at("events"), [](const Json& event) { return event.at("kind") == "conversation_reply"; }) == 1 &&
+              hasEvent(ernest.at("events"), "conversation_reply", "Reviewer says we can ship. Verifier says the checks passed.") &&
+              std::ranges::none_of(reviewer, [](const Json& event) { return event.at("kind") == "conversation_reply"; }),
+          "The consultation did not produce exactly one combined reply");
+    check(browser.post("/api/messages", consultation, 201) == admitted, "Retrying the silent turn changed its receipt");
+    check(TaskList(store).tasks().empty() && t3.launches == 0, "Bot messaging created a task or used T3");
+}
+
 void silentBotSendKeepsTranscriptNavigation(const std::filesystem::path& path) {
     struct ScriptedModel final : Model {
         std::function<Decision(const ModelInput&)> script;
@@ -2191,6 +2272,7 @@ int main(int argc, char** argv) {
         parallelVerificationInView(directory.path / "parallel-verification.sqlite");
         conversationEntry(directory.path / "conversation.sqlite");
         conversationMessagesAnotherBot(directory.path / "message-bot.sqlite");
+        conversationMessagesMultipleBotsSilently(directory.path / "message-bot-silent.sqlite");
         silentBotSendKeepsTranscriptNavigation(directory.path / "silent-handoff.sqlite");
         botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task.sqlite", "completed", "Checked.");
         botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-failed.sqlite", "failed", "Could not check.");
