@@ -26,6 +26,7 @@ public:
     enum class ConversationEvents { all, incoming };
     Json conversation(std::string_view botId, Id before = 0, unsigned limit = 50, ConversationEvents events = ConversationEvents::all,
                       const Person* viewer = nullptr) const;
+    Json botDmMessages(std::string_view bot, std::string_view peer, Id before, unsigned limit, Id from = 0) const;
     std::optional<AttachmentFile> attachment(const Person&, std::string_view bot, Id message, Id attachment) const;
     struct ConversationChanges {
         Id through;
