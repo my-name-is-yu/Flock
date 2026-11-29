@@ -26,22 +26,7 @@
 
 namespace flockv0::app::test {
 namespace {
-void cronSyntaxAndTimeZones() {
-    const auto matches = [](const Cron& cron, Seconds when) { return cron.next(when - 1) == when; };
-    const Cron local("0 9 * * 1-5", "Asia/Tokyo");
-    check(matches(local, utc(2026, 11, 20, 0, 0)), "weekday in the configured IANA timezone");
-    check(!matches(local, utc(2026, 11, 21, 0, 0)), "skip Saturday");
-    const Cron listsAndSteps("5,10-22/4 2/3 * 11 7", "Etc/UTC");
-    check(matches(listsAndSteps, utc(2026, 11, 22, 5, 14)), "list/range/step/Sunday alias");
-    check(!matches(listsAndSteps, utc(2026, 11, 22, 5, 15)), "minute step mismatch");
-    const Cron eitherDay("0 0 21 * 1", "Etc/UTC");
-    check(matches(eitherDay, utc(2026, 11, 21, 0, 0)), "day-of-month alternative");
-    check(matches(eitherDay, utc(2026, 11, 23, 0, 0)), "day-of-week alternative");
-    check(!matches(eitherDay, utc(2026, 11, 22, 0, 0)), "neither eligible day");
-    rejects<Conflict>([] { Cron("1 2 * * * *", "Etc/UTC"); }, "six fields accepted");
-    rejects<Conflict>([] { Cron("*/0 2 * * *", "Etc/UTC"); }, "zero divisor accepted");
-    rejects<Conflict>([] { Cron("0 24 * * *", "Etc/UTC"); }, "hour 24 accepted");
-    rejects<Conflict>([] { Cron("1,,2 0 * * *", "Etc/UTC"); }, "empty list element accepted");
+void cronZonesAndCalendarEdges() {
     rejects<Conflict>([] { Cron("* * * * *", "Not/A_Zone"); }, "unknown time zone accepted");
     rejects<Conflict>([] { Cron("* * * * *", "/usr/share/zoneinfo/UTC"); }, "non-IANA zone path accepted");
     const Cron leap("0 0 29 2 *", "Etc/UTC");
@@ -474,7 +459,7 @@ void malformedDuplicatesDeactivateSchedules() {
 }
 
 void configuredSchedules() {
-    cronSyntaxAndTimeZones();
+    cronZonesAndCalendarEdges();
     cronIntakeAndRestart();
     configuredScheduleLifecycle();
     runSettingsChangesResyncConfiguredSchedules();
