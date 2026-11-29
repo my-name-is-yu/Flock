@@ -101,6 +101,8 @@ struct Script final : Model {
     Id cancelGeneration = 0;
     bool parallel = true;
     int waitFirstWakes = 0;
+    bool followUpThenComplete = false;
+    Json wakeCompleteResult;
     std::vector<std::string> wakeReasons;
     bool linkedOnly = false;
     bool nativeLinked = false;
@@ -152,6 +154,16 @@ struct Script final : Model {
             if (turn.empty() && input.event.contains("sessionWake") && input.event.contains("task") &&
                 input.event.at("sessionWake").at("reason") != "question") {
                 wakeReasons.push_back(input.event.at("sessionWake").value("reason", ""));
+                if (followUpThenComplete && wakeReasons.size() == 1) {
+                    const Id id = input.event.at("task").at("taskId");
+                    Id generation = 0;
+                    for (const auto& listed : input.task.at("tasks"))
+                        if (listed.at("taskId") == id) generation = listed.at("generation");
+                    return {{{"send_to_task",
+                              {{"taskId", id}, {"generation", generation}, {"destination", "env-mini"}, {"instruction", "Check again"}},
+                              "Ask Mini again"},
+                             {"complete", {{"report", "Done."}}, "Close too early"}}};
+                }
                 if (static_cast<int>(wakeReasons.size()) <= waitFirstWakes)
                     return {{{"wait_for_event", {{"note", "Check both results again"}, {"checkAgainAfterMinutes", 5}}, "Wait"}}};
             }
@@ -193,6 +205,10 @@ struct Script final : Model {
                     if (!commit.empty()) args["commit"] = commit;
                 }
                 return {{{"start_task", std::move(args), "Run the release verification"}}};
+            }
+            if (followUpThenComplete && turn.size() == 2 && input.event.contains("sessionWake")) {
+                wakeCompleteResult = turn.back().at("result");
+                return {{{"no_reply", Json::object(), "Wait for Mini"}}};
             }
             if (!turn.empty()) {
                 if (text == "Send instruction to Mini" || text == "Send linked instruction")
@@ -377,6 +393,18 @@ void settledWorkWaitsForTheBot(Scenario& fixture) {
                          "the re-check should wake the Bot for settled work");
     check(fixture.model.wakeReasons == std::vector<std::string>{"finished", "check_due"},
           "settled work did not wake the Bot for its result and re-check");
+}
+
+void wakeCannotCloseWorkStillRunning(Scenario& fixture) {
+    fixture.model.followUpThenComplete = true;
+    fixture.start();
+    fixture.awaitBothRunning();
+    fixture.local.configure({{"multiStatus", "completed"}});
+    fixture.mini.configure({{"multiStatus", "completed"}});
+    fixture.advanceUntil([&](const TaskView&) { return !fixture.model.wakeCompleteResult.is_null(); },
+                         "the Bot should be woken when both Runs settle");
+    check(!fixture.model.wakeCompleteResult.value("ok", true) && fixture.task().task.state != TaskState::completed,
+          "the Bot closed a task while a destination Run was still working: " + fixture.model.wakeCompleteResult.dump());
 }
 
 void ordinaryMulti(const Endpoint& local, const Endpoint& mini, const std::filesystem::path& directory) {
@@ -1000,6 +1028,10 @@ int main(int argc, char** argv) {
             {
                 Scenario fixture(local, mini, directory, commit, "settled-wait");
                 settledWorkWaitsForTheBot(fixture);
+            }
+            {
+                Scenario fixture(local, mini, directory, commit, "wake-running");
+                wakeCannotCloseWorkStillRunning(fixture);
             }
             ordinaryMulti(local, mini, directory);
             linkedTargetUsesGateway(local, mini, directory);

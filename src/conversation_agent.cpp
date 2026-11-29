@@ -297,8 +297,7 @@ Json TurnRunner::applyWokenTaskDecision(const Message& message, const Decision& 
         if (identifier(args, "generation", true, 0) != task->generation)
             throw ToolError("stale", {{"applied", 0}, {"taskId", task->id}, {"current", conversationTurns.taskState(*task, message)}});
         const auto wait = waitStorage.currentWait(task->id);
-        const bool idle = task->actionId.empty() && !task->activeRun && task->pendingInstructions.empty() && !task->replanning &&
-                          std::ranges::none_of(task->runResults(), &DestinationRun::outstanding);
+        const bool idle = task->actionId.empty() && !task->activeRun && task->pendingInstructions.empty() && !task->replanning;
         const bool answerable = task->state == TaskState::external_waiting ||
                                 (task->state == TaskState::waiting && wait && wait->reason() == WaitReason::user_question);
         if (!idle || !answerable)
@@ -309,6 +308,9 @@ Json TurnRunner::applyWokenTaskDecision(const Message& message, const Decision& 
     } else
         task = conversationTurns.wokenTask(message);
     if (!task) throw ToolError("Name the task with taskId and generation");
+    if (std::ranges::any_of(task->runResults(), &DestinationRun::outstanding))
+        throw ToolError("A destination Run is still working",
+                        {{"taskId", task->id}, {"current", conversationTurns.taskState(*task, message)}});
     const auto clearWait = [&] {
         if (waitStorage.currentWait(task->id)) waitStorage.clearWait(*task, "bot_decision");
     };
