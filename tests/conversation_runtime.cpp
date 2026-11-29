@@ -727,6 +727,7 @@ void personCanCloseAWaitingTask() {
     f.t3.finish(f.task(color).at("activeRun").at("runId").get<std::string>(), "青と赤が候補です。");
     f.reach(color, "waiting");
     f.model.onResult = {};
+    check(f.task(color).at("wait").at("text") == "どの色にしますか？", "the waiting task did not show the Bot's question");
     f.script("もう決めたので完了で", {[color](const ModelInput& input) {
                  return Decision{
                      "complete",

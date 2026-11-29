@@ -971,7 +971,9 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
     }
     std::optional<conversation::QuestionAnchor> opened;
     if (woken) {
-        const auto waitId = waitStorage.wait(*woken, ModelQuestionWait{}, "Reply with what to do next, or cancel it.");
+        const auto prompt = text && !text->empty() ? secretStorage.redactor(message.bot).text(bounded(*text, 2048))
+                                                   : std::string("Reply with what to do next, or cancel it.");
+        const auto waitId = waitStorage.wait(*woken, ModelQuestionWait{}, prompt);
         taskRecords.save(*woken);
         opened = conversation::QuestionAnchor{waitStorage.waitAnchor(woken->id, waitId), woken->id};
     }
