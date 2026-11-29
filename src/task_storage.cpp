@@ -268,6 +268,14 @@ Json sessionOriginJson(const SessionOrigin& origin) {
     return data;
 }
 
+SessionModelSelection decodeTaskSessionModel(const Json& data, const RecordDecoder& row) {
+    return {row.get<std::string>(data, "model"), row.get<std::string>(data, "providerInstanceId")};
+}
+
+Json taskSessionModelJson(const SessionModelSelection& selection) {
+    return {{"model", selection.model}, {"providerInstanceId", selection.providerInstanceId}};
+}
+
 namespace {
 void decodeTaskFields(TaskData& task, const Json& data, const RecordDecoder& row) {
     task.intent = row.get<std::string>(data, "intent");
@@ -283,6 +291,8 @@ void decodeTaskFields(TaskData& task, const Json& data, const RecordDecoder& row
     task.cancellationDetail = row.optional<std::string>(data, "cancellationDetail");
     if (const auto found = row.find(data, "pendingInstructions"); found != data.end())
         task.pendingInstructions = taskInstructions(*found, task.id, "pendingInstructions");
+    if (const auto files = row.find(data, "initialAttachments"); files != data.end())
+        task.initialAttachments = decodeAttachmentRefs(*files, row.nested("initialAttachments"));
     if (const auto found = row.find(data, "cancelledInstructions"); found != data.end())
         task.cancelledInstructions = taskInstructions(*found, task.id, "cancelledInstructions");
     if (const auto found = row.find(data, "pendingRunReport"); found != data.end())
@@ -299,6 +309,8 @@ void decodeTaskFields(TaskData& task, const Json& data, const RecordDecoder& row
     else if (criteriaSource)
         row.fail("criteriaSourceMessageId", "requires proposed completion criteria");
     task.requestedCommit = row.optional<std::string>(data, "requestedCommit");
+    if (const auto found = row.find(data, "requestedSessionModel"); found != data.end())
+        task.requestedSessionModel = row.nested("requestedSessionModel").decodeClosed(*found, decodeTaskSessionModel);
     task.waitingNote = row.optional<std::string>(data, "waitingNote");
     decodeTaskInteraction(task, data, row);
     decodeTaskContext(task, data, row);
@@ -327,6 +339,7 @@ Json encodeTaskPayload(const TaskData& task) {
     if (task.replanningDetail) data["replanningDetail"] = *task.replanningDetail;
     if (task.cancellationDetail) data["cancellationDetail"] = *task.cancellationDetail;
     if (!task.pendingInstructions.empty()) data["pendingInstructions"] = instructionsJson(task.pendingInstructions);
+    if (!task.initialAttachments.empty()) data["initialAttachments"] = attachmentRefsJson(task.initialAttachments);
     if (!task.cancelledInstructions.empty()) data["cancelledInstructions"] = instructionsJson(task.cancelledInstructions);
     if (const auto& pending = task.pendingRunReport)
         data["pendingRunReport"] = {
@@ -339,6 +352,7 @@ Json encodeTaskPayload(const TaskData& task) {
         data["requestedDoneWhen"] = task.criteriaProposal->doneWhen;
         if (task.criteriaProposal->sourceMessageId) data["criteriaSourceMessageId"] = *task.criteriaProposal->sourceMessageId;
     }
+    if (task.requestedSessionModel) data["requestedSessionModel"] = taskSessionModelJson(*task.requestedSessionModel);
     if (task.requestedCommit) data["requestedCommit"] = *task.requestedCommit;
     if (task.waitingNote) data["waitingNote"] = *task.waitingNote;
     encodeTaskInteraction(data, task);

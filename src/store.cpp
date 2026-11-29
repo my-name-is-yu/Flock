@@ -175,7 +175,7 @@ Json ConversationIntake::receive(const Person& actor, const Intake& routing, std
 }
 
 Conversations::Conversations(Store& store)
-    : database_(Database::of(store)), context_(StoreAccess::get(store).conversationContextStorage),
+    : store_(store), database_(Database::of(store)), context_(StoreAccess::get(store).conversationContextStorage),
       memory_(StoreAccess::get(store).memoryStorage), channels_(StoreAccess::get(store).channelStorage) {}
 
 Memory::Memory(Store& store) : database_(Database::of(store)), memory_(StoreAccess::get(store).memoryStorage) {}
@@ -227,7 +227,7 @@ Conversations::ConversationChanges Conversations::conversationChangesSince(std::
 SELECT DISTINCT m.bot_id,m.id FROM journal j JOIN messages m ON m.id=CASE j.kind
   WHEN 'conversation_reply' THEN j.reply_to_message_id ELSE j.message_id END
 WHERE j.id>?1 AND j.id<=?2 AND (?3='' OR m.bot_id=?3)
-  AND j.kind IN ('conversation_reply','instruction_accepted','instruction_delivered')
+  AND j.kind IN ('conversation_reply','conversation_handoff','instruction_accepted','instruction_delivered')
 UNION ALL
 SELECT conversation_bot_id,json_extract(data,'$.eventId') FROM journal
 WHERE kind='bot_setup_undone' AND id>?1 AND id<=?2 AND (?3='' OR conversation_bot_id=?3)
@@ -404,6 +404,7 @@ void TaskOperations::operate(const Person& actor, const TaskTarget& target, std:
     if (task.generation != generation) throw RequestChanged{};
     const auto kind = inboxWaitKind(reason);
     if (expectedKind && kind != expectedKind) throw RequestChanged{};
+    bool requeue = false;
     if (operation == "answer" && reason == WaitReason::user_question) {
         const auto owner = task.question ? task.question->target : waitQuestionTarget(*wait);
         if (owner != questionTarget(task, waitId)) throw RequestChanged{};
@@ -419,12 +420,13 @@ void TaskOperations::operate(const Person& actor, const TaskTarget& target, std:
         if (field(updated, "kind") == "policy_outcome") updated["policyReply"] = {{"anchor", answerId}, {"personId", actor.id}};
         taskEvents.consumeEvent(task);
         taskEvents.event(task, "answer/" + std::to_string(waitId), updated);
+        requeue = taskRouting.questionYieldsProjectSlot(task);
     } else {
         throw Conflict("Operation is unavailable for this waiting item");
     }
     waitStorage.clearWait(task, operation);
     if (operation == "answer" && task.question) task.question->target = questionTarget(task);
-    task.state = TaskState::deciding;
+    task.state = requeue ? TaskState::queued : TaskState::deciding;
     taskRecords.save(task);
     if (kind) inboxDecisions.record(actor, {bot, *kind, waitId, waitId, id, revision, generation}, operation);
 }
@@ -483,7 +485,7 @@ WITH visible AS NOT MATERIALIZED (
          OR (kind='waiting' AND wait_reason IN ('user_question','bot_notes_unavailable','auth','settings')))
     AND ((conversation_bot_id IS NOT NULL AND kind NOT IN ('git_webhook','session_participation_stop','bot_setup_undone'))
       OR (conversation_bot_id IS NULL
-        AND kind IN ('request','waiting','wait_closed','user_answer','report','completed','cancelled')
+        AND kind IN ('request','waiting','wait_closed','user_answer','report','completed','cancelled','answer_delivery_unconfirmed')
         AND (kind!='request' OR json_extract(data,'$.source') IS NOT 'conversation')
         AND (kind!='user_answer' OR user_answer_conversation IS NOT 1)))
 ), bot_page AS (
@@ -511,25 +513,32 @@ SELECT page.id,page.task_id,page.time,page.kind,
             'replyToMessageId',coalesce(m.reply_to,0),'status',coalesce(input.status,'received'),
             'imageAttachmentCount',(SELECT count(*) FROM message_attachments a
               WHERE a.message_id=m.id AND json_extract(a.metadata,'$.kind')='image'),
-            'deliveredToT3',json(CASE WHEN (
-              WITH instructions AS (
-                SELECT kind,task_id,instruction_step AS step
-                FROM journal WHERE kind IN ('instruction_accepted','instruction_delivered')
-                AND message_id=m.id
-              )
-              SELECT min(EXISTS (
-                SELECT 1 FROM instructions d WHERE d.kind='instruction_delivered'
-                AND d.task_id=i.task_id AND d.step=i.step
-              )) FROM instructions i WHERE i.kind!='instruction_delivered'
-            ) THEN 'true' ELSE 'false' END))) END,
-  channel.message_id IS NOT NULL,w.id,w.reason,w.data
+            'attachmentCount',(SELECT count(*) FROM message_attachments a WHERE a.message_id=m.id),
+            'files',CASE WHEN ?5<>'' AND m.person_id=?5 THEN (
+                SELECT json_group_array(json_object('id',CAST(a.attachment_id AS INTEGER),
+                    'name',json_extract(a.metadata,'$.name'),'mimeType',json_extract(a.metadata,'$.mimeType'),
+                    'sizeBytes',json_extract(a.metadata,'$.sizeBytes')))
+                FROM (SELECT attachment_id,metadata FROM message_attachments WHERE message_id=m.id ORDER BY attachment_id) a
+            ) END)) END,
+  channel.message_id IS NOT NULL,w.id,w.reason,w.data,
+  CASE WHEN m.id IS NOT NULL THEN (
+    SELECT json_object('instructionAcceptedAt',min(accepted_at),
+      'instructionDeliveredAt',CASE WHEN count(delivered_at)=count(*) THEN max(delivered_at) END)
+    FROM (
+      SELECT min(time) FILTER (WHERE kind='instruction_accepted') AS accepted_at,
+             min(time) FILTER (WHERE kind='instruction_delivered') AS delivered_at
+      FROM journal WHERE message_id=m.id AND kind IN ('instruction_accepted','instruction_delivered')
+      GROUP BY task_id,instruction_step HAVING accepted_at IS NOT NULL
+    )
+  ) END
 FROM page LEFT JOIN messages m ON m.id=page.id
 LEFT JOIN conversation_input_status input ON input.message_id=m.id
 LEFT JOIN waits w ON page.kind='user_answer'
   AND w.id=page.wait_id AND w.task_id=page.task_id
 LEFT JOIN channel_messages channel ON page.kind='conversation_message' AND channel.message_id=m.id
 ORDER BY page.id DESC)SQL",
-                                {bot, through, events == ConversationEvents::incoming ? 1 : 0, std::clamp(limit, 1u, 200u)});
+                                {bot, through, events == ConversationEvents::incoming ? 1 : 0, std::clamp(limit, 1u, 200u),
+                                 viewer ? std::string_view(viewer->id) : std::string_view{}});
     Json result = Json::array();
     while (rows.next()) {
         auto event = journalRow(rows);
@@ -539,6 +548,7 @@ ORDER BY page.id DESC)SQL",
             event["data"].update(
                 channels_.channelContext(rows.number(0), bot, nullptr, viewer ? std::string_view(viewer->id) : std::string_view{}));
         if (rows.number(6)) event["data"]["question"] = decodeWaitRow(rows, 6).text;
+        if (!rows.null(9)) event["data"].merge_patch(rows.json(9));
         result.push_back(std::move(event));
     }
     std::reverse(result.begin(), result.end());

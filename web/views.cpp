@@ -2,6 +2,7 @@
 #include "flock/percent_encoding.hpp"
 #include "flock/task_list.hpp"
 #include "views.hpp"
+#include "http.hpp"
 #include "flock/conversations.hpp"
 #include "flock/markdown.hpp"
 #include "flock/policy.hpp"
@@ -134,7 +135,7 @@ Json waitView(const Wait& wait) {
     return view;
 }
 
-Json eventView(const Json& event, const markdown::SensitiveText& sensitive) {
+Json eventView(const Json& event, const markdown::SensitiveText& sensitive, Store& store, const Person* viewer) {
     auto view = Json::object();
     const auto kind = field(event, "kind");
     copyFields(view, event, {"id", "time", "kind"});
@@ -166,6 +167,10 @@ Json eventView(const Json& event, const markdown::SensitiveText& sensitive) {
         if (data.at("before").contains("soul")) details["before"] = {{"soul", data.at("before").at("soul")}};
         if (auto avatar = details["after"].find("avatar"); avatar != details["after"].end() && avatar->is_object())
             *avatar = avatarView(*avatar, {});
+    } else if (kind == "conversation_handoff") {
+        const auto peerBotId = field(data, "peerBotId");
+        if (viewer && !peerBotId.empty() && Policy{store}.allows(*viewer, Action::bot_view, peerBotId))
+            copyFields(details, data, {"peerBotId", "messageId"});
     } else if (kind == "completed") {
         copyFields(details, data, {"text", "revisionId", "runOutcome", "requestedCommit"});
         renderMarkdown("text");
@@ -187,10 +192,24 @@ Json eventView(const Json& event, const markdown::SensitiveText& sensitive) {
         details["run"] = runView(data.at("run"), field(data, "environmentId"));
         renderMarkdown("report");
     } else if (kind == "conversation_message" || kind == "conversation_reply") {
-        copyFields(details, data, {"text", "messageId", "replyToMessageId", "taskId", "route", "status", "deliveredToT3"});
+        copyFields(
+            details, data,
+            {"text", "messageId", "replyToMessageId", "taskId", "route", "status", "instructionAcceptedAt", "instructionDeliveredAt"});
         details["textHtml"] = markdown::toHtml(field(data, "text"), sensitive);
         if (kind == "conversation_message") {
-            copyFields(details, data, {"imageAttachmentCount"});
+            copyFields(details, data, {"attachmentCount", "imageAttachmentCount"});
+            if (const auto files = data.find("files"); files != data.end() && !files->empty()) {
+                auto& projected = details["files"] = Json::array();
+                for (const auto& file : *files) {
+                    Json item = Json::object();
+                    copyFields(item, file, {"id", "name"});
+            const auto mime = field(file, "mimeType");
+            const auto preview = conversationMediaKind(mime);
+            if (!preview.empty()) item["preview"] = preview;
+            if (preview == "image" && mime != "image/jpeg") item["mayAnimate"] = true;
+                    projected.push_back(std::move(item));
+                }
+            }
             if (const auto wake = data.find("sessionWake"); wake != data.end() && wake->is_object())
                 copyFields(details["sessionWake"] = Json::object(), *wake, {"threadId", "title", "reason", "sourceMessageId"});
             if (const auto invitation = data.find("sessionInvitation"); invitation != data.end() && invitation->is_object())
@@ -501,7 +520,8 @@ Json conversation(Store& store, std::string_view bot, Id before, const Person* v
     const bool more = events.size() > conversationSize;
     Json result = {{"events", Json::array()}, {"olderBefore", 0}};
     auto& page = result["events"];
-    for (auto event = events.begin() + (more ? 1 : 0); event != events.end(); ++event) page.push_back(eventView(*event, sensitive));
+    for (auto event = events.begin() + (more ? 1 : 0); event != events.end(); ++event)
+        page.push_back(eventView(*event, sensitive, store, viewer));
     if (more) result["olderBefore"] = page.front().at("id");
     return result;
 }

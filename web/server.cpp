@@ -29,6 +29,7 @@
 #include "flock/intake.hpp"
 #include "flock/json.hpp"
 #include "flock/person.hpp"
+#include "flock/percent_encoding.hpp"
 #include "flock/policy.hpp"
 #include "flock/policy_rules.hpp"
 #include "flock/store.hpp"
@@ -70,7 +71,7 @@ using httplib::Response;
 using HandlerResult = httplib::Server::HandlerResponse;
 constexpr auto loopback = "127.0.0.1";
 constexpr std::size_t messagePayloadOverheadBytes = 132 * 1024;
-constexpr std::size_t maxMessagePayloadBytes = limits::messages::maxEncodedImagesBytes + messagePayloadOverheadBytes;
+constexpr std::size_t maxMessagePayloadBytes = limits::messages::maxEncodedFilesBytes + messagePayloadOverheadBytes;
 enum class Mutation { Message, Operation };
 
 std::size_t requestPayloadLimit(std::string_view path) {
@@ -255,7 +256,7 @@ public:
             .set_default_headers(
                 {{"Cache-Control", "no-store"},
                  {"Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-                                             "img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"},
+                                             "img-src 'self' blob:; media-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"},
                  {"Cross-Origin-Resource-Policy", "same-origin"},
                  {"Referrer-Policy", "no-referrer"},
                  {"X-Content-Type-Options", "nosniff"},
@@ -325,6 +326,22 @@ public:
             const auto image = callbacks_.botAvatar(id);
             if (!image) return error(res, 404, "avatar_not_found");
             res.set_content(image->bytes().data(), image->bytes().size(), std::string(image->format().contentType));
+        });
+        server_.Get("/api/conversation/attachment", [this](const Request& req, Response& res) {
+            const auto bot = req.get_param_value("bot");
+            if (req.get_param_value_count("bot") != 1 || !validBotId(bot)) return error(res, 400, "invalid_bot");
+            try {
+                auto file = Conversations(store_).attachment(web::person(callbacks_, req), bot,
+                                                             queryId(req, "messageId", false), queryId(req, "attachmentId", false));
+                if (!file) return error(res, 404, "attachment_not_found");
+                const bool download = req.has_param("download") || web::conversationMediaKind(file->mimeType).empty();
+                const std::string disposition = download ? "attachment" : "inline";
+                res.set_header("Content-Disposition", disposition + "; filename*=UTF-8''" + percentEncode(file->name));
+                res.set_header("Accept-Ranges", "bytes");
+                res.set_content(std::move(file->bytes), download ? "application/octet-stream" : file->mimeType);
+            } catch (const InputError& e) {
+                error(res, 400, e.what());
+            }
         });
         for (const auto path : {"/api/view", "/api/compactions", "/api/conversation", "/api/sessions"}) {
             server_.Get(path, [this](const Request& req, Response& res) {
@@ -602,6 +619,7 @@ private:
         } catch (const BotBusy&) {
             return error(res, 409, "bot_busy");
         }
+        if (callbacks_.botDeleted) callbacks_.botDeleted();
         changes_.rescan();
         reply(res, 200, {{"ok", true}});
     }
@@ -776,7 +794,9 @@ private:
                 const auto request = requiredText(body, "text", limits::messages::maxBodyBytes);
                 const auto clientMessageId = requiredText(body, "clientMessageId", 256);
                 const auto replyTo = body.contains("replyToMessageId") ? bodyId(body, "replyToMessageId") : Id{};
-                const auto attachments = body.value("attachments", Json::array());
+                const auto files = body.find("attachments");
+                const auto empty = Json::array();
+                const auto& attachments = files == body.end() ? empty : *files;
                 const auto previous = WebConversationIntake(store_).receipt(actor, bot, clientMessageId, request, replyTo, attachments);
                 if (previous) return reply(res, 201, *previous);
                 const bool identityRequired = web::hasWebIdentities(callbacks_);
@@ -814,6 +834,8 @@ private:
             error(res, 409, "bot_paused", e.what());
         } catch (const RequestChanged&) {
             error(res, 409, "request_changed");
+        } catch (const InvalidAttachment& e) {
+            error(res, 409, "invalid_attachment", e.what());
         } catch (const Conflict&) {
             error(res, 409, mutation == Mutation::Message ? "message_conflict" : "operation_conflict");
         }

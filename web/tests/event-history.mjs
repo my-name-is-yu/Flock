@@ -60,7 +60,7 @@ assert.deepEqual(loaded.events.get(4), questionReply);
 const latestAfterAnswer = { ...page([100, 101], 100), changedMessageIds: [2, 4, 91, 92] };
 const corrected = { ...oldMessage, data: { status: 'received' } };
 const resolved = { ...questionReply, data: { replyToMessageId: 2, status: 'done' } };
-const delivered = { id: 91, kind: 'conversation_message', data: { deliveredToT3: true } };
+const delivered = { id: 91, kind: 'conversation_message', data: { instructionAcceptedAt: 100, instructionDeliveredAt: 160 } };
 await refreshEventHistory(loaded, latestAfterAnswer, cursor => {
   if (cursor === 92) return { events: [delivered], olderBefore: 91 };
   if (cursor === 5) return { events: [{ id: 1 }, corrected, resolved], olderBefore: 0 };
@@ -72,6 +72,20 @@ assert.deepEqual(loaded.events.get(4), resolved);
 assert.equal(loaded.events.has(1), false);
 assert.equal(loaded.olderBefore, 2);
 await refreshEventHistory(loaded, { ...latestAfterAnswer, changedMessageIds: [] }, noPage, current);
+
+const restrictedHandoff = { id: 43, kind: 'conversation_handoff', data: {} };
+const authorizedHandoff = { id: 43, kind: 'conversation_handoff', data: { peerBotId: 'recipient', messageId: 42 } };
+const projectionHistory = { events: new Map([[43, restrictedHandoff], [44, { id: 44 }]]), olderBefore: 42, newestEvent: 44 };
+await refreshEventHistory(projectionHistory, page([44], 44), before => {
+  assert.equal(before, 44);
+  return { events: [authorizedHandoff], olderBefore: 42 };
+}, current, true);
+assert.deepEqual(projectionHistory.events.get(43), authorizedHandoff);
+await refreshEventHistory(projectionHistory, page([44], 44), before => {
+  assert.equal(before, 44);
+  return { events: [restrictedHandoff], olderBefore: 42 };
+}, current, true);
+assert.deepEqual(projectionHistory.events.get(43), restrictedHandoff);
 
 const report = {
   id: 6, kind: 'report', time: 100, taskId: 1,

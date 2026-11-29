@@ -20,6 +20,9 @@ class SecretRedactor;
 class Statement;
 struct TaskData;
 
+Json attachmentRefsJson(const std::vector<TaskAttachmentRef>&);
+std::vector<TaskAttachmentRef> decodeAttachmentRefs(const Json&, const RecordDecoder&);
+
 class OutboxStorage {
 public:
     explicit OutboxStorage(Database& db) : db_(db) {}
@@ -27,6 +30,7 @@ public:
     void insertOutbox(Id task, const Outbox&);
     bool saveOutbox(const Outbox&, std::optional<OutboxPhase> expected = {});
     bool setOutboxPhase(std::string_view id, OutboxPhase, std::optional<OutboxPhase> expected = {});
+    void recordUnconfirmedAnswer(Id task, const Outbox&);
     bool startOutbox(const Outbox&, std::string_view authGeneration);
     bool prepareOutbox(const Outbox&);
 private:

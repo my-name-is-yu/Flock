@@ -5,6 +5,7 @@ import { closedLabels, pendingActionLabels, stateLabels } from './conversation-c
 import { node, setMessageBody } from './dom.js';
 import { botThreadUrl } from './bot-thread.js';
 import { timelineMessages } from './event-history.mjs';
+import { messageAttachments } from './message-attachments.js';
 import { hasQuestionChoices, questionChoiceForm, questionReplyButton } from './question-choices.js';
 import { replyArrivalId } from './reply-arrival.mjs';
 import { createTimelineRows } from './timeline-rows.js';
@@ -57,8 +58,14 @@ import {
 const updateTimelineRows = createTimelineRows(elements.timeline, elements.conversation);
 const clock = new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const shortDay = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' });
+const instructionTime = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'medium', hourCycle: 'h23' });
+const instructionStamp = (value) => {
+  const date = new Date(value * 1000);
+  return `${shortDay.format(date)} ${clock.format(date)}`;
+};
 const readingPositions = new Map();
 const timelineKey = (botId) => JSON.stringify([botId]);
+let cachedProjectionRevision = 0;
 
 const participant = (id) => bots.find((bot) => bot.id === id) ?? { id, name: id };
 
@@ -202,9 +209,8 @@ export function closeMessageTime() {
   context.revealedTimeRow = null;
 }
 
-function conversationMessageRow(id) {
-  // A collapsed Session report can be an anchor inside the completion row.
-  return byId(`event-${id}`)?.closest('article');
+export function conversationMessageRow(id) {
+  return byId(`event-${id}`)?.closest('article, .bot-message-row');
 }
 export function resetConversationJump(context) {
   if (context) context.pendingSource = null;
@@ -240,10 +246,9 @@ export function updateFindOverlap() {
   }
   return overlap;
 }
-function focusConversationMessage(target) {
+export function focusConversationMessage(target) {
   const row = target?.closest('article') ?? target;
   if (!row) return;
-  // Scroll within the conversation and keep the message clear of the floating controls.
   const scroller = elements.conversation;
   updateFindOverlap();
   const viewport = scroller.getBoundingClientRect();
@@ -274,7 +279,7 @@ export async function showConversationMessage(context, id, { bot, signal, prefer
     target = conversationMessageRow(id);
   } else if (!target) {
     // Only the newest jump in this conversation can apply its page.
-    const request = context.pendingSource = { id };
+    const request = context.pendingSource = { id, projectionRevision: context.projectionRevision ?? 0 };
     let page;
     try {
       page = await api(botQuery('conversation', context.id, id + 1), undefined, { signal });
@@ -282,6 +287,8 @@ export async function showConversationMessage(context, id, { bot, signal, prefer
     if (context !== view || context.pendingSource !== request) return;
     context.pendingSource = null;
     if (signal?.aborted) return;
+    if ((context.projectionRevision ?? 0) !== request.projectionRevision)
+      return showConversationMessage(context, id, { bot, signal, preferLoaded: false });
     if (!page) {
       error.textContent = 'Couldn’t load that message.';
       return;
@@ -449,6 +456,27 @@ function eventCard(event, context, place, report, dmLink, sender) {
     });
   if (isMemoryNotice(event))
     return memoryNotice(event, !context.readOnly && bot?.canDelete && data.canUndo, view);
+  if (event.kind === 'conversation_handoff') {
+    const peer = bots.find(({ id }) => id === data.peerBotId);
+    const note = node('article', 'system-note session-event', `${peer ? `Message sent to ${peer.name}` : 'Bot message sent'} · `);
+    note.id = `event-${event.id}`;
+    note.tabIndex = -1;
+    note.append(eventTime(event));
+    if (peer && Number.isSafeInteger(data.messageId) && data.messageId > 0) {
+      const params = new URLSearchParams({ bot: peer.id, message: String(data.messageId) });
+      const open = node('a', 'text-button', 'Open conversation');
+      open.href = `/?${params}`;
+      note.append(' · ', open);
+    }
+    return note;
+  }
+  if (event.kind === 'answer_delivery_unconfirmed') {
+    const note = node('article', 'system-note session-event', 'T3 did not confirm receipt of the answer · ');
+    note.id = `event-${event.id}`;
+    note.tabIndex = -1;
+    note.append(eventTime(event));
+    return note;
+  }
   if (data.botMessage) {
     const { fromBotId, fromName, forwarded } = data.botMessage;
     return botMessageRow({ id: `event-${event.id}`, event, peer: sender ?? { id: fromBotId, name: fromName || fromBotId },
@@ -594,9 +622,11 @@ function eventCard(event, context, place, report, dmLink, sender) {
     if (trigger) inlineEdge(text, false).prepend(icon('clock', 'glyph kind-icon'), node('span', 'sr-only', 'Automated request: '));
     bubble.append(text);
     text.classList.add('foldable-text');
-    if (event.kind === 'conversation_message' && data.imageAttachmentCount > 0) {
-      const count = data.imageAttachmentCount;
-      bubble.append(node('p', 'message-attachments', count === 1 ? '1 image attached' : `${count} images attached`));
+    if (event.kind === 'conversation_message') {
+      const count = data.attachmentCount;
+      const noun = count === data.imageAttachmentCount ? 'image' : 'file';
+      if (data.files?.length) bubble.append(messageAttachments(bot.id, data.messageId, data.files));
+      else if (count > 0) bubble.append(node('p', 'message-attachments', `${count} ${noun}${count === 1 ? '' : 's'} attached`));
     }
     if (event.kind === 'user_answer') {
       const question = data.question;
@@ -618,7 +648,21 @@ function eventCard(event, context, place, report, dmLink, sender) {
     if (data.channel?.channelKind) extras.push(node('p', 'msg-note channel-source', channelLabel(data.channel.channelKind)));
     else if (event.id === context.latestWebMessageId && data.status === 'received')
       extras.push(node('p', 'msg-note', 'Received'));
-    if (data.deliveredToT3) extras.push(node('p', 'msg-note', 'Sent to T3'));
+    if (data.instructionAcceptedAt != null || data.instructionDeliveredAt != null) {
+      const acceptedAt = data.instructionAcceptedAt;
+      const deliveredAt = data.instructionDeliveredAt;
+      const currentTime = deliveredAt ?? acceptedAt;
+      const currentState = deliveredAt != null ? 'T3 accepted for next Run' : 'Flock accepted';
+      const note = node('p', 'msg-note', `${currentState} · ${instructionStamp(currentTime)}`);
+      const details = [];
+      if (acceptedAt != null) details.push(`Flock accepted ${instructionTime.format(new Date(acceptedAt * 1000))}`);
+      if (deliveredAt != null)
+        details.push(`T3 accepted this instruction for the next Run ${instructionTime.format(new Date(deliveredAt * 1000))}`);
+      const description = details.join(' · ');
+      note.title = description;
+      note.append(node('span', 'sr-only', `Full delivery timing: ${description}`));
+      extras.push(note);
+    }
     if (['request', 'conversation_message'].includes(event.kind)) {
       for (const run of context.parallelTasks.get(event.taskId) ?? []) {
         bubble.append(verificationLine(run, true));
@@ -754,6 +798,7 @@ export function rememberReadingPosition(keepAtBottom = false) {
   readingPositions.set(timelineKey(context.id), {
     // Retain loaded pages so an older message is available when its conversation reopens.
     history: { events, olderBefore, newestEvent, historyCursor: context.data?.historyCursor },
+    projectionRevision: cachedProjectionRevision,
     top, atBottom,
     anchorId: anchor?.id,
     offset: anchor ? anchor.getBoundingClientRect().top - viewportTop : 0,
@@ -776,7 +821,14 @@ export function eventHistoryForRefresh(context) {
   // Reopen saved pages only after a successful read of the current conversation.
   if (context.newestEvent != null) return context;
   const cached = readingPositions.get(timelineKey(context.id));
-  return cached ? { ...cached.history } : context;
+  return cached ? {
+    ...cached.history,
+    reprojectLoadedHistory: cached.projectionRevision !== cachedProjectionRevision,
+  } : context;
+}
+
+export function invalidateCachedHistoryProjections() {
+  cachedProjectionRevision++;
 }
 
 export function updateJumpToLatest() {

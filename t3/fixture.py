@@ -50,6 +50,9 @@ class Fixture(BaseHTTPRequestHandler):
         origin = self.server.origin
         if self.path == "/fixture/effects":
             self.reply(self.server.state.get("effects", {}))
+        elif self.path == "/fixture/attachments":
+            self.reply({"messages": self.server.state.get("attachmentMessages", []),
+                        "pending": len(self.server.state.get("uploads", {}))})
         elif self.path == "/fixture/routes":
             self.reply(self.server.state.get("multiRoutedTargets", []))
         elif self.path == "/.well-known/t3/environment":
@@ -88,6 +91,23 @@ class Fixture(BaseHTTPRequestHandler):
         origin = self.server.origin
         state = self.server.state
         raw = self.read_body()
+        if self.path.startswith("/api/attachments/upload/"):
+            assert self.headers.get("Authorization") is None
+            upload = state["uploads"][self.path.rsplit("/", 1)[-1]]
+            if upload["name"] == state.get("rejectUpload"):
+                self.reply(code=413)
+                return
+            assert len(raw) == upload["sizeBytes"]
+            upload["bytes"] = base64.b64encode(raw).decode()
+            if state.get("moveThreadOnUpload"):
+                key = "selectedProject" if state.get("scenario") == "selected-session" else "threadProjectId"
+                state[key] = "other-project"
+            if state.get("archiveProjectOnUpload"):
+                state["archiveProject"] = True
+            if state.get("holdQueueOnUpload"):
+                state["heldQueue"] = True
+            self.reply(code=201)
+            return
         if self.path == "/token":
             if state.get("oauthFailure") == "token":
                 self.reply({"error": "invalid_grant"}, code=400)
@@ -178,6 +198,18 @@ class Fixture(BaseHTTPRequestHandler):
             if args["method"] == "notifications/initialized":
                 self.reply(code=202)
                 return
+            if args["method"] == "tools/list":
+                tools = {"t3_thread_launch": ["environmentId", "attachments"]}
+                if state.get("attachmentTools"):
+                    tools.update({"t3_attachment_prepare_upload": ["upload"],
+                                  "t3_attachment_discard": ["attachmentId"],
+                                  "t3_thread_send_attachments": ["threadId", "message", "attachments"]})
+                envelope["result"] = {"tools": [
+                    {"name": name, "inputSchema": {"type": "object", "properties": dict.fromkeys(fields, {})}}
+                    for name, fields in tools.items()
+                ]}
+                self.reply(envelope)
+                return
             assert args["method"] == "tools/call"
             tool = args["params"]
             if tool["name"] == "t3_project_read" and state.get("projectError"):
@@ -198,6 +230,9 @@ class Fixture(BaseHTTPRequestHandler):
                         self.reply(envelope, event_stream=mode == "unknown-delegated-from")
                         return
             content = self.tool(tool["name"], tool["arguments"])
+            if tool["name"] == "t3_thread_send_attachments" and state.get("dropAttachmentReply"):
+                self.close_connection = True
+                return
             if (tool["name"] == "t3_queue" and tool["arguments"]["action"] == "cancel" and
                     tool["arguments"].get("queuedRunId") == state.get("stopDropReply") and "sequence" in content):
                 state.pop("stopDropReply")
@@ -230,6 +265,33 @@ class Fixture(BaseHTTPRequestHandler):
 
     def tool(self, name, args):
         state = self.server.state
+        if state.get("attachmentTools") and not self.server.stock_thread:
+            if name == "t3_attachment_prepare_upload":
+                assert set(args) == {"upload"}
+                state.setdefault("effects", {}).setdefault(name, []).append(args)
+                uploads = state.setdefault("uploads", {})
+                attachment_id = f"file-{len(uploads) + 1}"
+                uploads[attachment_id] = args["upload"]
+                path = "/api/attachments/upload/" + attachment_id
+                return {"attachmentId": attachment_id, "relativeUrl": path, "uploadUrl": self.server.origin + path}
+            if name == "t3_attachment_discard":
+                state["uploads"].pop(args["attachmentId"])
+                return {}
+            if name == "t3_thread_send_attachments" or (name == "t3_thread_launch" and "attachments" in args):
+                state.setdefault("effects", {}).setdefault(name, []).append(args)
+                thread = args.get("threadId", "thread")
+                assert thread == "thread"
+                assert "clientRequestId" not in args or name == "t3_thread_launch"
+                records = state.setdefault("attachmentMessages", [])
+                files = []
+                for ref in args["attachments"]:
+                    upload = state["uploads"][ref["id"]]
+                    assert {k: v for k, v in ref.items() if k != "id"} == {k: v for k, v in upload.items() if k != "bytes"}
+                    files.append({"id": ref["id"], "name": ref["name"], "mimeType": ref["mimeType"], "bytes": upload["bytes"]})
+                records.append({"text": args["message"], "files": files})
+                run = f"attachment-run-{len(records)}"
+                return {"threadId": thread, "projectId": "project", "runId": run, "status": "running",
+                        "messageId": f"attachment-message-{len(records)}"}
         scenario = state.get("scenario", "settled")
         questions = [
             {"id": "color", "header": "Colors", "question": "Which colors?", "multiSelect": True,
@@ -265,7 +327,8 @@ class Fixture(BaseHTTPRequestHandler):
             assert args["limit"] == 100
             if args["cursor"] == 0:
                 return {"projects": [
-                    {"id": "project", "title": "Release Pipeline", "archivedAt": None,
+                    {"id": "project", "title": "Release Pipeline",
+                     "archivedAt": "2026-01-01T00:00:00Z" if state.get("archiveProject") else None,
                      "workspaceRoot": "/fixture/release"},
                     {"id": "archived", "title": "Archived Release", "archivedAt": "2026-01-01T00:00:00Z",
                      "workspaceRoot": "/fixture/archive"},
@@ -368,7 +431,10 @@ class Fixture(BaseHTTPRequestHandler):
                     return {"items": [entry], "nextCursor": None}
                 return {"items": [], "nextCursor": None}
             assert args["action"] == "list" and args["threadId"] == "thread"
-            return {"items": [], "nextCursor": None}
+            if state.get("moveThreadOnQueueList"):
+                state["threadProjectId"] = "other-project"
+            items = [{"queuedRunId": "held-run", "text": "Held work", "truncated": False}] if state.get("heldQueue") else []
+            return {"items": items, "nextCursor": None}
         if name == "t3_thread_list":
             if args.get("allProjects") is True:
                 assert "projectId" not in args and not args["includeSubagents"]
@@ -532,6 +598,7 @@ class Fixture(BaseHTTPRequestHandler):
             if state.get("personFinished") and state["botRunStatus"] == "queued":
                 active = None
         summary = self.summary(thread_id) | {"activeRunId": active, "latestRunId": latest,
+                                             "projectId": state.get("threadProjectId", "project"),
                                              "archived": state.get("threadArchived", False),
                                              "pendingRequestCount": count}
         if state.get("sessionWakeFixture"):
@@ -589,6 +656,13 @@ class Fixture(BaseHTTPRequestHandler):
             rows.append(self.item(thread_id, 6, "later", "user_input_request", json.dumps(questions)))
         if "followup" in state:
             rows.append(self.item(thread_id, 7, "follow", "user_message", state["followup"], source="mcp"))
+        if state.get("attachmentTools"):
+            rows = []
+            for i, message in enumerate(state.get("attachmentMessages", []), start=1):
+                item = self.item(thread_id, i - 1, f"attachment-run-{i}", "user_message", message["text"], source="mcp")
+                if not state.get("hideAttachmentEvidence"):
+                    item["attachments"] = [{k: v for k, v in file.items() if k != "bytes"} for file in message["files"]]
+                rows.append(item)
         if scenario == "sparse-session-search":
             if thread_id in state.get("missingSearchThreads", []):
                 return {"_tag": "OrchestratorMcpFailure", "code": "thread_not_found",
@@ -799,8 +873,33 @@ class Fixture(BaseHTTPRequestHandler):
 
     def stock_tool(self, name, args):
         state = self.server.state
+        if name == "t3_attachment_prepare_upload":
+            state.setdefault("effects", {}).setdefault(name, []).append(args)
+            uploads = state.setdefault("uploads", {})
+            attachment_id = f"stock-file-{len(uploads) + 1}"
+            uploads[attachment_id] = args["upload"]
+            path = "/api/attachments/upload/" + attachment_id
+            return {"attachmentId": attachment_id, "relativeUrl": path, "uploadUrl": self.server.origin + path}
+        if name == "t3_attachment_discard":
+            state.setdefault("effects", {}).setdefault(name, []).append(args)
+            state.setdefault("uploads", {}).pop(args["attachmentId"], None)
+            return {}
+        if name == "t3_thread_send_attachments":
+            state.setdefault("effects", {}).setdefault(name, []).append(args)
+            files = []
+            for ref in args["attachments"]:
+                upload = state["uploads"][ref["id"]]
+                assert {key: value for key, value in ref.items() if key != "id"} == {
+                    key: value for key, value in upload.items() if key != "bytes"}
+                files.append({"id": ref["id"], "name": ref["name"], "mimeType": ref["mimeType"],
+                              "bytes": upload["bytes"]})
+            state.setdefault("attachmentMessages", []).append({"text": args["message"], "files": files})
+            return {"threadId": args["threadId"], "projectId": "project", "runId": "next-run",
+                    "status": "started", "messageId": "sent-id"}
         if name == "t3_environment_read":
             return {"environmentId": state.get("claimedEnvironment", "env-1"), "label": "T3 fixture"}
+        if name == "t3_project_list":
+            return {"projects": [{"id": "project", "archivedAt": None}], "nextCursor": None}
         if name == "t3_project_read":
             return {"id": "project", "workspaceRoot": state["stockRoot"]}
         if name == "t3_thread_launch":
@@ -1038,6 +1137,7 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
     env.pop("CLAUDE_CONFIG_DIR", None)
     env.pop("FLOCK_WEB_IDENTITIES_FILE", None)
     skill_paths = (directory / ".claude" / "skills", directory / ".agents" / "skills")
+    reviewer_skills = [path / "flock-reviewer" / "SKILL.md" for path in skill_paths]
     env.pop("FLOCK_CLAUDE_SKILLS_DIR", None)
     env.pop("FLOCK_CODEX_SKILLS_DIR", None)
     t3_home = directory / "t3-fixture-home"
@@ -1065,7 +1165,7 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
         with urllib.request.urlopen(request, timeout=5):
             pass
 
-    def connect(environment, flags, restart=False, expected_error=None, rewritten=True, source="url"):
+    def connect(environment, flags, restart=False, expected_error=None, rewritten=True, source="url", can_see_bot=True):
         server.state["claimedEnvironment"] = environment
         target = {"url": ["connect", server.origin + "/mcp"], "local": ["connect"],
                   "saved": ["reconnect", environment]}[source]
@@ -1102,7 +1202,12 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
                 "type": "http", "url": endpoint, "headers": {"Authorization": "Bearer " + token},
             }
         assert token.encode() not in (state / "flock.sqlite3").read_bytes()
-        assert not any(path.exists() for path in skill_paths), "CLI setup created skill directories"
+        for file in reviewer_skills[0 if has_claude else 1:]:
+            if not can_see_bot:
+                assert not file.exists(), "A skill exposed a Bot unavailable to the MCP connection"
+                continue
+            contents = file.read_text()
+            assert "`bot` set to `reviewer`" in contents and token not in contents
         return token
 
     working_command = command
@@ -1141,12 +1246,12 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
             return db.execute("SELECT * FROM t3_connector").fetchone()
     previous_connector = connector()
     previous_claude = claude_config.read_bytes()
-    for setting, value in [
-        ("FIXTURE_CLAUDE_VERSION", "2.1.326"),
-        ("FIXTURE_CLAUDE_ALLOW_BEARER", "Bearer " + token),
+    for setting, value, error in [
+        ("FIXTURE_CLAUDE_VERSION", "2.1.326", "Claude Code 2.1.327 or later is required"),
+        ("FIXTURE_CLAUDE_ALLOW_BEARER", "Bearer " + token, "Claude Code could not register the Flock MCP server"),
     ]:
         env[setting] = value
-        connect("env-2", ["--port", str(port - 1)], expected_error="Claude Code 2.1.327 or later is required")
+        connect("env-2", ["--port", str(port - 1)], expected_error=error)
         del env[setting]
         assert {path.name: path.read_bytes() for path in credential_dir.glob("*.json")} == credentials
         assert codex_config.read_bytes() == previous_config and connector() == previous_connector
@@ -1207,15 +1312,22 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
     ]))
     identities.chmod(0o600)
     env["FLOCK_WEB_IDENTITIES_FILE"] = str(identities)
+    with sqlite3.connect(state / "flock.sqlite3") as db:
+        db.execute("INSERT INTO bot_owners(bot,person) VALUES('reviewer','local-owner')")
+    for skill in reviewer_skills:
+        skill.unlink()
 
-    def settings(path="", body=None, credential=admin_credential):
+    def api(path, body=None, credential=admin_credential):
         origin = f"http://127.0.0.1:{port}"
-        request = urllib.request.Request(origin + "/api/settings" + path,
+        request = urllib.request.Request(origin + "/api" + path,
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Origin":origin, "Content-Type":"application/json", "X-Flock-Action":"1",
                      "Authorization":credential})
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.status, json.load(response)
+
+    def settings(path="", body=None, credential=admin_credential):
+        return api("/settings" + path, body, credential)
 
     def await_t3_settings(predicate):
         deadline = time.monotonic() + 8
@@ -1235,7 +1347,7 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
                 assert selector.select(8), "Flock did not listen on the saved port"
                 assert daemon.stdout.readline().rstrip().endswith(f":{port}")
             assert ping(old) == 401 and ping(before_port_change) == 401 and ping(token) == 200
-            assert not any(path.exists() for path in skill_paths), "Web startup created skill directories"
+            assert all(file.is_file() for file in reviewer_skills), "Startup did not restore missing skills"
 
             server.state["claimedEnvironment"] = "env-local-web"
             server.state["descriptorEnvironment"] = "env-wrong"
@@ -1264,7 +1376,25 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
 
             authorized = connect_web({"source": "local"})["env-local-web"]
             assert authorized["label"] == "T3 fixture" and not authorized["expired"]
-            assert not any(path.exists() for path in skill_paths), "Web setup created skill directories"
+            assert all(file.is_file() for file in reviewer_skills)
+
+            moss_profile = {"name": "Moss", "avatar": {"kind": "shape", "example": "sprout"}}
+            status, bot = api("/bots", moss_profile)
+            assert status == 201 and bot["id"] == "moss"
+            moss_skills = [path / "flock-moss" / "SKILL.md" for path in skill_paths]
+            assert all(file.is_file() for file in moss_skills)
+            assert api("/bots/profile", {"botId": bot["id"], "name": "Fern"})[0] == 200
+            fern_skills = [next(path.glob("flock-fern-*/SKILL.md")) for path in skill_paths]
+            assert all("`bot` set to `moss`" in file.read_text() for file in fern_skills)
+            assert not any(file.exists() for file in moss_skills)
+            assert api("/bots/delete", {"botId": bot["id"]})[0] == 200
+            assert not any(file.exists() for file in fern_skills)
+            status, replacement = api("/bots", moss_profile)
+            assert status == 201 and replacement["id"] != bot["id"]
+            assert not any(file.exists() for file in moss_skills)
+            for path in skill_paths:
+                replacement_skill = next(path.glob("flock-moss-*/SKILL.md"))
+                assert f"`bot` set to `{replacement['id']}`" in replacement_skill.read_text()
             credential_file = next(file for file in credential_dir.glob("*.json")
                                    if json.loads(file.read_text())["environmentId"] == "env-local-web")
             expired = json.loads(credential_file.read_text())
@@ -1284,10 +1414,12 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
             subprocess.run(command + ["t3", "disconnect", "env-1"], env=env, check=True,
                            timeout=5, stdout=subprocess.DEVNULL)
             assert ping(token) == 200 and endpoint in codex_config.read_text() and "flock" in json.loads(claude_config.read_text())["mcpServers"]
+            assert all(file.is_file() for file in reviewer_skills)
             subprocess.run(command + ["t3", "disconnect", "env-2"], env=env, check=True,
                            timeout=5, stdout=subprocess.DEVNULL)
             assert ping(token) == 401
             assert codex_config.read_text() == original and claude_config.read_bytes() == original_claude
+            assert not any(file.exists() for file in reviewer_skills), "Disconnect left stale Flock Bot skills"
 
             connect("env-1", ["--port", str(port)], restart=True)
             second = [flock, "--home", str(directory / "second-flock")]
@@ -1296,7 +1428,7 @@ path.write_bytes(config.replace(old, marker + json.dumps(servers).encode(), 1))
             profile = directory / "second-flock" / "bots" / "reviewer"
             profile.mkdir(parents=True)
             (profile / "config.json").write_text('{"name":"Reviewer","role":"reviewer"}')
-            connect("env-1", ["--port", str(port)], restart=True)
+            connect("env-1", ["--port", str(port)], restart=True, can_see_bot=False)
             configs = codex_config.read_bytes(), claude_config.read_bytes()
             subprocess.run(working_command + ["t3", "disconnect", "env-1"], env=env, check=True,
                            timeout=5, stdout=subprocess.DEVNULL)

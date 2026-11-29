@@ -90,6 +90,10 @@ struct TaskCriteriaProposal {
     std::optional<std::int64_t> sourceMessageId;
 };
 
+struct SessionModelSelection {
+    std::string model, providerInstanceId;
+};
+
 struct TaskData {
     std::int64_t id = 0, generation = 0;
     TaskState state = TaskState::queued;
@@ -105,6 +109,7 @@ struct TaskData {
     bool replanning = false, queuedInT3 = false, cancelledByBotPause = false;
     std::optional<std::string> replanningDetail{}, cancellationDetail{};
     std::vector<OutboxInstruction> pendingInstructions{}, cancelledInstructions{};
+    std::vector<TaskAttachmentRef> initialAttachments{};
     std::optional<PendingRunReport> pendingRunReport{};
     std::optional<std::int64_t> t3CheckAt{};
     std::optional<WorkSession> selectedSession{};
@@ -113,6 +118,7 @@ struct TaskData {
     std::optional<std::string> launchWarning{};
     std::int64_t createdAt = 0;
     std::optional<TaskCriteriaProposal> criteriaProposal{};
+    std::optional<SessionModelSelection> requestedSessionModel{};
     std::optional<std::string> requestedCommit{};
     std::optional<std::string> waitingNote{};
     std::optional<std::int64_t> externalCheckAt{};

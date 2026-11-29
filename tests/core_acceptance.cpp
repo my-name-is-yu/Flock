@@ -133,7 +133,7 @@ struct SimulatedT3 : T3 {
     bool delayLaunchRunId = false;
     bool failNextAnswerRead = false;
     bool hasReconciledRun = true;
-    std::optional<Delivery> nextAnswerOutcome, nextWorkOutcome;
+    std::optional<Delivery> nextAnswerOutcome, nextWorkOutcome, reconciledAnswerOutcome;
     Delivery unconfirmedDelivery;
     std::string expectedBranch = "main";
     std::map<std::string, Observation> runs;
@@ -142,6 +142,7 @@ struct SimulatedT3 : T3 {
     std::vector<ReadRequest> readRequests;
     std::vector<Excerpt> historyPages;
     std::function<void()> beforeRead;
+    std::function<void()> beforeAttachmentAuthorization;
     std::function<RunEvidence(const RunRef&, std::string_view)> recoverEvidence;
     std::vector<RunRef> interruptedRuns;
     std::map<std::string, std::vector<T3Project>, std::less<>> projectsByEnvironment;
@@ -156,6 +157,16 @@ struct SimulatedT3 : T3 {
     std::optional<Delivery> preflight(const Command&) override {
         if (onPreflight) onPreflight();
         return std::nullopt;
+    }
+    Delivery send(const Command& cmd, const SendAuthorization& authorizeAfterStaging) override {
+        if (cmd.attachments.empty()) return send(cmd);
+        if (auto callback = std::exchange(beforeAttachmentAuthorization, {})) callback();
+        if (!authorizeAfterStaging())
+            return {.kind = Delivery::Kind::Settings,
+                    .detail = "Attachment authorization changed before delivery",
+                    .definitelyUnsent = true,
+                    .noAutomaticRetry = true};
+        return send(cmd);
     }
     Delivery send(const Command& cmd) override {
         seen.push_back(cmd);
@@ -198,8 +209,10 @@ struct SimulatedT3 : T3 {
     Delivery reconcile(const Command& cmd) override {
         ++reconciles;
         recovery.push_back(cmd);
-        if (cmd.tool == CommandTool::answer_session_question && runs.at(cmd.target.runId).kind == Observation::Kind::Running)
-            return {Delivery::Kind::Accepted, {}, {}};
+        if (cmd.tool == CommandTool::answer_session_question) {
+            if (reconciledAnswerOutcome) return *reconciledAnswerOutcome;
+            if (runs.at(cmd.target.runId).kind == Observation::Kind::Running) return {Delivery::Kind::Accepted, {}, {}};
+        }
         if (!hasReconciledRun || !assignments.contains(cmd.actionId)) return unconfirmedDelivery;
         return {Delivery::Kind::Accepted, assignments.at(cmd.actionId), {}};
     }
@@ -345,7 +358,7 @@ void runtimeDatabaseLockIsExclusive() {
     f.restart();
 }
 
-Id seedSelectedTask(Fixture& fixture) {
+Id seedSelectedTask(Fixture& fixture, bool withAttachment = false) {
     T3Connections(*fixture.store).connect("e", localOwner.id, 4173);
     fixture.model.script = [](const ModelInput& input) -> Decision {
         if (input.event.at("kind") == "conversation_turn")
@@ -353,14 +366,21 @@ Id seedSelectedTask(Fixture& fixture) {
         if (input.event.at("kind") == "policy_outcome") return ask();
         return work();
     };
-    ConversationIntake(*fixture.store).receive(localOwner, {"alpha", "", "e", "p"}, "select-thread", "Continue in the selected Session");
+    const auto files = withAttachment
+                           ? Json::array({{{"name", "report.bin"}, {"mimeType", "application/octet-stream"}, {"dataBase64", "AEH/"}}})
+                           : Json::array();
+    const auto receipt = ConversationIntake(*fixture.store).receive(
+        localOwner, {"alpha", "", "e", "p"}, "select-thread", "Continue in the selected Session", 0, files);
     fixture.runtime->runConversations();
     const auto id = fixture.submit();
-    executeSql(fixture.directory / "state.db", R"SQL(
-UPDATE tasks SET source_message_id=(SELECT id FROM messages WHERE bot_id='alpha'),
-    selected_environment_id='e',selected_project_id='p',selected_thread_id='selected-thread'
-WHERE id=(SELECT max(id) FROM tasks);
-)SQL");
+    auto sql = "UPDATE tasks SET source_message_id=" + std::to_string(receipt.at("messageId").get<Id>()) +
+               ",selected_environment_id='e',selected_project_id='p',selected_thread_id='selected-thread'";
+    if (withAttachment) {
+        const auto refs = Json::array({{{"messageId", receipt.at("messageId")}, {"attachmentId", "1"}}});
+        sql += ",data=json_set(data,'$.initialAttachments',json('" + refs.dump() + "'))";
+    }
+    sql += " WHERE id=(SELECT max(id) FROM tasks)";
+    executeSql(fixture.directory / "state.db", sql.c_str());
     return id;
 }
 
@@ -391,6 +411,43 @@ void selectedWorkSurvivesLostReceiptAndStopsOnlyAssignedRun() {
     check(f.task(task).at("state") == "cancelling", "A terminal Run with outstanding delegated work was marked cancelled after restart");
     f.t3.finish("run-1", "cancelled");
     f.reach(task, "cancelled");
+}
+
+void selectedSessionAuthorizationRefusalDoesNotRetry() {
+    Fixture f;
+    const auto task = seedSelectedTask(f, true);
+    f.t3.beforeAttachmentAuthorization = [&] { PolicyRules(*f.store).setMode(localOwner, "supervised"); };
+    f.reach(task, "sending");
+    f.runtime->tick();
+    f.wait(task, "settings");
+    const auto refused = Tasks(*f.store).task(task);
+    check(f.t3.seen.empty() && !refused.pendingAction && refused.task.state == TaskState::waiting,
+          "A selected-Session attachment was sent after policy changed during staging");
+
+    f.restart();
+    for (int i = 0; i < 12; ++i) {
+        f.now += 5;
+        f.runtime->tick();
+    }
+    const auto settled = Tasks(*f.store).task(task);
+    check(f.t3.seen.empty() && f.t3.reconciles == 0 && !settled.pendingAction && settled.task.state == TaskState::waiting,
+          "A terminally refused selected-Session send retried after restart");
+}
+
+void selectedSessionAttachmentPassesWhenAuthorizationIsCurrent() {
+    Fixture f;
+    const auto task = seedSelectedTask(f, true);
+    f.reach(task, "sending");
+    f.runtime->tick();
+    check(f.t3.selectedStarts == 1 && f.t3.seen.size() == 1 && f.t3.seen.front().attachments.size() == 1,
+          "A current selected-Session attachment authorization was refused");
+}
+
+void t3AdapterWithoutPostStageAuthorizationFailsClosed() {
+    SimulatedT3 t3;
+    const auto result = t3.T3::send(Command{}, [] { return true; });
+    check(result.kind == Delivery::Kind::Settings && result.definitelyUnsent && result.noAutomaticRetry && t3.seen.empty(),
+          "An adapter without a post-stage authorization boundary dispatched selected-session files");
 }
 
 void selectedWorkRechecksConnectionAfterApproval() {
@@ -472,25 +529,70 @@ void approvedNewLaunchUsesCurrentProfileAfterDenial() {
     f.restart();
     PolicyRules(*f.store).setMode(localOwner, "supervised");
     const auto id = TaskIntake(*f.store).submit({"alpha", "Check the release", "e", "p"}, &localOwner);
-    const auto decide = [&](std::string_view operation) {
+    const auto decide = [&](Id task, std::string_view operation) {
         const auto item = Inbox(*f.store).inbox(localOwner).at(0);
-        check(item.at("itemKind") == "policy_approval" && item.at("taskId") == id, "The launch lost its approval");
+        check(item.at("itemKind") == "policy_approval" && item.at("taskId") == task, "The launch lost its approval");
         Inbox(*f.store).decideInbox(localOwner,
-                                    {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("waitId"), id,
+                                    {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("waitId"), task,
                                      item.at("targetRevision"), item.at("targetGeneration")},
                                     operation);
     };
     f.wait(id, "policy_approval");
-    decide("deny");
+    decide(id, "deny");
     const auto question = f.wait(id, "user_question");
+    const auto sibling = TaskIntake(*f.store).submit({"alpha", "Independent check", "e", "p"}, &localOwner);
+    f.wait(sibling, "policy_approval");
+    decide(sibling, "allow_once");
+    f.reach(sibling, "running");
+    f.t3.question("run-1");
+    const auto siblingQuestion = f.wait(sibling, "user_question");
     provider = "after-denial";
     TaskControl(*f.store).operate(localOwner, TaskTarget::from(Tasks(*f.store).task(id).task, question), "answer",
                                   {{"text", "Continue using the current profile"}});
+    f.restart();
+    f.runtime->tick();
+    const auto queued = Tasks(*f.store).task(id);
+    check(queued.task.state == TaskState::queued && queued.blockedBy && queued.blockedBy->id == sibling && f.t3.launches == 1,
+          "The answered task interrupted the sibling Run while it held the Project slot");
+    TaskControl(*f.store).operate(localOwner, TaskTarget::from(Tasks(*f.store).task(sibling).task, siblingQuestion), "answer",
+                                  {{"text", "main"}});
+    f.reach(sibling, "running");
+    f.t3.finish("run-1");
+    f.reach(sibling, "completed");
     f.wait(id, "policy_approval");
-    decide("allow_once");
+    decide(id, "allow_once");
     f.reach(id, "running");
-    check(f.t3.seen.size() == 1 && f.t3.seen.front().config.at("session").at("providerInstanceId") == provider,
-          "The newly approved launch used the Bot's old profile");
+    check(f.t3.launches == 2 && f.t3.replies == 1 && f.t3.seen.back().config.at("session").at("providerInstanceId") == provider &&
+              f.t3.seen.back().instruction.find("Continue using the current profile") != std::string::npos,
+          "The requeued launch did not send the answer and current profile exactly once");
+}
+
+void scheduledLaunchIncludesCoveredOccurrences() {
+    using namespace std::chrono;
+    constexpr auto first = duration_cast<seconds>(sys_days{year{2026} / January / 5}.time_since_epoch()).count();
+    for (const auto count : {1, 3}) {
+        Fixture f;
+        f.now = first - 1;
+        const Intake intake{"alpha", "Process scheduled occurrences", "e", "p"};
+        Automations automations(*f.store);
+        automations.createAutomation(localOwner, intake,
+                                     {{"kind", "schedule"}, {"cron", "* * * * *"}, {"timezone", "Asia/Tokyo"}, {"request", intake.request}},
+                                     f.now);
+        f.now = first + (count - 1) * 60;
+        automations.fireDueAutomations(f.now);
+        const auto id = TaskList(*f.store).tasks().front().task.id;
+        f.now += 5 * 60;
+        f.restart();
+        f.reach(id, "running");
+        const auto& prompt = f.t3.seen.front().instruction;
+        const auto last = count == 1 ? "2026-01-05T00:00:00Z" : "2026-01-05T00:02:00Z";
+        check(prompt.find(intake.request) != std::string::npos &&
+                  prompt.find("First covered occurrence (inclusive): 2026-01-05T00:00:00Z") != std::string::npos &&
+                  prompt.find(std::string("Last covered occurrence (inclusive): ") + last) != std::string::npos &&
+                  prompt.find("Occurrence count: " + std::to_string(count)) != std::string::npos &&
+                  prompt.find("Schedule time zone: Asia/Tokyo") != std::string::npos,
+              "The T3 launch prompt did not include the saved schedule coverage");
+    }
 }
 
 void disconnectBlocksSendingAndRetry() {
@@ -898,8 +1000,11 @@ void busyFollowUpWaitsForItsOwnDelivery() {
           "Late follow-up delivery did not attach exactly one Run to the saved action");
 }
 
-void rejectedAnswerKeepsItsRun() {
-    for (const auto kind : {Delivery::Kind::QuestionGone, Delivery::Kind::NotAccepted}) {
+void rejectedOrUnconfirmedAnswerKeepsItsRun() {
+    using enum Delivery::Kind;
+    for (const auto& outcome : {Delivery{QuestionGone, {}, "The question was closed before sending", true},
+                                Delivery{NotAccepted, {}, "The saved answer no longer applies", true},
+                                Delivery{QuestionGone, {}, "The question closed during sending"}}) {
         Fixture f;
         const auto id = f.submit();
         f.reach(id, "running");
@@ -907,12 +1012,17 @@ void rejectedAnswerKeepsItsRun() {
         const auto asked = f.wait(id, "user_question");
         TaskControl(*f.store).operate(localOwner, TaskTarget::from(Tasks(*f.store).task(id).task, asked), "answer", {{"text", "main"}});
         f.reach(id, "sending");
-        f.t3.nextAnswerOutcome = Delivery{kind, {}, "The saved answer no longer applies", true};
+        f.t3.nextAnswerOutcome = outcome;
         f.runtime->tick();
+        const auto actionId = f.t3.seen.back().actionId;
+        const auto expectedUnconfirmed = outcome.definitelyUnsent ? 0 : 1;
         const auto rejected = Tasks(*f.store).task(id);
         check(!rejected.pendingAction && rejected.task.activeRun && rejected.task.activeRun->ref.runId == "run-1" &&
-                  f.logs(id, "session_answered") == 0,
-              "A rejected answer stayed dispatchable or lost the assigned Run");
+                  f.logs(id, "session_answered") == 0 && f.logs(id, "answer_delivery_unconfirmed") == expectedUnconfirmed,
+              "The answer lost its delivery outcome or the assigned Run");
+        if (expectedUnconfirmed)
+            check(lastTaskEvent(*f.store, id, "answer_delivery_unconfirmed").at("data").at("actionId") == actionId,
+                  "The question closed during sending and lost the original answer action");
         f.t3.runs.at("run-1").question.requestId = "updated-question";
         f.restart();
         f.now += 5;
@@ -922,7 +1032,8 @@ void rejectedAnswerKeepsItsRun() {
               "The rejected answer was retried while observing the next question");
         f.t3.finish("run-1");
         f.reach(id, "completed");
-        check(f.logs(id, "report") == 1, "The original Run did not finish after its answer was rejected");
+        check(f.logs(id, "report") == 1 && f.logs(id, "answer_delivery_unconfirmed") == expectedUnconfirmed,
+              "Run completion lost or duplicated the saved answer outcome");
     }
 }
 
@@ -977,7 +1088,8 @@ void cancelDuringDelivery() {
 }
 
 void settleWhileAnswerDeliveryIsUnknown() {
-    for (const bool cancel : {false, true}) {
+    enum class Settlement { finished, cancelled, resolvedInT3 };
+    for (const auto settlement : {Settlement::finished, Settlement::cancelled, Settlement::resolvedInT3}) {
         Fixture f;
         const auto id = f.submit();
         f.reach(id, "running");
@@ -987,9 +1099,11 @@ void settleWhileAnswerDeliveryIsUnknown() {
         TaskControl(*f.store).operate(localOwner, TaskTarget::from(Tasks(*f.store).task(id).task, asked), "answer", {{"text", "main"}});
         f.reach(id, "sending");
         f.runtime->tick();
+        const auto actionId = f.t3.seen.back().actionId;
         f.t3.question("run-1");
         f.restart();
 
+        const bool cancel = settlement == Settlement::cancelled;
         if (cancel) {
             TaskControl(*f.store).operate(localOwner, TaskTarget::from(Tasks(*f.store).task(id).task, 0), "cancel");
             for (int i = 0; i < 12 && f.t3.interruptedRuns.empty(); ++i) f.runtime->tick();
@@ -997,9 +1111,26 @@ void settleWhileAnswerDeliveryIsUnknown() {
                       f.t3.interruptedRuns[0].threadId == "thread-1" && f.t3.interruptedRuns[0].runId == "run-1",
                   "unknown answer delivery blocked interruption of the known Run");
         }
+        if (settlement == Settlement::resolvedInT3) {
+            f.t3.runs.at("run-1") = {};
+            f.t3.reconciledAnswerOutcome = Delivery{Delivery::Kind::QuestionGone};
+            f.now += 5;
+            f.reach(id, "running");
+            check(f.t3.reconciles == 1 && f.t3.recovery.back().actionId == actionId && f.logs(id, "answer_delivery_unconfirmed") == 1,
+                  "a question resolved in T3 lost the original unconfirmed answer");
+        }
         f.t3.finish("run-1", cancel ? "interrupted" : "completed");
         f.reach(id, cancel ? "cancelled" : "completed");
-        check(f.logs(id, "report") == 1 && f.t3.replies == 1 && f.t3.launches == 1, "settled Run duplicated its answer or report");
+        f.restart();
+        f.now += 10;
+        f.runtime->tick();
+        const auto receipt = lastTaskEvent(*f.store, id, "answer_delivery_unconfirmed");
+        const auto conversation = Conversations(*f.store).conversation("alpha");
+        check(f.logs(id, "report") == 1 && f.t3.replies == 1 && f.t3.launches == 1 && f.logs(id, "session_answered") == 0 &&
+                  f.logs(id, "answer_delivery_unconfirmed") == 1 && receipt.at("data").at("actionId") == actionId &&
+                  !Tasks(*f.store).task(id).pendingAction &&
+                  std::ranges::any_of(conversation, [&](const auto& event) { return event.at("id") == receipt.at("id"); }),
+              "Run settlement lost the unconfirmed answer or left it dispatchable");
     }
 }
 
@@ -1145,8 +1276,59 @@ void conversationTaskLaunchesItsRequest() {
     f.reach(task, "running");
     const auto saved = f.task(task);
     check(saved.at("doneWhen") == "Confirm the signature" && saved.at("revisions").at(0).at("sourceMessageId") == receipt.at("messageId") &&
-              f.t3.seen.size() == 1 && f.t3.seen.front().instruction.find("Check the release") != std::string::npos,
+              f.t3.seen.size() == 1 && f.t3.seen.front().instruction.find("Check the release") != std::string::npos &&
+              (!f.t3.seen.front().config.contains("session") ||
+               (!f.t3.seen.front().config.at("session").contains("model") &&
+                !f.t3.seen.front().config.at("session").contains("providerInstanceId"))),
           "the conversation task did not launch its request with the saved criterion and source");
+}
+
+void conversationTaskUsesRequestedSessionModelAfterRestart() {
+    Fixture f;
+    const Json botSession{{"model", "bot-default-model"}, {"providerInstanceId", "provider-default"}, {"runtimeMode", "auto"}};
+    f.intake = [botSession](std::string_view bot, std::string_view request) {
+        return Intake{std::string(bot), std::string(request), "e", "p", {{"session", botSession}}};
+    };
+    f.restart();
+    ConversationIntake(*f.store).receive(localOwner, {"alpha", "", "e", "p"}, "work-with-model", "Use Codex Sol");
+    const Json selection{{"model", "codex-sol"}, {"providerInstanceId", "provider-codex"}};
+    f.model.script = [&](const ModelInput& input) -> Decision {
+        if (!input.event.at("turn").empty()) return {"reply", {{"text", "Started."}}, "Tell the person"};
+        return converse(input, "start_task", 0, {{"sessionModel", selection}});
+    };
+    f.runtime->runConversations();
+    const Id task = TaskList(*f.store).tasks("alpha").at(0).task.id;
+    f.restart();
+    f.reach(task, "running");
+    const auto& launch = f.t3.seen.front();
+    const auto session = launch.config.value("session", Json::object());
+    const auto savedSession = Tasks(*f.store).task(task).task.config.value("session", Json::object());
+    check(launch.tool == CommandTool::delegate && session.value("model", std::string{}) == "codex-sol" &&
+              session.value("providerInstanceId", std::string{}) == "provider-codex",
+          "the requested Session model was not kept on its T3 launch after restart");
+    check(session.value("runtimeMode", std::string{}) == "auto" && savedSession.value("model", std::string{}) == "bot-default-model" &&
+              savedSession.value("providerInstanceId", std::string{}) == "provider-default",
+          "the per-task selection changed the Bot's saved Session defaults");
+
+    f.model.script = [](const ModelInput&) -> Decision { return {"reply", {{"text", "Completed."}}, "Close the completed task"}; };
+    f.t3.finish("run-1");
+    f.reach(task, "completed");
+    ConversationIntake(*f.store).receive(localOwner, {"alpha", "", "e", "p"}, "work-with-default", "Use Bot defaults");
+    f.model.script = [&](const ModelInput& input) -> Decision {
+        if (!input.event.at("turn").empty()) return {"reply", {{"text", "Started with defaults."}}, "Tell the person"};
+        return converse(input, "start_task", 0, Json::object());
+    };
+    f.runtime->runConversations();
+    const auto tasks = TaskList(*f.store).tasks("alpha");
+    const auto followup = std::find_if(tasks.begin(), tasks.end(), [task](const auto& item) { return item.task.id != task; });
+    check(followup != tasks.end(), "the omitted-model follow-up task was not created");
+    f.reach(followup->task.id, "running");
+    const auto& defaultLaunch = f.t3.seen.back();
+    const auto defaultSession = defaultLaunch.config.value("session", Json::object());
+    check(defaultLaunch.tool == CommandTool::delegate && defaultSession.value("model", std::string{}) == "bot-default-model" &&
+              defaultSession.value("providerInstanceId", std::string{}) == "provider-default" &&
+              defaultSession.value("runtimeMode", std::string{}) == "auto",
+          "a follow-up that omitted sessionModel did not use the unchanged Bot defaults");
 }
 
 void conversationWakeNeedsAReviewedResultToAutoComplete() {
@@ -1279,12 +1461,16 @@ int main() {
              {"unconfirmed delivery across restart", unconfirmedDeliveryAcrossRestart},
              {"denied follow-up requires new person input", deniedFollowUpRequiresNewPersonInput},
              {"new launch uses the current Bot profile after denial", approvedNewLaunchUsesCurrentProfileAfterDenial},
+             {"scheduled launch includes saved coverage", scheduledLaunchIncludesCoveredOccurrences},
              {"busy follow-up waits for its own delivery", busyFollowUpWaitsForItsOwnDelivery},
-             {"rejected answer keeps its Run", rejectedAnswerKeepsItsRun},
+             {"rejected or unconfirmed answer keeps its Run", rejectedOrUnconfirmedAnswerKeepsItsRun},
              {"launch receipt recovery", launchReceiptSurvivesRecovery},
              {"retry unsent Session answer", unsentAnswerRecoversAutomatically},
              {"cancel during delivery", cancelDuringDelivery},
              {"selected work reconciles and cancels only its own queued Run", selectedWorkSurvivesLostReceiptAndStopsOnlyAssignedRun},
+             {"selected-Session authorization refusal does not retry", selectedSessionAuthorizationRefusalDoesNotRetry},
+             {"selected-Session attachments pass with current authorization", selectedSessionAttachmentPassesWhenAuthorizationIsCurrent},
+             {"T3 adapter without a post-stage authorization boundary fails closed", t3AdapterWithoutPostStageAuthorizationFailsClosed},
              {"selected work rechecks its T3 connection after approval", selectedWorkRechecksConnectionAfterApproval},
              {"disconnect blocks new work and retries", disconnectBlocksSendingAndRetry},
              {"pause during preflight prevents a send", pauseDuringPreflightPreventsSend},
@@ -1297,6 +1483,7 @@ int main() {
              {"cancellation with unavailable report", missingReportDoesNotBlockCancellation},
              {"project owners on task pages", taskPagesShowProjectOwners},
              {"Conversation task launches its request", conversationTaskLaunchesItsRequest},
+             {"Conversation task keeps its requested Session model after restart", conversationTaskUsesRequestedSessionModelAfterRestart},
              {"conversation wake requires a reviewed result for automatic completion", conversationWakeNeedsAReviewedResultToAutoComplete},
              {"Recovered Run accepts its original question", recoveredRunAcceptsQuestion},
              {"wake turn instruction becomes one follow-up", wakeTurnInstructionBecomesOneFollowUp},

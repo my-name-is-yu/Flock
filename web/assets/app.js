@@ -6,13 +6,14 @@ import { mountBotPause } from './bot-pause.js';
 import { mountBotThread } from './bot-thread.js';
 import { browserNotificationsEnabled, createBrowserNotifications, onNotificationPreferenceChange } from './browser-notifications.mjs';
 import { messageSide } from './chat-grouping.mjs';
-import { screenshotMessage } from './composer-screenshots.mjs';
+import { attachmentMessageBody, screenshotMessage } from './composer-screenshots.mjs';
 import { handleComposerEnter, isComposerSuggestionKey } from './composer-shortcuts.mjs';
 import { decisionConfirmations, responseErrors } from './conversation-copy.mjs';
 import { mountConversationFind } from './conversation-find.mjs';
 import { enableBackdropDismiss } from './dialog-backdrop.mjs';
 import { refreshEventHistory } from './event-history.mjs';
 import { coalescedRefresh, createLiveUpdates } from './live-updates.js';
+import { closeConversationAttachments } from './message-attachments.js';
 import {
   assignBotDeletion,
   assignBotDraft,
@@ -126,6 +127,7 @@ import {
   cardSourceAction,
   closeMessageTime,
   eventHistoryForRefresh,
+  invalidateCachedHistoryProjections,
   leaveConversationSource,
   messageBubble,
   nextSuggestion,
@@ -192,6 +194,7 @@ function selectBot(botId, { updateHistory = true } = {}) {
   resetConversationJump(view);
   rememberReadingPosition();
   closeDetail();
+  closeConversationAttachments();
   const existing = view?.id === botId ? view : null;
   assignView(botId ? { id: botId, data: null, events: new Map(), olderBefore: 0, loadedSessions: new Map(),
     sessionsBefore: 0, ...existing, source: null, pendingSource: null, loadingOlder: false, loadingSessions: false } : null);
@@ -217,10 +220,19 @@ function selectLocation() {
   const params = new URLSearchParams(location.search);
   const requested = params.get('bot');
   const bot = bots.find((entry) => entry.id === requested);
+  const messageId = Number(params.get('message'));
   const wantsSettings = params.get('settings') === '1';
   const preferred = saved('flock-selected-bot', null);
   const selectedBot = bot?.id ?? bots.find((entry) => entry.id === preferred)?.id ?? bots[0]?.id ?? null;
   selectBot(selectedBot, { updateHistory: false });
+  if (bot && Number.isSafeInteger(messageId) && messageId > 0 && view?.id === selectedBot) {
+    const context = view;
+    const url = conversationUrl(selectedBot);
+    url.searchParams.delete('message');
+    history.replaceState(history.state, '', url);
+    void context.refresh(context.data ? undefined : 'bottom').then(() =>
+      showConversationMessage(context, messageId, { preferLoaded: true }));
+  }
   if (wantsSettings) {
     const url = conversationUrl(selectedBot);
     url.searchParams.delete('settings');
@@ -415,7 +427,8 @@ async function conversationPage(timeline, before) {
   return api(botQuery('conversation', timeline.id, before));
 }
 async function refreshView(context, scroll, animationGeneration) {
-  const isCurrent = () => context === view &&
+  const projectionRevision = context.projectionRevision ?? 0;
+  const isCurrent = () => context === view && (context.projectionRevision ?? 0) === projectionRevision &&
     (animationGeneration == null || (animationGeneration === visibilityGeneration && !document.hidden));
   if (!isCurrent()) return;
   const liveAfterId = animationGeneration == null ? undefined : context.newestEvent;
@@ -427,9 +440,24 @@ async function refreshView(context, scroll, animationGeneration) {
     if (context.data) params.set('sessionsAfter', context.data.sessionCursor);
     const latest = await api(`view?${params}`);
     if (!isCurrent()) return;
-    await refreshEventHistory(eventHistory, latest, before => conversationPage(context, before), isCurrent);
+    const reprojectLoaded = context.reprojectLoadedHistory === true || eventHistory.reprojectLoadedHistory === true;
+    await refreshEventHistory(eventHistory, latest, before => conversationPage(context, before), isCurrent, reprojectLoaded);
     if (!isCurrent()) return;
+    const source = reprojectLoaded ? context.source : null;
+    if (source) {
+      try {
+        const page = await conversationPage(context, source.id + 1);
+        if (!isCurrent()) return;
+        if (context.source === source) {
+          context.source = page.events.some(event => event.id === source.id) ? { ...source, events: page.events } : null;
+        }
+      } catch {
+        if (!isCurrent()) return;
+        if (context.source === source) context.source = null;
+      }
+    }
     if (eventHistory !== context) Object.assign(context, eventHistory);
+    if (reprojectLoaded) context.reprojectLoadedHistory = false;
     mergeLatest(context, latest);
     setConnection('ready');
   } catch (error) {
@@ -457,6 +485,9 @@ const refreshBots = coalescedRefresh(async () => {
     const latest = await api('bots');
     if (revisionAtFetch !== rosterRevision) return;
     const viewer = responseViewers.get(latest) ?? null;
+    const previousBotIds = bots.map(bot => bot.id).sort().join('\0');
+    const nextBotIds = latest.map(bot => bot.id).sort().join('\0');
+    const permissionsChanged = viewer !== sidebarViewer || previousBotIds !== nextBotIds;
     const previous = viewer === sidebarViewer ? readState : null;
     assignSidebarViewer(viewer);
     assignReadState(new Map());
@@ -472,7 +503,16 @@ const refreshBots = coalescedRefresh(async () => {
     setConnection('ready');
     if (!bots.some((bot) => bot.id === view?.id)) selectLocation();
     render();
-    await decisions.refresh();
+    let projectionRefresh = null;
+    if (permissionsChanged) {
+      invalidateCachedHistoryProjections();
+      if (view?.newestEvent != null) {
+        view.projectionRevision = (view.projectionRevision ?? 0) + 1;
+        view.reprojectLoadedHistory = true;
+        projectionRefresh = view.refresh();
+      }
+    }
+    await Promise.all([decisions.refresh(), projectionRefresh]);
   } catch (error) {
     if (revisionAtFetch !== rosterRevision) return;
     if (error.status === 401 || error.status === 403) {
@@ -588,7 +628,7 @@ async function submit(event) {
       screenshots.pending = prepared.pending;
     } else payload = composer.prepareSend(reply);
     context.pendingSentAfterId = context.newestEvent ?? 0;
-    await api('messages', payload);
+    await api('messages', attachments.length ? attachmentMessageBody(payload) : payload);
     if (attachments.length) {
       composer.settleScreenshotSend(payload);
       clearScreenshots(composer, reply);
@@ -603,7 +643,7 @@ async function submit(event) {
       else composer.settleSend(payload, false);
     }
     if (error.message === 'bot_paused') void Promise.all([refreshBots(), context.refresh()]);
-    const notice = error.message === 'removed_bot_setting' ? error.data.message : responseErrors[error.message];
+    const notice = ['removed_bot_setting', 'invalid_attachment'].includes(error.message) ? error.data.message : responseErrors[error.message];
     setNotice(context, notice ?? 'Flock could not confirm receipt. You can resend the same message.', true);
   }
   finally {

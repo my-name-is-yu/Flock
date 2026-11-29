@@ -5,7 +5,7 @@ export function isMemoryNotice(event) {
 }
 
 export function isSystemNotice(event) {
-  return isMemoryNotice(event) || event.kind === 'bot_setup_updated';
+  return isMemoryNotice(event) || ['bot_setup_updated', 'answer_delivery_unconfirmed', 'conversation_handoff'].includes(event.kind);
 }
 
 export function messageSide(event) {

@@ -11,12 +11,14 @@
 #include "flock/tasks.hpp"
 #include "flock/automations.hpp"
 #include "flock/board_inbox.hpp"
+#include "flock/base64.hpp"
 #include "flock/conversations.hpp"
 #include "flock/web.hpp"
 
 #include "bots.hpp"
 #include "demo.hpp"
 #include "model.hpp"
+#include "../views.hpp"
 #include "flock/bot_change.hpp"
 #include "flock/command.hpp"
 #include "flock/decision.hpp"
@@ -244,12 +246,15 @@ public:
         return checked(client.Post(path, headers(), data.dump(), "application/json"), status);
     }
     httplib::Headers headers() const { return {{"Origin", origin}, {"Sec-Fetch-Site", "same-origin"}, {"X-Flock-Action", "1"}}; }
-    static Json checked(const httplib::Result& response, int status) {
+    static const httplib::Response& checkedResponse(const httplib::Result& response, int status) {
         if (!response) throw std::runtime_error("HTTP request failed: " + httplib::to_string(response.error()));
         if (response->status != status)
             throw std::runtime_error("Unexpected HTTP " + std::to_string(response->status) + " from " + response->body.substr(0, 240));
         check(response->body.find(privateValue) == std::string::npos, "private connection value entered HTTP response");
-        return Json::parse(response->body);
+        return *response;
+    }
+    static Json checked(const httplib::Result& response, int status) {
+        return Json::parse(checkedResponse(response, status).body);
     }
     httplib::Client client;
     std::string origin;
@@ -374,7 +379,7 @@ void conversationSummaries(const std::filesystem::path& path) {
           "Task start was missing from the conversation reply");
 }
 
-void imageAttachmentCountInConversation(const std::filesystem::path& path) {
+void attachmentsInConversation(const std::filesystem::path& path) {
     Store store(path);
     auto config = callbacks();
     config.authenticate = [](std::string_view credential) {
@@ -416,15 +421,17 @@ void imageAttachmentCountInConversation(const std::filesystem::path& path) {
                   {"text", "Look at this"},
                   {"attachments", Json::array({noncanonicalAudio})}},
                  409);
-    const auto assertCounts = [](const Json& events, const std::map<Id, int>& expected) {
+    const auto assertCounts = [](const Json& events, const std::map<Id, std::pair<int, int>>& expected) {
         auto remaining = expected;
         for (const auto& event : events) {
             const auto match = remaining.find(event.at("id").get<Id>());
             if (match == remaining.end()) continue;
             const auto& data = event.at("data");
-            check(data.at("imageAttachmentCount") == match->second, "wrong saved image count in the conversation");
+            const auto [files, images] = match->second;
+            check(data.at("attachmentCount") == files && data.at("imageAttachmentCount") == images,
+                  "wrong saved file or image count in the conversation");
             check(data.at("textHtml").is_string(), "user message was not projected as safe Markdown HTML");
-            check(!data.contains("attachments") && !data.contains("dataBase64") &&
+            check(!data.contains("files") && !data.contains("attachments") && !data.contains("dataBase64") &&
                       data.dump().find("private-screenshot") == std::string::npos,
                   "Web conversation exposed private attachment details");
             remaining.erase(match);
@@ -434,9 +441,10 @@ void imageAttachmentCountInConversation(const std::filesystem::path& path) {
     constexpr auto conversation = "/api/conversation?bot=release";
     browser.client.set_default_headers({});
     Browser::checked(browser.client.Get(conversation), 401);
+    Browser::checked(browser.client.Get("/api/conversation/attachment?bot=release&messageId=1&attachmentId=1"), 401);
     browser.client.set_default_headers({{"Authorization", "Bearer reader"}});
     const auto view = browser.get("/api/view?bot=release");
-    assertCounts(view.at("events"), {{single, 1}, {multiple, 2}, {textOnly, 0}, {markdownMessage, 0}});
+    assertCounts(view.at("events"), {{single, {2, 1}}, {multiple, {2, 2}}, {textOnly, {0, 0}}, {markdownMessage, {0, 0}}});
     bool renderedUserMarkdown = false;
     for (const auto& event : view.at("events")) {
         if (event["kind"] != "conversation_message" || event["id"] != markdownMessage) continue;
@@ -449,8 +457,78 @@ void imageAttachmentCountInConversation(const std::filesystem::path& path) {
             html.find("&lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos && html.find("<script>") == std::string::npos;
     }
     check(renderedUserMarkdown, "Web user-message projection changed canonical text or rendered unsafe Markdown");
-    assertCounts(browser.get(std::string(conversation) + "&before=" + std::to_string(multiple)).at("events"), {{single, 1}});
+    assertCounts(browser.get(std::string(conversation) + "&before=" + std::to_string(multiple)).at("events"), {{single, {2, 1}}});
     Browser::checked(browser.client.Get("/api/conversation?bot=triage"), 403);
+
+    const auto fileUrl = [](Id message, Id attachment, std::string_view bot = "release") {
+        return "/api/conversation/attachment?bot=" + std::string(bot) + "&messageId=" + std::to_string(message) +
+               "&attachmentId=" + std::to_string(attachment);
+    };
+    Browser::checked(browser.client.Get(fileUrl(single, 1)), 404);
+    browser.client.set_default_headers({{"Authorization", "Bearer owner"}});
+    const auto png = Browser::checkedResponse(browser.client.Get(fileUrl(single, 1)), 200);
+    check(png.body == decodeBase64(image.at("dataBase64").get<std::string>(), 1024) &&
+              png.get_header_value("Content-Type") == "image/png" && png.get_header_value("Content-Disposition").starts_with("inline;") &&
+              png.get_header_value("Cache-Control") == "no-store", "Photo preview response changed original bytes or response headers");
+    const auto mp3 = Browser::checkedResponse(browser.client.Get(fileUrl(single, 2)), 200);
+    check(mp3.get_header_value("Content-Type") == "audio/mpeg", "Audio was not served as playable media");
+
+    const std::string clipBytes{"\x00\x01\x02\xff", 4};
+    const auto mixed = submit("mixed", Json::array({
+        {{"name", "clip.webm"}, {"mimeType", "video/webm"}, {"dataBase64", encodeBase64(clipBytes)}},
+        {{"name", "reader's 日本語.html"}, {"mimeType", "text/html"}, {"dataBase64", encodeBase64("<p>Original file</p>")}},
+        image
+    }), "Latest files");
+    const auto ranged = Browser::checkedResponse(browser.client.Get(fileUrl(mixed, 1), httplib::Headers{{"Range", "bytes=1-2"}}), 206);
+    check(ranged.body == clipBytes.substr(1, 2) && ranged.get_header_value("Content-Type") == "video/webm" &&
+              ranged.get_header_value("Content-Range") == "bytes 1-2/4", "Video seek did not serve the requested original bytes");
+    const auto head = Browser::checkedResponse(browser.client.Head(fileUrl(mixed, 1)), 200);
+    check(head.body.empty() && head.get_header_value("Content-Length") == "4", "Media length was not advertised");
+
+    const auto download = Browser::checkedResponse(browser.client.Get(fileUrl(mixed, 2)), 200);
+    check(download.body == "<p>Original file</p>" && download.get_header_value("Content-Type") == "application/octet-stream" &&
+              download.get_header_value("X-Content-Type-Options") == "nosniff" &&
+              download.get_header_value("Content-Disposition") == "attachment; filename*=UTF-8''reader%27s%20%E6%97%A5%E6%9C%AC%E8%AA%9E.html",
+          "A general file must be served as an exact-byte download with its encoded original filename");
+    const auto original = Browser::checkedResponse(browser.client.Get(fileUrl(single, 1) + "&download=1"), 200);
+    check(original.body == png.body && original.get_header_value("Content-Disposition").starts_with("attachment;"),
+          "Save photo must download the original");
+    Browser::checked(browser.client.Get(fileUrl(mixed, 1, "triage")), 404);
+    Browser::checked(browser.client.Get(fileUrl(mixed, 4)), 404);
+
+    const auto checkFileList = [&](const Json& page, Id message, const Json& expected) {
+        for (const auto& event : page.at("events")) {
+            if (event.at("id") != message) continue;
+            const auto& data = event.at("data");
+            check(data.at("files") == expected && data.dump().find("dataBase64") == std::string::npos,
+                  "The sender's conversation lost attachment metadata, changed file order, or exposed inline bytes");
+            return;
+        }
+        throw std::runtime_error("The message with files was missing from the conversation");
+    };
+    const Json mixedFiles = Json::array({
+        {{"id", 1}, {"name", "clip.webm"}, {"preview", "video"}},
+        {{"id", 2}, {"name", "reader's 日本語.html"}},
+        {{"id", 3}, {"name", image.at("name")}, {"preview", "image"}, {"mayAnimate", true}}
+    });
+    checkFileList(browser.get("/api/view?bot=release"), mixed, mixedFiles);
+    checkFileList(browser.get(conversation), mixed, mixedFiles);
+
+    const std::string protectedValue = "attachment-fixture-token";
+    SecretRequests secrets{store};
+    secrets.submitSecret({"owner", true}, "release", secrets.requestSecret("release", {"attachment-test"}), protectedValue);
+    const auto protectedMessage = submit("protected", Json::array({
+        {{"name", protectedValue + ".txt"}, {"mimeType", "text/plain"}, {"dataBase64", "YQ=="}},
+        {{"name", "content.txt"}, {"mimeType", "text/plain"}, {"dataBase64", encodeBase64(protectedValue)}}
+    }), "Do not display " + protectedValue);
+    const auto visible = browser.get(conversation).dump();
+    check(visible.find(protectedValue) == std::string::npos && visible.find("[redacted].txt") != std::string::npos,
+          "Protected attachment filename and original message text were not redacted");
+    for (const Id file : {1, 2}) {
+        const auto refused = Browser::checkedResponse(browser.client.Get(fileUrl(protectedMessage, file) + "&download=1"), 404);
+        check(refused.body.find(protectedValue) == std::string::npos && !refused.has_header("Content-Disposition"),
+              "A protected attachment was disclosed in the download response");
+    }
 }
 
 void suggestionsAndEnvironmentsInView(const std::filesystem::path& path) {
@@ -937,19 +1015,182 @@ void conversationMessagesAnotherBot(const std::filesystem::path& path) {
 
 }
 
-void botStartedTaskKeepsItsBotOrigin(const std::filesystem::path& path) {
+void conversationMessagesMultipleBotsSilently(const std::filesystem::path& path) {
     struct ScriptedModel final : Model {
         std::function<Decision(const ModelInput&)> script;
         ModelTurn decide(const ModelInput& input) override { return {{script(input)}}; }
     } model;
+    model.script = [&](const ModelInput& input) -> Decision {
+        check(input.event.at("kind") == "conversation_turn", "Bot messaging started a task decision");
+        const auto& steps = input.event.at("turn");
+        const auto from = input.event.contains("botMessage") ? input.event.at("botMessage").at("fromBotId").get<std::string>() : "";
+        const auto silent = [&]() -> Decision {
+            check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "The Bot could not finish silently");
+            return {"no_reply", Json::object(), {}};
+        };
+        if (from.empty()) {
+            if (steps.empty()) return {"message_bot", {{"botId", "reviewer"}, {"text", "Can we ship today?"}}, "Ask Reviewer"};
+            if (steps.size() == 1) return {"message_bot", {{"botId", "verifier"}, {"text", "Did the checks pass?"}}, "Ask Verifier"};
+            return silent();
+        }
+        if (from == "ernest") {
+            check(input.event.at("botMessage").at("fromName") == "ernest", "The receiving Bot lost the original sender");
+            for (const auto* tool : {"request_bot_change", "update_bot_setup", "write_memory", "create_schedule", "request_secret_input"})
+                check(std::ranges::find(input.tools, tool) == input.tools.end(), "another Bot's message was given the person's authority");
+            if (!steps.empty()) return silent();
+            const auto answer = input.event.at("text") == "Can we ship today?" ? "Yes, ship it." : "All checks passed.";
+            return {"message_bot", {{"botId", "ernest"}, {"text", answer}}, "Answer Ernest"};
+        }
+        check((from == "reviewer" || from == "verifier") && input.event.at("botMessage").at("depth") == 2,
+              "A Bot answer did not reach Ernest");
+        check(std::ranges::any_of(input.history,
+                                  [](const Json& entry) {
+                                      return entry.contains("actions") && entry.at("actions").size() == 2 &&
+                                             entry.at("actions").at(0).at("text") == "Can we ship today?" &&
+                                             entry.at("actions").at(1).at("text") == "Did the checks pass?";
+                                  }),
+              "Ernest's history lost the consultation after finishing silently");
+        if (!std::ranges::any_of(input.history, [&](const Json& entry) {
+                return entry.contains("botMessage") && entry.at("botMessage").at("fromBotId") != from;
+            }))
+            return silent();
+        return {"reply", {{"text", "Reviewer says we can ship. Verifier says the checks passed."}}, "Relay both answers"};
+    };
+
+    Store store(path);
+    FixedT3 t3;
+    const auto peers = [](std::string_view bot) -> std::vector<PeerBot> {
+        if (bot == "ernest")
+            return {{"Reviewer", {"reviewer", "", "local-env", "ernest"}}, {"Verifier", {"verifier", "", "local-env", "ernest"}}};
+        if (bot == "reviewer" || bot == "verifier") return {{"Ernest", {"ernest", "", "local-env", std::string(bot)}}};
+        return {};
+    };
+    auto web = callbacks();
+    web.bots = [] {
+        return Json::array({{{"id", "ernest"}, {"name", "Ernest"}},
+                            {{"id", "reviewer"}, {"name", "Reviewer"}},
+                            {{"id", "verifier"}, {"name", "Verifier"}}});
+    };
+    const IntakeResolver intake = [](std::string_view bot, std::string_view request) {
+        return Intake{std::string(bot), std::string(request), "local-env", ""};
+    };
+    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, RuntimeOptions{.peers = peers, .intake = intake});
+    const auto server = startWeb(store, 0, web);
+    Browser browser(*server);
+
+    const Json consultation{{"botId", "ernest"}, {"clientMessageId", "ship"}, {"text", "Ask Reviewer and Verifier"}};
+    const auto admitted = browser.post("/api/messages", consultation, 201);
+    for (int i = 0; i < 6; ++i) runtime.runConversations();
+    const auto reviewer = browser.get("/api/view?bot=reviewer").at("events");
+    const auto inbound = std::ranges::find_if(
+        reviewer, [](const Json& event) { return event.at("kind") == "conversation_message" && event.at("data").contains("botMessage"); });
+    check(inbound != reviewer.end() && inbound->at("data").at("botMessage").at("fromBotId") == "ernest" &&
+              inbound->at("data").at("text") == "Can we ship today?",
+          "Reviewer's conversation did not show who sent the Bot message");
+    const auto ernest = browser.get("/api/view?bot=ernest");
+    check(std::ranges::count_if(ernest.at("events"), [](const Json& event) { return event.at("kind") == "conversation_reply"; }) == 1 &&
+              hasEvent(ernest.at("events"), "conversation_reply", "Reviewer says we can ship. Verifier says the checks passed.") &&
+              std::ranges::none_of(reviewer, [](const Json& event) { return event.at("kind") == "conversation_reply"; }),
+          "The consultation did not produce exactly one combined reply");
+    check(browser.post("/api/messages", consultation, 201) == admitted, "Retrying the silent turn changed its receipt");
+    check(TaskList(store).tasks().empty() && t3.launches == 0, "Bot messaging created a task or used T3");
+}
+
+void silentBotSendKeepsTranscriptNavigation(const std::filesystem::path& path) {
+    struct ScriptedModel final : Model {
+        std::function<Decision(const ModelInput&)> script;
+        ModelTurn decide(const ModelInput& input) override { return {{script(input)}}; }
+    } model;
+    model.script = [](const ModelInput& input) -> Decision {
+        check(input.event.at("kind") == "conversation_turn", "Bot messaging started a task decision");
+        if (input.event.contains("botMessage")) {
+            check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "A Bot message could not finish silently");
+            return {"no_reply", Json::object(), "Keep the handoff silent"};
+        }
+        if (input.event.at("turn").empty()) {
+            check(std::ranges::find(input.tools, "message_bot") != input.tools.end(), "The sender could not message its peer");
+            return {"message_bot", {{"botId", "reviewer"}, {"text", "Check the release."}}, "Send to Reviewer"};
+        }
+        check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "The sender could not finish silently after the send");
+        return {"no_reply", Json::object(), "Keep the handoff silent"};
+    };
+
+    Store store(path);
+    FixedT3 t3;
+    const auto peers = [](std::string_view bot) -> std::vector<PeerBot> {
+        if (bot == "ernest") return {{"Reviewer", {"reviewer", "", "local-env", "ernest"}}};
+        if (bot == "reviewer") return {{"Ernest", {"ernest", "", "local-env", "reviewer"}}};
+        return {};
+    };
+    auto web = callbacks();
+    web.bots = [] { return Json::array({{{"id", "ernest"}, {"name", "Ernest"}}, {{"id", "reviewer"}, {"name", "Reviewer"}}}); };
+    const IntakeResolver intake = [](std::string_view bot, std::string_view request) {
+        return Intake{std::string(bot), std::string(request), "local-env", ""};
+    };
+    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, RuntimeOptions{.peers = peers, .intake = intake});
+    const auto server = startWeb(store, 0, web);
+    Browser browser(*server);
+
+    browser.post("/api/messages", {{"botId", "ernest"}, {"clientMessageId", "silent-handoff"}, {"text", "Ask Reviewer to check"}}, 201);
+    for (int i = 0; i < 8; ++i) runtime.runConversations();
+
+    const auto sender = browser.get("/api/view?bot=ernest");
+    const auto recipient = browser.get("/api/view?bot=reviewer");
+    const auto handoff =
+        std::ranges::find_if(sender.at("events"), [](const Json& event) { return event.at("kind") == "conversation_handoff"; });
+    check(handoff != sender.at("events").end() && handoff->at("data").at("peerBotId") == "reviewer" &&
+              handoff->at("data").at("messageId").is_number_integer() && !handoff->at("data").contains("text"),
+          "A silent Bot send did not preserve a text-free link to its transcript");
+    check(std::ranges::any_of(recipient.at("events"),
+                              [&](const Json& event) {
+                                  return event.at("kind") == "conversation_message" &&
+                                         event.at("id") == handoff->at("data").at("messageId") &&
+                                         event.at("data").at("botMessage").at("fromBotId") == "ernest";
+                              }),
+          "The transcript link did not point to the delivered Bot message");
+    check(std::ranges::none_of(sender.at("events"), [](const Json& event) { return event.at("kind") == "conversation_reply"; }) &&
+              std::ranges::none_of(recipient.at("events"), [](const Json& event) { return event.at("kind") == "conversation_reply"; }),
+          "A silent handoff created a chat reply");
+    const Person reader{"handoff-reader"};
+    BotAccess{store}.setMember(localOwner, "ernest", reader.id, true);
+    check(!Policy{store}.allows(reader, Action::bot_view, "reviewer"), "The synthetic reader unexpectedly has peer access");
+    const auto restricted = flockv0::web::conversation(store, "ernest", 0, &reader);
+    const auto restrictedHandoff =
+        std::ranges::find_if(restricted.at("events"), [](const Json& event) { return event.at("kind") == "conversation_handoff"; });
+    check(restrictedHandoff != restricted.at("events").end() && !restrictedHandoff->at("data").contains("peerBotId") &&
+              !restrictedHandoff->at("data").contains("messageId"),
+          "The sender-only projection exposed peer transcript metadata");
+    check(TaskList(store).tasks().empty() && t3.launches == 0, "Bot messaging created a task or used T3");
+}
+
+void botStartedTaskKeepsItsBotOrigin(const std::filesystem::path& path, std::string status, std::string report, bool failHandoff = false) {
+    struct ScriptedModel final : Model {
+        std::function<Decision(const ModelInput&)> script;
+        ModelTurn decide(const ModelInput& input) override { return {{script(input)}}; }
+    } model;
+    const bool canFinishSilently = status == "completed" && !report.empty();
+    const auto* replyText = status == "failed" ? "The release check failed." : "The release check has no readable result.";
     bool woke = false;
+    bool handoffAttempted = false;
     model.script = [&](const ModelInput& input) -> Decision {
         if (input.event.contains("sessionWake")) {
             woke = true;
             check(input.event.contains("task") && input.event.contains("botMessage"), "the task wake lost the Bot that asked for the work");
             for (const auto* tool : {"request_bot_change", "update_bot_setup", "write_memory", "create_schedule", "request_secret_input"})
                 check(std::ranges::find(input.tools, tool) == input.tools.end(), "a Bot-started task woke with the person's authority");
-            return {"reply", {{"text", "Finished."}}, "Tell the person"};
+            const bool silentAvailable = std::ranges::find(input.tools, "no_reply") != input.tools.end();
+            if (failHandoff && handoffAttempted) {
+                check(!silentAvailable, "A failed Bot handoff still allowed the task wake to finish silently");
+                return {"reply", {{"text", "The report could not be delivered to the requesting Bot."}}, "Report the failed handoff"};
+            }
+            check(silentAvailable == canFinishSilently,
+                  "The silent tool was unavailable for a readable success or allowed for other results");
+            if (failHandoff) {
+                handoffAttempted = true;
+                return {"message_bot", {{"botId", "ernest"}, {"text", "The task completed."}}, "Return the result"};
+            }
+            if (!canFinishSilently) return {"reply", {{"text", replyText}}, {}};
+            return {"no_reply", Json::object(), {}};
         }
         if (!input.event.at("turn").empty()) return {"reply", {{"text", "Done."}}, "Tell the person"};
         if (input.event.contains("botMessage")) return {"start_task", {{"request", "Check the release"}}, "Do the work"};
@@ -977,11 +1218,30 @@ void botStartedTaskKeepsItsBotOrigin(const std::filesystem::path& path) {
         runtime.tick();
         if (t3.launches == 1)
             t3.observations["thread-release"] = {
-                .kind = Observation::Kind::Finished, .status = "completed", .report = "Checked.", .itemId = "report"};
+                .kind = Observation::Kind::Finished, .status = status, .report = report, .itemId = "report"};
     }
     check(woke, "the Bot-started task never woke its conversation");
     check(browser.get("/api/bot-dms?bot=ernest&peer=reviewer").at("events").size() == 1,
           "A task wake inherited Bot-message routing and appeared as a DM");
+    const auto work = TaskList(store).tasks("reviewer");
+    const auto page = browser.get("/api/view?bot=reviewer");
+    if (failHandoff) {
+        check(work.size() == 1 && work.front().task.state == TaskState::completed &&
+                  conversationCompletion(page, work.front().task.id).at("data").at("text") == report &&
+                  hasEvent(page.at("events"), "conversation_reply", "The report could not be delivered to the requesting Bot."),
+              "The completed report or failed Bot handoff was not surfaced");
+        return;
+    }
+    if (!canFinishSilently) {
+        check(work.size() == 1 && work.front().task.state == TaskState::waiting &&
+                  hasEvent(page.at("events"), "conversation_reply", replyText),
+              "The failed or unreadable task result was silently closed");
+        return;
+    }
+    check(work.size() == 1 && work.front().task.state == TaskState::completed &&
+              conversationCompletion(page, work.front().task.id).at("data").at("text") == report &&
+              std::ranges::count_if(page.at("events"), [](const Json& event) { return event.at("kind") == "conversation_reply"; }) == 1,
+          "The silent wake did not retain the finished task report without posting a reply");
 }
 
 void botMessagesStopAtTheExchangeLimit(const std::filesystem::path& path) {
@@ -2007,12 +2267,17 @@ int main(int argc, char** argv) {
         conversationBotSetup(directory.path / "full-mode-profiles");
         botPauseEndpoints(directory.path / "bot-pause.sqlite");
         conversationSummaries(directory.path / "conversation-summaries.db");
-        imageAttachmentCountInConversation(directory.path / "image-attachment-count.sqlite");
+        attachmentsInConversation(directory.path / "conversation-attachments.sqlite");
         suggestionsAndEnvironmentsInView(directory.path / "suggestions.sqlite");
         parallelVerificationInView(directory.path / "parallel-verification.sqlite");
         conversationEntry(directory.path / "conversation.sqlite");
         conversationMessagesAnotherBot(directory.path / "message-bot.sqlite");
-        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task.sqlite");
+        conversationMessagesMultipleBotsSilently(directory.path / "message-bot-silent.sqlite");
+        silentBotSendKeepsTranscriptNavigation(directory.path / "silent-handoff.sqlite");
+        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task.sqlite", "completed", "Checked.");
+        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-failed.sqlite", "failed", "Could not check.");
+        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-empty.sqlite", "completed", "");
+        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-handoff-failed.sqlite", "completed", "Checked.", true);
         botMessagesStopAtTheExchangeLimit(directory.path / "message-bot-limit.sqlite");
         secretCollisionKeepsBotRoutes(directory.path / "secret-collision.db");
         botRolePreviewRedactsBeforeBounding(directory.path / "role-preview.db");
