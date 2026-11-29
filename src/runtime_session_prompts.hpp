@@ -39,7 +39,6 @@ public:
     };
 
     WorkPrompt workPrompt(const TaskData& task, const Json& event, std::size_t actionIdBytes);
-    std::vector<OutboxInstruction> pendingInstructions(const TaskData& task, const Json& event);
     void prepareDelegation(const TaskData& task, Outbox& action);
     std::string prepareStandingContext(Outbox& action, const TaskData& task, Seconds now);
     static std::string dispatchedWorkPrompt(const Outbox& action);

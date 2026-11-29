@@ -366,13 +366,6 @@ void completionAndFeedbackRoundTrips() {
     check(std::get<FanoutCompletion>(runs.details).outcome == RunOutcome::partial_failure && encodeCompletion(runs) == fanout,
           "Fan-out completion changed its outcome or requested commit");
 
-    Json failure{{"eventId", 38}, {"tool", "follow_up"}, {"args", nullptr}, {"result", {{"ok", false}, {"error", "Unavailable"}}}};
-    check(encodeToolError(decodeToolError(id, failure)) == failure, "Feedback lost null tool arguments");
-    failure.erase("args");
-    failure["argumentsExcerpt"] = "[bounded excerpt]";
-    failure["result"]["delivery"] = "unknown";
-    check(encodeToolError(decodeToolError(id, failure)) == failure, "Feedback lost the excerpt or unknown delivery status");
-
     const Json decision{{"eventId", 38},
                         {"revisionId", 7},
                         {"actionId", "send"},

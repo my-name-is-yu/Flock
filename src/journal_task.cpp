@@ -65,36 +65,6 @@ Json encodeCompletion(const CompletionEntry& entry) {
     return data;
 }
 
-ToolErrorEntry decodeToolError(Id id, const Json& data) {
-    const auto rowId = std::to_string(id);
-    return RecordDecoder("journal", rowId).decodeClosed(data, [](const Json& payload, const RecordDecoder& row) {
-        auto [error, unknown] =
-            row.nested("result").decodeClosed(row.require(payload, "result"), [](const Json& result, const RecordDecoder& ref) {
-                if (ref.get<bool>(result, "ok")) ref.fail("ok", "expected a failed tool result");
-                const auto delivery = ref.optional<std::string>(result, "delivery");
-                if (delivery && *delivery != "unknown") ref.fail("delivery", "unknown tool delivery state");
-                return std::pair{ref.get<std::string>(result, "error"), delivery.has_value()};
-            });
-        ToolErrorEntry entry{row.get<Id>(payload, "eventId"), row.get<std::string>(payload, "tool"), std::move(error), unknown, {}};
-        if (const auto args = row.find(payload, "args"); args != payload.end())
-            entry.arguments = *args;
-        else
-            entry.arguments = row.get<std::string>(payload, "argumentsExcerpt");
-        return entry;
-    });
-}
-
-Json encodeToolError(const ToolErrorEntry& entry) {
-    Json result{{"ok", false}, {"error", entry.error}};
-    if (entry.unknownDelivery) result["delivery"] = "unknown";
-    Json data{{"eventId", entry.eventId}, {"tool", entry.tool}, {"result", std::move(result)}};
-    if (const auto* args = std::get_if<Json>(&entry.arguments))
-        data["args"] = *args;
-    else
-        data["argumentsExcerpt"] = std::get<std::string>(entry.arguments);
-    return data;
-}
-
 DecisionEntry decodeJournalDecision(Id id, const Json& data) {
     const auto rowId = std::to_string(id);
     return RecordDecoder("journal", rowId).decodeClosed(data, [](const Json& payload, const RecordDecoder& row) {
@@ -118,10 +88,6 @@ Id JournalStorage::journal(Id task, const CompletionEntry& entry) {
     const auto id = database.writeJournal(task, JournalKind::completed, encodeCompletion(entry), {.revisionId = entry.revisionId});
     channelDeliveries.taskUpdate(task, id, entry.text);
     return id;
-}
-
-Id JournalStorage::journal(Id task, const ToolErrorEntry& entry) {
-    return database.writeJournal(task, JournalKind::tool_error, encodeToolError(entry), {.feedbackEventId = entry.eventId});
 }
 
 Id JournalStorage::journal(Id task, const DecisionEntry& entry) {

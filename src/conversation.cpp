@@ -49,17 +49,6 @@ Json receiptRow(const Statement& row, std::string_view text, Id replyTo) {
 }
 }
 
-bool ConversationTurns::conversationPending(std::string_view bot) const {
-    // Start with the running-turn index so long Bot histories do not add work.
-    return database
-        .query(R"SQL(
-SELECT 1 FROM conversation_turns t CROSS JOIN messages m ON m.id=t.message_id JOIN journal j ON j.id=m.id
-WHERE t.status='running' AND m.bot_id=? AND j.kind='conversation_message' LIMIT 1
-)SQL",
-               {bot})
-        .next();
-}
-
 std::optional<Json> ConversationTurns::messageReceipt(const Person& actor, std::string_view bot, std::string_view clientId,
                                                       std::string_view text, Id replyTo, const Json& attachments) const {
     auto row = database.query("SELECT id,text,coalesce(reply_to,0) FROM messages WHERE bot_id=? AND person_id=? AND client_message_id=?",

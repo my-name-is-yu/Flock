@@ -473,11 +473,6 @@ ModelTurn ChatGPTModel::decide(const ModelInput& input) {
     }
 }
 
-Json ChatGPTModel::respond(const Json& request, std::size_t inspectedImageBytes) {
-    auto body = boundedResponseBody(request, inspectedImageBytes);
-    return chatgpt::infer(transport_, accessToken(), std::move(body));
-}
-
 namespace {
 // OpenAI routes requests with the same key to the same prompt cache. Hashing keeps Bot and channel IDs out of the key
 // and within its length limit.

@@ -85,7 +85,6 @@ public:
                     const conversation::QuestionAnchor* question = nullptr);
     TaskData ownTask(Id taskId, const conversation::Message&) const;
     Json resultReference(Id messageId, const conversation::Message&) const;
-    bool conversationPending(std::string_view bot) const;
     void deferConversation(Id, Seconds now);
     const char* questionAnswerError(const TaskData& task, const conversation::Message&, const std::optional<Wait>&) const;
 private:
