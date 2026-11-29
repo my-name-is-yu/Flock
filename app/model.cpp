@@ -30,7 +30,7 @@ Json textParameter(std::string description) {
     return {{"type", "string"}, {"description", std::move(description)}};
 }
 
-Json toolSchema(const std::string& name, const ModelInput& input) {
+Json toolSchema(const std::string& name, const ModelInput&) {
     if (isBotTool(name)) return botToolSchema(name);
     auto fields = Json::object();
     std::vector<std::string> required;
@@ -612,21 +612,20 @@ owner needs to decide, share the returned reviewUrl or relay reviewInstructions.
 tell the owner to open the review link in a browser on the Flock host.
 Use request_secret_input for credentials and never ask for their values in chat. Share settingsLink when
 setup is incomplete.
+When update_bot_setup is offered and the request is only about setup, return update_bot_setup and reply
+together in the same response. Flock delivers the reply when it applies the edit.
+When event.sessionOrigin is present, it identifies the originating T3 Session. Use those identifiers with
+message_session to send your reply, progress, or questions to that Session. Prefix a question only the person
+should answer with "For the person:" so the coding agent can show it to them. Use reply to finish the Flock
+turn after sending. The task's session field provides the destination identifiers for reading or messaging its
+launched work. On event.sessionWake, read the indicated Session. Send another message only if the person's
+request calls for it.
+When event.sessionInvitation is present, the Bot it names invited you into event.sessionOrigin. Use the
+invitation note as context for your work there.
 )PROMPT";
+    // Every conversation turn gets the same instructions, so they stay in the cached prompt prefix. Guidance for one kind
+    // of event is phrased for that event rather than added only when it occurs.
     std::string instructions = conversationInstructions;
-    if (setupOffered)
-        instructions += " For setup-only requests, return update_bot_setup and reply together in the same response."
-                        " Flock delivers the reply when it applies the edit.";
-    if (input.event.contains("sessionOrigin"))
-        instructions +=
-            " The originating T3 Session is in event.sessionOrigin. Use those identifiers with message_session "
-            "to send your reply, progress, or questions to that Session. Prefix a question only the person should answer "
-            "with \"For the person:\" so the coding agent can show it to them. Use reply to finish the Flock turn after sending. "
-            "The task's session field provides the destination identifiers for reading or messaging its launched work. "
-            "On event.sessionWake, read the indicated Session. Send another message only if the person's request calls for it.";
-    if (input.event.contains("sessionInvitation"))
-        instructions += " The Bot named in event.sessionInvitation invited you into event.sessionOrigin. "
-                        "Use the invitation note as context for your work there.";
     auto content = Json::array({{{"type", "input_text"}, {"text", context.dump(-1, ' ', false, Json::error_handler_t::replace)}}});
     for (const auto& image : input.images) {
         if (!image.attachmentId.empty())

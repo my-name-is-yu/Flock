@@ -533,6 +533,19 @@ void responseContract() {
           "model context content or order changed");
     std::ranges::reverse(input.tools);
     check(responseRequest(input) == request, "tool input order changed the provider request");
+    {
+        auto special = input;
+        special.event["sessionOrigin"] = {{"environmentId", "desktop"}, {"threadId", "session-1"}};
+        special.event["sessionInvitation"] = {{"botId", "beta"}, {"note", "Help with the release"}};
+        special.tools.emplace_back("update_bot_setup");
+        special.catalog = special.tools;
+        auto plain = special;
+        plain.event.erase("sessionOrigin");
+        plain.event.erase("sessionInvitation");
+        plain.tools.pop_back();
+        check(responseRequest(special).at("instructions") == responseRequest(plain).at("instructions"),
+              "conversation instructions changed with the event or the offered tools");
+    }
 
     input.tools = {"start_task",
                    "send_to_task",

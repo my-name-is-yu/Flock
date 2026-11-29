@@ -18,6 +18,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -131,6 +132,10 @@ WHERE entry.bot_id=? AND entry.id>?
     const auto dropped = available > Id{maxEntries} ? (available - Id{maxEntries} + block - 1) / block * block : 0;
     auto window = filter;
     window.push_back(available - dropped);
+    const std::size_t budget = remaining + (summary.is_null() ? 1 : 0);
+    std::vector<std::size_t> sizes;
+    std::size_t used = 0;
+    std::string newestText;
     auto rows = database_.query(
         (std::string("SELECT entry.id,entry.task_id,entry.kind,entry.data,entry.text,entry.wait_id,turn.silent ") + eligible +
          "ORDER BY entry.id DESC LIMIT ?")
@@ -184,12 +189,37 @@ ORDER BY s.step
             entry["waitId"] = rows.number(5);
         using namespace limits::conversation_context;
         const std::size_t limit = user ? maxUserTextBytes : isReply ? maxReplyTextBytes : maxTaskTextBytes;
-        const auto bytes = entry.dump().size() + (history.empty() && summary.is_null() ? 0 : 1);
-        if (bytes > remaining) break;
-        entry["text"] = boundedJsonText(scrub.text(rows.string(4)), limit, remaining - bytes);
-        remaining -= bytes + (entry.at("text").dump().size() - 2);
+        // Each entry costs its JSON plus one separator; the budget counts the separator the first entry does not need.
+        const auto bytes = entry.dump().size() + 1;
+        auto text = scrub.text(rows.string(4));
+        if (bytes <= budget) entry["text"] = boundedJsonText(text, limit, budget - bytes);
+        sizes.push_back(bytes + entry.at("text").dump().size() - 2);
+        used += sizes.back();
+        if (history.empty()) newestText = std::move(text);
         history.push_back(std::move(entry));
+        if (used > budget) break;
     }
+    // Keep the newest entries that fit. When older entries no longer fit, the oldest kept entry moves in steps of
+    // byteStep entries rather than one entry per turn, so the history prefix stays the same between steps.
+    std::size_t fit = 0;
+    for (std::size_t total = 0; fit < sizes.size() && total + sizes[fit] <= budget; ++fit) total += sizes[fit];
+    auto kept = fit;
+    if (fit < sizes.size()) {
+        constexpr Id byteStep = 8;
+        const auto aligned = (available - Id(fit) + byteStep - 1) / byteStep * byteStep;
+        if (available > aligned) kept = std::size_t(available - aligned);
+    }
+    if (kept == 0 && !history.empty()) {
+        // Not even the newest entry fits whole: keep it with its text cut to the budget.
+        auto& newest = history.front();
+        newest["text"] = "";
+        const auto bytes = newest.dump().size() + 1;
+        if (bytes <= budget) {
+            newest["text"] = boundedJsonText(newestText, budget, budget - bytes);
+            kept = 1;
+        }
+    }
+    history.erase(history.begin() + std::ptrdiff_t(kept), history.end());
     if (!summary.is_null()) history.push_back(std::move(summary));
     std::reverse(history.begin(), history.end());
     return history;

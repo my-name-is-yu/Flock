@@ -52,6 +52,7 @@
 
 #include <sqlite3.h>
 #include <algorithm>
+#include <ranges>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -3392,6 +3393,32 @@ void historyWindowStartMovesByBlocks() {
           "the history window start moved with every turn");
 }
 
+void historyByteBudgetMovesTheStartInSteps() {
+    Fixture f;
+    std::vector<std::pair<Id, std::size_t>> windows;
+    bool whole = true;
+    f.model.beforeTurn = [&](const ModelInput& input) {
+        const auto& history = input.history;
+        windows.emplace_back(history.empty() ? 0 : history.front().at("messageId").get<Id>(), history.size());
+        for (const auto& entry : history)
+            if (entry.value("role", "") == "user") whole &= entry.at("text").get<std::string>().size() >= 9'000;
+    };
+    // Each exchange is about 9 KB, so the byte budget holds about 20 entries, well below the entry limit.
+    for (int i = 0; i < 40; ++i) {
+        const auto text = "Message " + std::to_string(i) + " " + std::string(9'000, 'x');
+        f.script(text, {say("Noted.")});
+        f.receive("budget-" + std::to_string(i), text);
+    }
+    std::size_t starts = 0;
+    for (std::size_t i = 1; i < windows.size(); ++i)
+        if (windows[i].first != windows[i - 1].first) ++starts;
+    const auto longest = std::ranges::max(windows | std::views::values);
+    check(longest < limits::conversation_context::maxEntries && windows.back().second >= 8 && whole,
+          "the fixture did not make the byte budget bind, or the history cut an entry's text");
+    // Without steps the start would move on nearly every turn after the budget binds.
+    check(starts <= 8, "the history start moved with every turn under the byte budget");
+}
+
 void ordinarySessionApprovalKeepsItsPayload() {
     Fixture f;
     T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
@@ -4884,6 +4911,7 @@ int main(int argc, char** argv) {
         usageReportKeepsRequestsWithAnExpectedWakeRunning();
         turnsKeepOneToolCatalog();
         historyWindowStartMovesByBlocks();
+        historyByteBudgetMovesTheStartInSteps();
         lateSavedDestinationReceiptKeepsTaskAndSlot();
         pinnedDestinationFollowupKeepsVerificationContract();
         preparedSavedSessionSendSettlesAfterAccessLoss();
