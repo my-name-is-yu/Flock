@@ -985,10 +985,13 @@ void conversationCreatedBotAvatars() {
     std::exception_ptr databaseReadError;
     bool checkedCatalogCallback = false;
     bool databaseAvailableDuringCatalog = false;
+    std::promise<void> databaseReadStarted;
+    auto databaseReadStartedFuture = databaseReadStarted.get_future();
     options.modelCatalog = [&] {
         if (!checkedCatalogCallback) {
             checkedCatalogCallback = true;
             databaseReadProbe = std::thread([&] {
+                databaseReadStarted.set_value();
                 try {
                     static_cast<void>(Policy{store}.mode());
                 } catch (...) {
@@ -996,6 +999,7 @@ void conversationCreatedBotAvatars() {
                 }
                 databaseReadFinished.set_value();
             });
+            databaseReadStartedFuture.wait();
             databaseAvailableDuringCatalog =
                 databaseReadFuture.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
         }
@@ -1071,6 +1075,61 @@ void conversationCreatedBotAvatars() {
     create("supervised-bot", {{"kind", "icon"}, {"icon", "compass"}});
     check(Inbox{store}.inbox(creator).size() == 1 && stored("supervised-bot").is_null(),
           "A valid avatar in supervised mode must request approval before creating the Bot");
+}
+
+void conversationBotChangeCatalogExceptionHoldsLock() {
+    struct CreationModel final : Model {
+        ModelTurn decide(const ModelInput&) override {
+            return {{{"request_bot_change", {{"operation", "create_bot"}, {"targetBotId", "uncertain-bot"}, {"name", "Uncertain Bot"}}, {}}}};
+        }
+    } model;
+    TemporaryDirectory temp;
+    Bots bots(temp.path / "bots");
+    Store store(temp.path / "state.db");
+    const Person creator{"creator", false};
+    BotAccess{store}.setOwner(creator, "Source");
+    NotesT3 t3;
+    RuntimeOptions options;
+    const auto now = unixTime();
+    std::promise<void> probeStarted;
+    auto probeStartedFuture = probeStarted.get_future();
+    std::promise<void> probeFinished;
+    auto probeFinishedFuture = probeFinished.get_future();
+    std::thread databaseReadProbe;
+    std::exception_ptr databaseReadError;
+    bool checkCatchLock = false;
+    bool databaseReadBlockedInCatch = false;
+    options.clock = [&] {
+        if (checkCatchLock) {
+            checkCatchLock = false;
+            databaseReadProbe = std::thread([&] {
+                probeStarted.set_value();
+                try {
+                    static_cast<void>(Policy{store}.mode());
+                } catch (...) {
+                    databaseReadError = std::current_exception();
+                }
+                probeFinished.set_value();
+            });
+            probeStartedFuture.wait();
+            databaseReadBlockedInCatch =
+                probeFinishedFuture.wait_for(std::chrono::seconds(1)) == std::future_status::timeout;
+        }
+        return now;
+    };
+    options.modelCatalog = [&]() -> Json {
+        checkCatchLock = true;
+        throw BotCreationUncertain{};
+    };
+    options.applyBotChange = [&](const BotChange& change, const Json& catalog) { bots.apply(change, catalog); };
+    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, options);
+    ConversationIntake(store).receive(creator, Intake{"Source", "", "env", "project"}, "catalog-error", "Create a Bot");
+    runtime.runConversations();
+    const bool probeWasStarted = databaseReadProbe.joinable();
+    if (databaseReadProbe.joinable()) databaseReadProbe.join();
+    if (databaseReadError) std::rethrow_exception(databaseReadError);
+    check(probeWasStarted && databaseReadBlockedInCatch, "A catalog callback exception reached the Bot creation catch without its database lock");
+    check(bots.cards().empty(), "An uncertain catalog callback published a Bot");
 }
 
 void botProfilesAndAvatars() {
@@ -1387,6 +1446,7 @@ int main() {
         fixedDemoFollowUpKeepsTheExplainedResult();
         botCreationCollisionIsRecoverable();
         conversationCreatedBotAvatars();
+        conversationBotChangeCatalogExceptionHoldsLock();
         botProfilesAndAvatars();
         newBotUsesAvailableCatalogDefault();
         pullRequestSettings();

@@ -323,11 +323,13 @@ CallOutcome TurnRunner::executeConversationBotChange(const Message& message, int
             Json modelCatalog = Json::array();
             if (ctx.applyBotChange && ctx.modelCatalog) {
                 lock.unlock();
-                modelCatalog = ctx.modelCatalog();
+                try {
+                    modelCatalog = ctx.modelCatalog();
+                } catch (...) {
+                    lock.lock();
+                    throw;
+                }
                 lock.lock();
-                if (!allowsTurnTool(message, decision.tool)) throw ToolError("This action needs a message from the person");
-                if (!message.channelScope.empty()) throw ToolError("Use Flock Web for this action");
-                if (operation != "create_bot" || !validBotId(target)) throw ToolError("Bot change denied by policy");
                 Transaction authorization(database.db);
                 if (!conversationTurns.authorizeTurn(message) || ctx.shutdown.stop_requested()) {
                     authorization.commit();
