@@ -156,26 +156,38 @@ ModelCall ModelCalls::checkModelCall(std::string_view bot, Decision call, const 
     return {std::move(call), std::move(rejection)};
 }
 
-CheckedModelTurn ModelCalls::callModel(std::string_view bot, Model& model, const ModelInput& input) {
+CheckedModelTurn ModelCalls::callModel(std::string_view bot, Model& model, ModelInput input,
+                                       conversation_storage::ToolHistoryCache* history) {
     Json revision;
     const bool conversation = input.event.contains("turn") && input.event.value("kind", "") == "conversation_turn";
+    const bool gitNotification = input.event.contains("gitEvent");
     const auto scrub = secretStorage.redactor(bot, conversation ? &revision : nullptr);
     CheckedModelTurn checked;
     try {
-        auto safe = input;
-        safe.task = scrub.record(input.task);
-        safe.event = scrub.record(input.event);
-        safe.history = scrub.record(input.history);
-        safe.config = scrub.record(input.config, SecretRedactor::Fields::external);
-        safe.notes.soul = scrub.text(input.notes.soul);
-        safe.notes.memory = scrub.text(input.notes.memory);
-        safe.feedback = scrub.text(input.feedback);
+        // Redacted in place: a long turn's input is large, and the caller does not use it again.
+        auto& safe = input;
+        safe.task = scrub.record(std::move(safe.task));
+        safe.event = scrub.record(std::move(safe.event));
+        safe.history = scrub.record(std::move(safe.history));
+        safe.config = scrub.record(std::move(safe.config), SecretRedactor::Fields::external);
+        safe.notes.soul = scrub.text(safe.notes.soul);
+        safe.notes.memory = scrub.text(safe.notes.memory);
+        safe.feedback = scrub.text(safe.feedback);
         if (scrub.containsProtectedText(safe.learningRunId)) safe.learningRunId.clear();
-        if (conversation) conversation_storage::projectToolHistory(safe.event.at("turn"), revision);
+        if (conversation) conversation_storage::projectToolHistory(safe.event.at("turn"), revision, scrub, history);
         {
             std::lock_guard lock(database.mutex);
             if (botLifecycle.botPaused(bot)) throw BotPaused{};
         }
+        // The model's input borrowed the kept tool history; give it back however the call ends.
+        struct Reclaim {
+            conversation_storage::ToolHistoryCache* history;
+            Json& event;
+            ~Reclaim() {
+                if (!history) return;
+                if (const auto turn = event.find("turn"); turn != event.end()) history->reclaim(*turn);
+            }
+        } reclaim{conversation ? history : nullptr, safe.event};
         auto turn = model.decide(safe);
         checked.calls.reserve(turn.calls.size());
         for (std::size_t i = 0; i < turn.calls.size(); ++i) {
@@ -185,7 +197,7 @@ CheckedModelTurn ModelCalls::callModel(std::string_view bot, Model& model, const
                 call.args = Json::object();
                 call.reason.clear();
             }
-            auto result = checkModelCall(bot, std::move(call), input.tools, input.event.contains("gitEvent"));
+            auto result = checkModelCall(bot, std::move(call), input.tools, gitNotification);
             if (rejected != turn.rejections.end() && result.rejection.empty()) result.rejection = scrub.text(rejected->second);
             checked.calls.push_back(std::move(result));
         }

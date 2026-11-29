@@ -920,6 +920,29 @@ void longTurnFinishesWithoutAnAllowance() {
           "The uncapped turn did not account for every inference");
 }
 
+void protectedValueSavedMidTurnLeavesEarlierSteps() {
+    Fixture fixture;
+    Store store(fixture.database());
+    RuntimeFixture execution(store);
+    const std::string marker = "mid-turn-protected-fixture";
+    task(store, "Prepare release notes for " + marker);
+    SecretRequests secretRequests{store};
+    std::vector<std::string> seen;
+    execution.model.conversation = [&](const ModelInput& input) -> Decision {
+        seen.push_back(turn(input).dump());
+        if (seen.size() == 2)
+            secretRequests.submitSecret(localOwner, "alpha", secretRequests.requestSecret("alpha", {"mid-turn"}), marker);
+        if (seen.size() < 4) return {"find_tasks", {{"query", "release"}}, "Check the release"};
+        return say("Checked.");
+    };
+    const auto message = receive(store, "mid-turn-secret", "Check the release");
+    execution.runtime.runConversations();
+    check(seen.size() == 4 && seen[1].find(marker) != std::string::npos && seen[2].find(marker) == std::string::npos &&
+              seen[3].find(marker) == std::string::npos && seen[3].find("[redacted]") != std::string::npos &&
+              reply(store, message).at("text") == "Checked.",
+          "A value protected during a turn stayed visible in the turn's earlier steps");
+}
+
 void replyTargetsReachTheTurn() {
     Fixture fixture;
     Store store(fixture.database()), writer(fixture.database());
@@ -1007,6 +1030,7 @@ int main() {
         boundedContextAndOlderTasks();
         longResultsAreReadInChunks();
         longTurnFinishesWithoutAnAllowance();
+        protectedValueSavedMidTurnLeavesEarlierSteps();
         replyTargetsReachTheTurn();
         conversationPagesCombineTaskAndMessageHistory();
         std::cout << "Conversation Store acceptance passed\n";

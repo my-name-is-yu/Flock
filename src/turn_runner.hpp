@@ -60,6 +60,9 @@ struct WorkSession;
 namespace conversation {
 struct Message;
 }
+namespace conversation_storage {
+class ToolHistoryCache;
+}
 
 class ConversationTurns;
 
@@ -110,9 +113,10 @@ private:
                                              const ConversationCallContext&, const BotTools&);
     std::optional<Resource> conversationCallResource(const conversation::Message&, const Decision&);
     void saveConversationCallResult(const conversation::Message&, int step, Json result);
-    Json conversationSteps(const conversation::Message&, int step, std::vector<ModelImage>& images);
+    Json conversationSteps(const conversation::Message&, int step, std::vector<ModelImage>& images,
+                           conversation_storage::ToolHistoryCache&);
     Json turnInput(const conversation::Message&, int step, Seconds now, Json machines, std::vector<ModelImage>& images,
-                   const TaskDestinations& linked);
+                   const TaskDestinations& linked, conversation_storage::ToolHistoryCache&);
     Json applyTurnTool(const conversation::Message&, int step, const Decision&, Seconds now, const WorkSession* selectedSession,
                        const TaskDestinations& linked, const BotTools&);
     std::map<Id, ConversationModelCheckpoint> conversationCheckpoints;

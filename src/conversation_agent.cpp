@@ -60,6 +60,7 @@
 #include "flock/task_target.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <functional>
 #include <optional>
@@ -80,6 +81,9 @@ using conversation_storage::identifier;
 using conversation_storage::japanese;
 using conversation_storage::text;
 using conversation_storage::ToolError;
+using conversation_storage::ToolHistoryCache;
+using conversation_storage::keptCallKey;
+using conversation_storage::liveToolCall;
 using limits::messages::maxBodyBytes;
 
 namespace {
@@ -430,64 +434,136 @@ std::optional<OutboxSource> sourceRef(const Json& result) {
 }
 }
 
-Json TurnRunner::conversationSteps(const Message& message, int step, std::vector<ModelImage>& images) {
-    Json turn = Json::array();
-    // Every saved call is checked with one of two redactors. Building one reads the protected inputs, so build each
-    // once for the whole history instead of once per call: a long turn would otherwise pay for its history twice.
-    std::optional<SecretRedactor> botRedactor, sharedRedactor;
+Json TurnRunner::conversationSteps(const Message& message, int step, std::vector<ModelImage>& images, ToolHistoryCache& cache) {
+    // Every saved call is checked with one of two redactors, each built once per step. The Bot's redactor also gives the
+    // redaction revision that the kept calls were checked against.
+    Json revision;
+    const auto botRedactor = secretStorage.redactor(message.bot, &revision);
+    std::optional<SecretRedactor> sharedRedactor;
     const auto shared = [&]() -> const SecretRedactor& {
         if (!sharedRedactor) sharedRedactor.emplace(secretStorage.sharedRedactor());
         return *sharedRedactor;
     };
     const bool gitNotification = message.principalSource == PrincipalSource::gitWebhook;
     const auto callRedactor = [&](std::string_view tool, const Json& args) -> const SecretRedactor& {
-        if (ModelCalls::usesSharedRedactor(tool, args, gitNotification)) return shared();
-        if (!botRedactor) botRedactor.emplace(modelCalls.modelCallRedactor(message.bot, tool, args, gitNotification));
-        return *botRedactor;
+        return ModelCalls::usesSharedRedactor(tool, args, gitNotification) ? shared() : botRedactor;
     };
-    auto steps = database.query("SELECT decision,result,step FROM conversation_steps WHERE message_id=? AND step<?"
-                                " AND result IS NOT NULL ORDER BY step",
-                                {message.id, step});
+    const auto savedArgs = [](const Json& decision) {
+        auto args = decision.at("args");
+        if (args.is_object() && decision["tool"] == "channel_send_attachment") args.erase("contentBase64");
+        if (args.is_object() && decision["tool"] == "publish_artifact") args.erase("html");
+        return args;
+    };
+    const auto entry = [&](const Json& decision, Json args, Json result, int savedStep, std::size_t callIndex) -> Json {
+        const auto tool = field(decision, "tool");
+        if ((decision.contains("rejection") && result.value("untrustedData", false)) ||
+            modelArgumentsContainProtected(callRedactor(tool, args), tool, args)) {
+            args = Json::object();
+            result = toolFailure("Saved tool history is unavailable. Check the target before retrying.");
+        }
+        return {{"tool", decision.at("tool")},
+                {"args", std::move(args)},
+                {"result", std::move(result)},
+                {"_ref", {{"messageId", message.id}, {"step", savedStep}, {"callIndex", callIndex}}}};
+    };
+    // A live call depends on more than its row, so it is checked again at every step.
+    const auto liveEntry = [&](const ToolHistoryCache::Call& call) {
+        const auto& decision = call.decision;
+        auto args = savedArgs(decision);
+        auto result = channelStorage.channelToolStatus(message.id, message.bot, call.result, &images);
+        if (args.is_object() && args.contains("docId")) {
+            const bool reading = decision.at("tool") == "read_memory" || decision.at("tool") == "memory_history";
+            const auto action = reading ? Action::shared_memory_read : Action::shared_memory_write;
+            const auto document = field(args, "docId");
+            const auto policy = permissions;
+            if (!policy.allows(conversationMessages.actor(message), action, document) ||
+                policy.forbidden(message.bot, action, document)) {
+                args = Json::object();
+                result = {{"ok", false}, {"error", "Memory access denied"}};
+            } else {
+                args = shared().record(std::move(args));
+                result = shared().record(std::move(result));
+            }
+        }
+        return entry(decision, std::move(args), std::move(result), call.step, call.callIndex);
+    };
+    const auto saved = [&](const Json& decision, const Json& result, int savedStep, std::size_t callIndex) {
+        ToolHistoryCache::Call call{.step = savedStep, .callIndex = callIndex};
+        auto args = savedArgs(decision);
+        call.live = liveToolCall(field(decision, "tool"), args, result);
+        if (call.live) {
+            call.decision = decision;
+            call.result = result;
+        } else {
+            call.entry = entry(decision, std::move(args), result, savedStep, callIndex);
+        }
+        return call;
+    };
+
+    // Kept calls were checked against this redaction revision; a new protected value checks them all again.
+    if (!cache.matches(message.id, revision)) cache.reset(message.id, revision);
+    std::vector<ToolHistoryCache::Call> uncached;
+    // A step still waiting for its result keeps it and every later step out of the cache until the result is saved.
+    bool waiting = false;
+    auto steps = database.query("SELECT decision,result,step FROM conversation_steps WHERE message_id=? AND step>=? AND step<? ORDER BY step",
+                                {message.id, cache.nextStep(), step});
     while (steps.next()) {
+        const auto savedStep = static_cast<int>(steps.number(2));
+        if (steps.string(1).empty()) {
+            waiting = true;
+            continue;
+        }
         const auto calls = steps.json(0);
         const auto results = steps.json(1);
         for (std::size_t i = 0; i < calls.size(); ++i) {
-            const auto& decision = calls.at(i);
-            auto args = decision.at("args");
-            if (args.is_object() && decision["tool"] == "channel_send_attachment") args.erase("contentBase64");
-            if (args.is_object() && decision["tool"] == "publish_artifact") args.erase("html");
-            auto result = channelStorage.channelToolStatus(message.id, message.bot, results.at(i), &images);
-            if (args.is_object() && args.contains("docId")) {
-                const bool reading = decision.at("tool") == "read_memory" || decision.at("tool") == "memory_history";
-                const auto action = reading ? Action::shared_memory_read : Action::shared_memory_write;
-                const auto document = field(args, "docId");
-                const auto policy = permissions;
-                if (!policy.allows(conversationMessages.actor(message), action, document) ||
-                    policy.forbidden(message.bot, action, document)) {
-                    args = Json::object();
-                    result = {{"ok", false}, {"error", "Memory access denied"}};
-                } else {
-                    args = shared().record(std::move(args));
-                    result = shared().record(std::move(result));
-                }
+            auto call = saved(calls.at(i), results.at(i), savedStep, i + 1);
+            if (waiting)
+                uncached.push_back(std::move(call));
+            else
+                cache.add(std::move(call));
+        }
+        if (!waiting) cache.keepThrough(savedStep + 1);
+    }
+    if (!waiting) cache.keepThrough(step);
+
+#ifndef NDEBUG
+    // Debug builds check that every kept call is what checking its row again gives.
+    {
+        auto all = database.query("SELECT decision,result,step FROM conversation_steps WHERE message_id=? AND step<? AND result IS NOT NULL"
+                                  " ORDER BY step",
+                                  {message.id, cache.nextStep()});
+        std::size_t index = 0;
+        while (all.next()) {
+            const auto calls = all.json(0);
+            const auto results = all.json(1);
+            for (std::size_t i = 0; i < calls.size(); ++i, ++index) {
+                const auto fresh = saved(calls.at(i), results.at(i), static_cast<int>(all.number(2)), i + 1);
+                const auto& kept = cache.calls().at(index);
+                assert(fresh.live == kept.live && fresh.entry == kept.entry && fresh.decision == kept.decision && fresh.result == kept.result);
             }
-            const auto tool = field(decision, "tool");
-            if ((decision.contains("rejection") && result.value("untrustedData", false)) ||
-                modelArgumentsContainProtected(callRedactor(tool, args), tool, args)) {
-                args = Json::object();
-                result = toolFailure("Saved tool history is unavailable. Check the target before retrying.");
-            }
-            turn.push_back({{"tool", decision.at("tool")},
-                            {"args", std::move(args)},
-                            {"result", std::move(result)},
-                            {"_ref", {{"messageId", message.id}, {"step", steps.number(2)}, {"callIndex", i + 1}}}});
+        }
+        assert(index == cache.calls().size());
+    }
+#endif
+
+    Json turn = Json::array();
+    const auto& calls = cache.calls();
+    for (std::size_t index = 0; index < calls.size(); ++index) {
+        const auto& call = calls[index];
+        if (call.live) {
+            turn.push_back(liveEntry(call));
+        } else if (!turn.empty() && turn.back().contains(keptCallKey)) {
+            turn.back()[keptCallKey][1] = index + 1; // One placeholder stands for each run of kept calls.
+        } else {
+            turn.push_back(call.placeholder);
         }
     }
+    for (auto& call : uncached) turn.push_back(call.live ? liveEntry(call) : std::move(call.entry));
     return turn;
 }
 
 Json TurnRunner::turnInput(const Message& message, int step, Seconds now, Json machines, std::vector<ModelImage>& images,
-                           const TaskDestinations& linked) {
+                           const TaskDestinations& linked, ToolHistoryCache& toolHistory) {
     if (message.principalSource == PrincipalSource::gitWebhook) {
         const auto& gitEvent = message.routing.at("gitEvent");
         const auto task = taskRecords.load(gitEvent.at("taskId").get<Id>());
@@ -497,7 +573,7 @@ Json TurnRunner::turnInput(const Message& message, int step, Seconds now, Json m
                           {"text", message.text},
                           {"currentTime", now},
                           {"replyTo", nullptr},
-                          {"turn", conversationSteps(message, step, images)},
+                          {"turn", conversationSteps(message, step, images, toolHistory)},
                           {"gitEvent", scrub.record(gitEvent)}};
         if (auto pullRequests = gitStorage.watchedPullRequests(message); !pullRequests.empty())
             event["watchedPullRequests"] = scrub.record(std::move(pullRequests));
@@ -634,7 +710,7 @@ WHERE j.id=?1 AND j.id<?2 AND (j.conversation_bot_id=?3 OR t.bot_id=?3)
     }
 
     const auto channel = channelStorage.channelContext(message.id, message.bot, &images);
-    auto turn = conversationSteps(message, step, images);
+    auto turn = conversationSteps(message, step, images, toolHistory);
     const auto expandedBytes = ConversationContextStorage::boundExpandedContext(turn);
     auto history = conversationContextStorage.conversationHistory(message, summaries, expandedBytes);
     Json event{{"kind", "conversation_turn"}, {"messageId", message.id},       {"text", message.text},
@@ -909,7 +985,8 @@ AND (?=0 OR t.id<?) AND (?='' OR c.scope_key=?) ORDER BY t.id DESC LIMIT ?
 bool ConversationTurns::allowsSilentFinish(const Message& message) const {
     auto sends = database.query(R"SQL(
 SELECT count(*),count(*) FILTER (WHERE json_extract(result,'$[0].effect')='sent')
-FROM conversation_steps WHERE message_id=? AND json_extract(decision,'$[0].tool')='message_bot'
+FROM conversation_steps WHERE message_id=? AND instr(decision,'message_bot')>0
+  AND json_extract(decision,'$[0].tool')='message_bot'
 )SQL",
                                 {message.id});
     sends.next();
@@ -1265,6 +1342,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         return hasDecision;
     };
     if (!persistModelCheckpoint()) return;
+    ToolHistoryCache history;
     for (int step = 1; !shutdown.stop_requested(); ++step) {
         refreshSetup();
         if (!message.channelScope.empty()) channelStorage.deliverChannels(shutdown);
@@ -1355,7 +1433,7 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                 if (const auto woken = conversationTurns.wokenTask(message))
                     if (const auto source = wokenLearningSource(*woken)) learningRunId = source->runId;
                 std::vector<ModelImage> images;
-                auto context = turnInput(message, step, now, std::move(machines), images, linkedDestinations);
+                auto context = turnInput(message, step, now, std::move(machines), images, linkedDestinations, history);
                 if (!followupStatus.empty()) context["event"]["gitFollowupStatus"] = followupStatus;
                 if (peers) {
                     auto bots = Json::array();
@@ -1412,7 +1490,7 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                                   {id, step, attempt});
                     transaction.commit();
                 }
-                auto response = modelCalls.callModel(message.bot, model, input);
+                auto response = modelCalls.callModel(message.bot, model, std::move(input), &history);
                 checkpoint.usage = std::move(response.usage);
                 calls = std::move(response.calls);
                 if (calls.size() == 2 && calls[0].tool == "reply" && calls[1].tool == botSetupTool) std::swap(calls[0], calls[1]);
