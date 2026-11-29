@@ -204,10 +204,6 @@ void keepsWorkInOriginatingSession() {
               includes(sends.back().instruction, "\"path\":\"src/migration.cpp\"") && includes(sends.back().instruction, "\"line\":42") &&
               includes(sends.back().instruction, "/pull/1#discussion_r301"),
           "Review location and feedback were not quoted as evidence");
-    f.notify({hostName, "closed", repoName, "pull_request", "closed", {1}, sha, "Closed", 0});
-    f.host->result["state"] = "closed";
-    f.notify(review("review-after-close"));
-    check(sends.size() == 2 && !f.model.canFix, "A closed PR received an automatic fix request");
 }
 
 void followsRepeatedFailuresAcrossFiveHeads() {
@@ -252,22 +248,6 @@ void recoversAcceptedSendAfterWriteContention() {
           "Receipt recovery lost the accepted send or sent the request again");
 }
 
-void skipsSupersededChecks() {
-    Fixture f;
-    const std::string newHead(40, 'b');
-    f.host->result["headSha"] = newHead;
-    f.notify({hostName, "synchronized", repoName, "pull_request", "synchronize", {1}, newHead, "New change"});
-    f.notify(failure("previous-head"));
-    check(f.sessions.sessionSends.empty() && !f.model.canFix && includes(TaskHistory(f.store).history(f.task).dump(), "previous-head"),
-          "A superseded failing check was dispatched or dropped");
-    auto current = failure("current-head");
-    current.headSha = newHead;
-    f.notify(current);
-    check(f.model.fixAcknowledged && f.sessions.sessionSends.size() == 1 &&
-              includes(f.sessions.sessionSends.front().instruction, "\"headSha\":\"" + newHead + "\""),
-          "The current failing check did not arrive with its expected head");
-}
-
 void followsCurrentChecksAcrossWebhookOrdering() {
     Fixture f;
     const std::string before(40, 'b'), latest(40, 'c');
@@ -283,10 +263,6 @@ void followsCurrentChecksAcrossWebhookOrdering() {
     f.notify({hostName, "delayed-update", repoName, "pull_request", "synchronize", {1}, before, "Older change"});
     f.runtime.runConversations();
     check(f.sessions.sessionSends.size() == 1, "A late synchronize webhook retriggered an earlier fix");
-    auto stale = failure("obsolete-after-delayed-hook");
-    stale.headSha = before;
-    f.notify(stale);
-    check(!f.model.canFix && f.sessions.sessionSends.size() == 1, "An older check received a fix because a late webhook named its head");
     f.notify(failure("current-after-delayed-hook", latest));
     check(f.model.fixAcknowledged && f.sessions.sessionSends.size() == 2,
           "A late synchronize webhook suppressed a fix for the current head");
@@ -303,24 +279,6 @@ void readsLiveFixSettingBeforeSending() {
     f.notify(review("setting-changed-before-send"));
     check(f.model.canFix && !enabled && f.sessions.sessionSends.empty() && historyCount(f.store, f.task, "git_pr_followup_requested") == 0,
           "Automatic fix ignored a settings change after the fix was offered");
-}
-
-void checksAgainBeforeSending() {
-    Fixture f;
-    auto event = failure("head-changed-before-send");
-    event.jobId = 0;
-    f.model.beforeFix = [&] { f.host->result["headSha"] = std::string(40, 'b'); };
-    f.notify(event);
-    check(f.model.canFix && f.sessions.sessionSends.empty() && historyCount(f.store, f.task, "git_pr_followup_requested") == 0,
-          "A check for an obsolete commit started work after the fix was offered");
-}
-
-void checksOpenPullRequestBeforeSendingReviewFix() {
-    Fixture f;
-    f.model.beforeFix = [&] { f.host->result["state"] = "closed"; };
-    f.notify(review("closed-before-review-fix"));
-    check(f.model.canFix && f.sessions.sessionSends.empty() && historyCount(f.store, f.task, "git_pr_followup_requested") == 0,
-          "A pull request that closed before dispatch received a review fix");
 }
 
 void waitsForSupervisedApproval() {
@@ -352,17 +310,14 @@ void waitsForSupervisedApproval() {
     f.runtime.runConversations();
     check(Tasks(f.store).task(f.task).task.state == TaskState::queued, "The due PR check did not wake the task after the fix approval");
 }
-void rejectsStaleSupervisedApproval(bool disconnect) {
+void rejectsStaleSupervisedApproval() {
     Fixture f;
     PolicyRules{f.store}.setMode(localOwner, "supervised");
     f.notify(failure("waiting"));
     const auto inbox = Inbox(f.store).inbox(testRequester, "owner");
     const auto card = std::ranges::find_if(inbox, [](const auto& row) { return row.at("itemKind") == "policy_approval"; });
     check(card != inbox.end(), "No approval was requested before the target changed");
-    if (disconnect)
-        T3Connections(f.store).disconnect("sandbox");
-    else
-        f.host->result["headSha"] = std::string(40, 'b');
+    T3Connections(f.store).disconnect("sandbox");
     Inbox(f.store).decideInbox(testRequester, target(*card), "allow_once");
     f.runtime.runConversations();
     check(f.sessions.sessionSends.empty() && historyCount(f.store, f.task, "git_pr_followup_requested") == 0,
@@ -374,14 +329,10 @@ void testGitPrFollowup() {
     keepsWorkInOriginatingSession();
     followsRepeatedFailuresAcrossFiveHeads();
     recoversAcceptedSendAfterWriteContention();
-    skipsSupersededChecks();
     followsCurrentChecksAcrossWebhookOrdering();
     readsLiveFixSettingBeforeSending();
-    checksAgainBeforeSending();
-    checksOpenPullRequestBeforeSendingReviewFix();
     waitsForSupervisedApproval();
-    rejectsStaleSupervisedApproval(true);
-    rejectsStaleSupervisedApproval(false);
+    rejectsStaleSupervisedApproval();
     Fixture disabled(false);
     disabled.notify(failure("disabled"));
     check(!disabled.model.canFix && disabled.sessions.sessionSends.empty() &&

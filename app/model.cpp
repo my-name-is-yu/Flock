@@ -225,7 +225,7 @@ Json toolSchema(const std::string& name, const ModelInput& input) {
         description =
             "Ask the Session that prepared the PR to fix a failing check or address actionable review feedback on the existing branch.";
         text("diagnosis", "Your concise diagnosis, up to 2000 UTF-8 bytes.");
-        text("evidence", "A short verbatim excerpt from the notification or CI log, up to 4000 UTF-8 bytes.");
+        text("evidence", "Optional. A short verbatim excerpt from the notification or CI log, up to 4000 UTF-8 bytes.", false);
     } else if (name == "invite_bot") {
         description = "Invite another Flock Bot on the person's behalf into a T3 Session this Bot participates in or launched.";
         text("botId", "The exact ID of the Bot to invite.");
@@ -670,7 +670,7 @@ setup is incomplete.
             " The person's original PR request authorizes work to keep that PR passing and address relevant review feedback."
             " When fix_pull_request is offered, use it for confirmed failures and concrete, relevant changes requested in review."
             " For a review comment without a changes-requested verdict, decide whether it asks for a concrete change within the original work."
-            " Write your own diagnosis and quote a short excerpt as evidence."
+            " Write your own diagnosis."
             " Use task.doneWhen and task.waitingNote to decide what the event means for this task."
             " Complete only if the work has landed and the evidence meets the criteria. Opening a pull request alone does not finish the task."
             " If the task is still waiting, use wait_for_event to update the note and replace the pending re-check before replying,"

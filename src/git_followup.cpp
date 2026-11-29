@@ -121,26 +121,15 @@ SELECT coalesce(max(m.id),0) FROM messages m WHERE m.bot_id=? AND m.person_id=? 
                          alreadyRequested ? attempted : available};
 }
 
-bool GitStorage::gitPrReadyForFollowup(GitHost& host, const conversation::Message& message) {
-    const auto& event = message.routing.at("gitEvent");
-    const Decision status{
-        "git_pr_status", {{"host", event.at("host")}, {"repo", event.at("repo")}, {"prNumber", event.at("prNumber")}}, {}};
-    const auto result = gitConversationTool(&host, message, status, "git-pr-followup/" + std::to_string(message.id));
-    if (!result.value("ok", false)) return false;
-    const auto& pr = result.at("data");
-    return field(pr, "state") == "open" && (field(event, "followup") != "failed_check" || field(pr, "headSha") == field(event, "headSha"));
-}
-
 std::string GitStorage::gitPrFollowupInstruction(const conversation::Message& message, const GitPrFollowup& followup,
                                                  const Decision& decision) const {
     using conversation_storage::text;
     using conversation_storage::ToolError;
-    if (!decision.args.is_object() || decision.args.size() != 2)
-        throw ToolError("Supply a diagnosis and a quoted excerpt from the Git notification or its logs");
+    if (!decision.args.is_object() || decision.args.size() > 2 || (decision.args.size() == 2 && !decision.args.contains("evidence")))
+        throw ToolError("Supply a diagnosis and an optional excerpt from the Git notification or its logs");
     const auto scrub = secretStorage.sharedRedactor();
-    const auto diagnosis = scrub.text(text(decision.args, "diagnosis", 2000, true));
-    const auto evidence = scrub.text(text(decision.args, "evidence", 4000, true));
-    Json cited{{"diagnosis", diagnosis}, {"excerpt", evidence}};
+    Json cited{{"diagnosis", scrub.text(text(decision.args, "diagnosis", 2000, true))}};
+    if (decision.args.contains("evidence")) cited["excerpt"] = scrub.text(text(decision.args, "evidence", 4000, true));
     const auto& event = message.routing.at("gitEvent");
     if (const auto location = event.find("reviewLocation"); location != event.end()) cited["reviewLocation"] = scrub.record(*location);
     return "Continue the user's original PR work in this Session. Verify that the PR is still open and that "

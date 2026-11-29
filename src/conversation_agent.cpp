@@ -1193,16 +1193,11 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         tools.emplace_back(botSetupTool);
     if (message.botOrigin) std::erase_if(tools, [&](const auto& tool) { return !allowsTurnTool(message, tool); });
     if (!message.channelScope.empty()) tools.insert(tools.end(), channelTools.begin(), channelTools.end());
-    bool shouldVerifyFollowup = false;
+    bool canFollowUp = false;
     if (gitHost && notification) {
-        const auto& event = message.routing.at("gitEvent");
         std::lock_guard lock(database.mutex);
-        if (gitStorage.canReceiveGitWebhook(message.bot, event)) {
-            const auto followup = gitStorage.gitPrFollowup(message, intake);
-            shouldVerifyFollowup = followup && followup->status == GitStorage::GitPrFollowup::Status::available;
-        }
+        canFollowUp = gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"));
     }
-    const bool currentPr = shouldVerifyFollowup && gitStorage.gitPrReadyForFollowup(*gitHost, message);
     const auto available = [&] {
         auto offered = tools;
         if (conversationTurns.allowsSilentFinish(message)) offered.emplace_back("no_reply");
@@ -1222,7 +1217,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
             if (const auto followup = gitHost ? gitStorage.gitPrFollowup(message, intake) : std::nullopt) {
                 switch (followup->status) {
                 case GitStorage::GitPrFollowup::Status::available:
-                    if (currentPr) offered.push_back("fix_pull_request");
+                    if (canFollowUp) offered.push_back("fix_pull_request");
                     break;
                 case GitStorage::GitPrFollowup::Status::attempted: followupStatus = "already_requested"; break;
                 }

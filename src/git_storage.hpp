@@ -65,7 +65,6 @@ public:
         Status status;
     };
     std::optional<GitPrFollowup> gitPrFollowup(const conversation::Message&, const IntakeResolver&);
-    bool gitPrReadyForFollowup(GitHost&, const conversation::Message&);
     std::string gitPrFollowupInstruction(const conversation::Message&, const GitPrFollowup&, const Decision&) const;
     void recordGitPrFollowup(const conversation::Message&, const GitPrFollowup&);
     Json applyGitTaskDecision(const conversation::Message&, const Decision&);

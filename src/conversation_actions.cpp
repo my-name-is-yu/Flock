@@ -638,8 +638,6 @@ void SessionMessageStorage::probeSessionSendTarget(SessionSend& send) {
     } catch (const std::exception&) {
         send.error = "Could not verify access to this T3 Session";
     }
-    if (send.error.empty() && send.followup && (!send.ctx.gitHost || !gitStorage.gitPrReadyForFollowup(*send.ctx.gitHost, send.message)))
-        send.error = "Could not verify that the follow-up still applies to this pull request";
 }
 
 std::optional<CallOutcome> SessionMessageStorage::approveSessionSend(SessionSend& send) {
