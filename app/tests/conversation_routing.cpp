@@ -311,7 +311,7 @@ void pinnedConversationDestinations() {
     moveWithProject("remembered-project", false);
     moveWithProject("mini-project", true, true);
     modelFailureGivesGuidance(ModelErrorCode::authentication_required, "Open Flock settings");
-    modelFailureGivesGuidance(ModelErrorCode::unsupported_reasoning_effort, "Model default");
+    modelFailureGivesGuidance(ModelErrorCode::unsupported_reasoning_effort, "couldn’t produce a reply");
     modelFailureGivesGuidance(ModelErrorCode::image_rejected, "Replace it or remove it");
 }
 }

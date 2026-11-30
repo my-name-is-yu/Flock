@@ -56,7 +56,6 @@ static_assert(maxExpandedBytes + emptyHistoryBytes < maxBytes);
 
 namespace flockv0::limits::memory {
 inline constexpr std::size_t maxDocumentBytes = 32'768;
-inline constexpr std::size_t maxLearnings = 12;
 inline constexpr std::size_t maxLearningBytes = 1'000;
 }
 

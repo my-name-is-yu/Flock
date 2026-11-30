@@ -25,6 +25,7 @@
 #include "flock/intake.hpp"
 #include "flock/json.hpp"
 #include "flock/model.hpp"
+#include "flock/model_error.hpp"
 #include "flock/person.hpp"
 #include "flock/bot_access.hpp"
 #include "flock/policy.hpp"
@@ -2327,6 +2328,78 @@ void memoryAutomationEndpoints(const std::filesystem::path& path) {
           "Web conversation lost webhook provenance");
 }
 
+void unsupportedEffortFallsBackToModelDefault(const std::filesystem::path& directory) {
+    app::Bots bots(directory / "bots");
+    const auto report = [](auto, auto) {};
+    const auto catalog = Json::array({{{"slug", "planner"}, {"reasoningEfforts", Json::array({"high", "xhigh"})}}});
+    Store store(directory / "state.db",
+                {.saveBotSetup = [&](Store& target, std::string_view bot, const BotSetupEdit& edit,
+                                     const Json& choices) { bots.saveSetup(&target, bot, edit, unixTime(), report, choices); },
+                 .botSetupCatalog = [&] { return catalog; }});
+    const auto id = bots.create({{"name", "Planner"}, {"avatar", {{"kind", "icon"}, {"icon", "compass"}}}}).at("id").get<std::string>();
+    BotAccess{store}.setOwner(localOwner, id);
+    bots.updateRunSettings(store, id, {{"model", "planner"}, {"reasoningEffort", "xhigh"}}, unixTime(), report, catalog);
+    struct EffortModel final : Model {
+        unsigned rejected = 0;
+        std::function<void()> beforeRejecting;
+        ModelTurn decide(const ModelInput& input) override {
+            if (input.config.value("reasoningEffort", "") == "xhigh") {
+                ++rejected;
+                if (beforeRejecting) beforeRejecting();
+                throw ModelError("This model doesn’t support the selected reasoning effort.", false, Json::object(),
+                                 ModelErrorCode::unsupported_reasoning_effort);
+            }
+            return {{{"reply", {{"text", "Planned with the default effort"}}, ""}}};
+        }
+    } model;
+    FixedT3 t3;
+    Seconds now = unixTime();
+    RuntimeOptions options{[&] { return now; }};
+    options.intake = [&](std::string_view bot, std::string_view text) { return bots.get(bot).intake(text); };
+    Runtime runtime(store, model, t3, [&](auto bot) { return bots.soul(bot); }, options);
+    auto cb = callbacks();
+    cb.bots = [&] { return bots.cards(); };
+    cb.intake = options.intake;
+    const auto server = startWeb(store, 0, cb);
+    Browser browser(*server);
+    const auto sent =
+        browser.post("/api/messages", {{"botId", id}, {"clientMessageId", "plan"}, {"text", "Plan the release"}}, 201).at("messageId");
+    for (int i = 0; i < 4; ++i) {
+        runtime.runConversations();
+        now += 5;
+    }
+    const auto events = browser.get("/api/conversation?bot=" + id).at("events");
+    const auto replied = std::ranges::any_of(events, [&](const Json& event) {
+        return event.at("kind") == "conversation_reply" && event.at("data").at("replyToMessageId") == sent &&
+               event.at("data").at("text") == "Planned with the default effort";
+    });
+    const auto note = std::ranges::find_if(events, [](const Json& event) { return event.at("kind") == "bot_setup_updated"; });
+    check(model.rejected == 1 && replied && note != events.end() && note->at("data").at("sourceMessageId") == sent &&
+              !browser.get("/api/view?bot=" + id).at("bot").contains("reasoningEffort"),
+          "An unsupported effort did not fall back to the model default with an Undo note");
+    browser.post("/api/bots/setup/undo", {{"botId", id}, {"eventId", note->at("id")}});
+    check(browser.get("/api/view?bot=" + id).at("bot").at("reasoningEffort") == "xhigh", "Undo did not restore the chosen effort");
+
+    // A setting the person changed while the rejected request was running stays.
+    model.beforeRejecting = [&] { bots.updateRunSettings(store, id, {{"reasoningEffort", "high"}}, unixTime(), report, catalog); };
+    const auto later =
+        browser.post("/api/messages", {{"botId", id}, {"clientMessageId", "plan-again"}, {"text", "Plan it again"}}, 201).at("messageId");
+    for (int i = 0; i < 4; ++i) {
+        runtime.runConversations();
+        now += 5;
+    }
+    const auto after = browser.get("/api/conversation?bot=" + id).at("events");
+    check(model.rejected == 2 && browser.get("/api/view?bot=" + id).at("bot").at("reasoningEffort") == "high" &&
+              std::ranges::none_of(after,
+                                   [&](const Json& event) {
+                                       return event.at("kind") == "bot_setup_updated" && event.at("data").at("sourceMessageId") == later;
+                                   }) &&
+              std::ranges::any_of(after,
+                                  [&](const Json& event) {
+                                      return event.at("kind") == "conversation_reply" && event.at("data").at("replyToMessageId") == later;
+                                  }),
+          "A stale effort rejection cleared a setting the person changed");
+}
 }
 
 int main(int argc, char** argv) {
@@ -2338,6 +2411,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         conversationBotSetup(directory.path / "full-mode-profiles");
+        unsupportedEffortFallsBackToModelDefault(directory.path / "unsupported-effort");
         botPauseEndpoints(directory.path / "bot-pause.sqlite");
         conversationSummaries(directory.path / "conversation-summaries.db");
         attachmentsInConversation(directory.path / "conversation-attachments.sqlite");

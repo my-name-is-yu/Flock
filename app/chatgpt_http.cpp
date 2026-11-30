@@ -302,9 +302,8 @@ Failure remoteFailure(std::string_view site, long status, const Json& value, std
                                       code == "rate_limit_exceeded" || code == "service_unavailable");
     if (!transient && !limit && site == responsesApi) {
         if ((status == 0 || status == 400 || status == 422) && (parameter == "reasoning.effort" || parameter == "reasoning"))
-            return Failure(
-                "This model doesn’t support the selected reasoning effort. Choose another effort or Model default in Bot settings.", false,
-                code, std::move(usage), ModelErrorCode::unsupported_reasoning_effort);
+            return Failure("This model doesn’t support the selected reasoning effort.", false, code, std::move(usage),
+                           ModelErrorCode::unsupported_reasoning_effort);
         if (std::ranges::find(rejectedImageCodes, code) != std::ranges::end(rejectedImageCodes))
             return Failure(std::move(message), false, code, std::move(usage), ModelErrorCode::image_rejected);
     }

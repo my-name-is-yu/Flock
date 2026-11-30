@@ -69,6 +69,10 @@ async function runEditorAction(commit) {
   }
 }
 
+function removeSetting(commit) {
+  void runEditorAction(commit);
+}
+
 export function confirmSetting(title, description, label, commit) {
   const actions = formActions();
   actionButton(actions, 'Cancel', () => editor.close());
@@ -230,14 +234,8 @@ async function checkConnection(control, note, section, data) {
 function editGitHub() {
   const {tokenSet, webhookSecretSet} = installation.connections.github;
   const actions = [];
-  if (tokenSet) actions.push(removeButton('Remove token', () => confirmSetting(
-    'Remove GitHub token?', 'Flock will stop using this credential after restart.', 'Remove token',
-    () => saveInstallation('github', {token: null}),
-  )));
-  if (webhookSecretSet) actions.push(removeButton('Remove webhook secret', () => confirmSetting(
-    'Remove webhook secret?', 'Flock will stop accepting signed GitHub notifications after restart.', 'Remove secret',
-    () => saveInstallation('github', {webhookSecret: null}),
-  )));
+  if (tokenSet) actions.push(removeButton('Remove token', () => removeSetting(() => saveInstallation('github', {token: null}))));
+  if (webhookSecretSet) actions.push(removeButton('Remove webhook secret', () => removeSetting(() => saveInstallation('github', {webhookSecret: null}))));
   const checkResult = connectionResult();
   if (tokenSet) {
     const check = node('button', 'button', 'Check connection');
@@ -291,9 +289,7 @@ function editChannel(type, entry = {}) {
   }
   const list = entriesList(entries, (bridge) => `Local port ${bridge.port}`, {
     edit: (bridge) => editChannel(type, bridge),
-    remove: (bridge) => confirmSetting(`Remove ${bridge.id}?`,
-      'Flock will stop using this bridge after restart.', 'Remove bridge',
-      () => saveInstallation('channels', {action: 'removeBridge', type, id: bridge.id})),
+    remove: (bridge) => removeSetting(() => saveInstallation('channels', {action: 'removeBridge', type, id: bridge.id})),
     test,
     status: bridgeStatus,
   });
@@ -353,10 +349,7 @@ function editMachines(entry = {}) {
 function editChannelOptions() {
   const {artifactBaseUrl, sessionCredentialSet, canManageHost} = installation.connections.channels;
   const actions = [];
-  if (canManageHost && sessionCredentialSet) actions.push(removeButton('Remove bridge secret', () => confirmSetting(
-    'Remove Session bridge secret?', 'Session bridge requests will stop being accepted after restart.', 'Remove secret',
-    () => saveInstallation('channels', {action: 'options', sessionCredential: null}),
-  )));
+  if (canManageHost && sessionCredentialSet) actions.push(removeButton('Remove bridge secret', () => removeSetting(() => saveInstallation('channels', {action: 'options', sessionCredential: null}))));
   const fields = [settingField('artifactBaseUrl', 'Shared preview URL', {type: 'url', value: artifactBaseUrl, wide: true})];
   if (canManageHost) fields.push(settingField('sessionCredential', 'Session bridge secret', {
       type: 'password', placeholder: sessionCredentialSet ? 'Secret saved' : 'Optional', wide: true,
@@ -373,10 +366,7 @@ function editChannelOptions() {
 
 function editSearch() {
   const actions = [];
-  if (installation.connections.tools.searchKeySet) actions.push(removeButton('Remove key', () => confirmSetting(
-    'Remove Brave Search key?', 'Flock will stop using this key after restart.', 'Remove key',
-    () => saveInstallation('tools', {action: 'search', key: null}),
-  )));
+  if (installation.connections.tools.searchKeySet) actions.push(removeButton('Remove key', () => removeSetting(() => saveInstallation('tools', {action: 'search', key: null}))));
   const form = buildForm([
     settingField('key', 'Brave Search API key', {type: 'password', required: true, wide: true}),
   ], 'Save key', ({key}) => saveInstallation('tools', {action: 'search', key: key.trim()}), actions);
@@ -396,18 +386,14 @@ function editMcp(entry = {}) {
   const editing = Boolean(entry.id);
   const list = entriesList(mcpServers, (server) => server.url, {
     edit: editMcp,
-    remove: (server) => confirmSetting(`Remove ${server.id}?`, 'This connection will be removed after restart.', 'Remove server',
-      () => saveInstallation('tools', {action: 'removeMcp', id: server.id})),
+    remove: (server) => removeSetting(() => saveInstallation('tools', {action: 'removeMcp', id: server.id})),
     status: registeredEntry,
   });
   const name = settingField('id', 'Connection name', {required: true, value: entry.id});
   if (editing) name.querySelector('input').readOnly = true;
   const actions = [];
   if (editing) actions.push(cancelEditButton(() => editMcp()));
-  if (entry.tokenSet) actions.push(removeButton('Remove token', () => confirmSetting(
-    'Remove access token?', `Flock will connect to ${entry.id} without this token after restart.`, 'Remove token',
-    () => saveInstallation('tools', {action: 'saveMcp', id: entry.id, url: entry.url, token: null}),
-  )));
+  if (entry.tokenSet) actions.push(removeButton('Remove token', () => removeSetting(() => saveInstallation('tools', {action: 'saveMcp', id: entry.id, url: entry.url, token: null}))));
   const form = buildForm([
     name,
     settingField('url', 'Server URL', {type: 'url', required: true, value: entry.url}),
@@ -430,8 +416,7 @@ function editSkill(entry = {}) {
   const editing = Boolean(entry.id);
   const list = entriesList(skills, (skill) => skill.path, {
     edit: editSkill,
-    remove: (skill) => confirmSetting(`Remove ${skill.id}?`, 'This skill will leave the shared catalog after restart.', 'Remove skill',
-      () => saveInstallation('tools', {action: 'removeSkill', id: skill.id})),
+    remove: (skill) => removeSetting(() => saveInstallation('tools', {action: 'removeSkill', id: skill.id})),
     status: (skill) => skill.available === false
       ? {checked: false, failedLabel: 'Folder unavailable'} : registeredEntry(skill),
   });

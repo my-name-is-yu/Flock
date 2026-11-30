@@ -763,7 +763,7 @@ void responseContract() {
     const auto& learningSchema = completion.at("properties").at("learnings");
     // The Run is named in event.task.resultRunId and checked when the learnings are merged, so the schema stays the same
     // for every task and the tool definitions can be reused from the prompt cache.
-    check(completion.at("required") == Json::array({"report"}) && learningSchema.at("maxItems") == 12 &&
+    check(completion.at("required") == Json::array({"report"}) && !learningSchema.contains("maxItems") &&
               learningSchema.at("items").at("properties").at("text").at("maxLength") == 1000 &&
               !learningSchema.at("items").at("properties").at("runId").contains("enum") &&
               toolParameters(completeRequest, "complete") == completion &&

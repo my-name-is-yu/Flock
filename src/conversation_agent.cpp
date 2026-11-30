@@ -178,9 +178,6 @@ std::string modelFailureReply(ModelErrorCode code, bool ja) {
     if (code == ModelErrorCode::authentication_required)
         return ja ? "ChatGPTへのサインインが必要です。Flockの設定からサインインしてください。"
                   : "This Flock needs a ChatGPT sign-in. Open Flock settings and sign in to ChatGPT.";
-    if (code == ModelErrorCode::unsupported_reasoning_effort)
-        return ja ? "このモデルは選択された推論レベルに対応していません。Botの設定で別のレベルか「Model default」を選んでください。"
-                  : "This model doesn’t support the selected reasoning effort. Choose another effort or Model default in Bot settings.";
     if (code == ModelErrorCode::image_rejected)
         return ja ? "添付画像を読み込めませんでした。別の画像に差し替えるか、画像を外して、メッセージを送り直してください。"
                   : "I couldn’t read an attached image. Replace it or remove it, then send your message again.";
@@ -1363,6 +1360,8 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         const auto entry = conversationCheckpoints.find(id);
         if (entry == conversationCheckpoints.end()) return true;
         const auto& checkpoint = entry->second;
+        bool effortFallback = false;
+        Json rejected;
         Transaction transaction(database.db);
         const auto* completedCalls = std::get_if<std::vector<ModelCall>>(&checkpoint.outcome);
         const bool ownsTurnQueue = conversationTurns.isNextTurn(id);
@@ -1392,6 +1391,13 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                     database.exec("UPDATE conversation_turns SET reserved_attempt=? WHERE message_id=?", {repair, id});
                     database.exec("DELETE FROM conversation_retries WHERE message_id=?", {id});
                 }
+                // An effort the model rejects falls back to the model default once, and the person can undo the change.
+                effortFallback = error.code == ModelErrorCode::unsupported_reasoning_effort && botSetup &&
+                                 !message.routing.at("config").value("reasoningEffort", "").empty() &&
+                                 !database
+                                      .query("SELECT 1 FROM conversation_model_failures WHERE message_id=? AND reason=?",
+                                             {id, modelFailureReason(error.code)})
+                                      .next();
                 if (checkpoint.attempt)
                     database.exec(
                         "INSERT INTO conversation_model_failures(attempt_id,message_id,step,reason,repair_attempt_id)"
@@ -1400,13 +1406,28 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                 if (!repair) {
                     if (error.retryFrom)
                         conversationTurns.deferConversation(id, *error.retryFrom);
-                    else
+                    else if (effortFallback) {
+                        rejected = message.routing.at("config");
+                        database.exec("UPDATE messages SET routing=json_remove(routing,'$.config.reasoningEffort') WHERE id=?", {id});
+                        message.routing["config"].erase("reasoningEffort");
+                        conversationTurns.deferConversation(id, clock());
+                    } else
                         conversationTurns.finishTurn(message, modelFailureReply(error.code, ja), nullptr, ConversationReplyRoute::error);
                 }
             }
         }
         transaction.commit();
         conversationCheckpoints.erase(entry);
+        // Clear the Bot's effort only while it still has the model and effort that were rejected.
+        const auto live = effortFallback ? botSetup.liveIntake(intake, message.bot, message.text) : std::nullopt;
+        if (live && live->config.value("model", "") == rejected.value("model", "") &&
+            live->config.value("reasoningEffort", "") == rejected.value("reasoningEffort", "")) {
+            try {
+                botSetup.apply(message.bot, "effort-default:" + std::to_string(id), {{"reasoningEffort", ""}}, Json::array(), clock(), 0,
+                               id);
+            } catch (const std::exception&) {
+            }
+        }
         return hasDecision;
     };
     if (!persistModelCheckpoint()) return;

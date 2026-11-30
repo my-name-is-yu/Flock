@@ -55,7 +55,7 @@ async function exercise() {
 }
 
 function fixturesUx() {
-  window.__settingsUx = { disconnectCalls: [], remoteCalls: [], remoteMachine: null, failRule: false };
+  window.__settingsUx = { disconnectCalls: [], remoteCalls: [], installationCalls: [], remoteMachine: null, failRule: false };
   const state = window.__settingsUx;
   const remoteUrl = 'http://100.64.0.2:4173/mcp/flock';
   const installation = {
@@ -99,6 +99,12 @@ function fixturesUx() {
       });
     }
     if (path === '/api/settings/installation') return Response.json(installation);
+    if (path === '/api/settings/installation/tools' && options.method === 'POST') {
+      const request = JSON.parse(options.body);
+      state.installationCalls.push(request);
+      if (request.action === 'removeSkill') installation.connections.tools.skills = [];
+      return Response.json({ ok: true });
+    }
     if (path === '/api/settings/rule' && options.method === 'POST' && state.failRule) {
       return Response.json({ error: 'failed' }, { status: 500 });
     }
@@ -236,6 +242,16 @@ async function exerciseUx() {
   await verifyCancelEdit($('integrations'), 'Local computers', 'Save computer', 'Add computer');
   await verifyCancelEdit($('tools'), 'MCP servers', 'Save server', 'Add server');
   await verifyCancelEdit($('tools'), 'Skills', 'Save skill', 'Add skill');
+
+  // 5. Removing a setting takes one action.
+  const skills = [...$('tools').querySelectorAll('.settings-row')].find((el) => el.textContent.includes('Skills'));
+  skills.querySelector('button').click();
+  await waitFor(() => $('installation-editor').open && btn($('installation-editor'), 'Remove'), 'Could not open the Skills editor');
+  btn($('installation-editor'), 'Remove').click();
+  await waitFor(() => window.__settingsUx.installationCalls.length === 1 && !$('installation-editor').open,
+    'Removing a skill asked for confirmation or did not submit');
+  check(window.__settingsUx.installationCalls[0].action === 'removeSkill' && window.__settingsUx.installationCalls[0].id === 'write',
+    'Remove submitted the wrong skill');
 }
 
 const page = (await readAsset('/settings.html')).replace('<script type="module" src="/settings.js"></script>', () => `

@@ -2083,14 +2083,15 @@ void sessionLearningsDropProtectedAndOversizedItems() {
 
     f.model.onResult = [](const ModelInput& input) {
         Json learnings = Json::array();
-        for (std::size_t tool = 0; tool <= limits::memory::maxLearnings; ++tool)
+        for (std::size_t tool = 0; tool < 13; ++tool)
             learnings.push_back({{"text", "The project uses tool " + std::to_string(tool) + "."}, {"runId", input.learningRunId}});
         return completeWithLearnings(input, std::move(learnings));
     };
     const auto second = requestLearningTask(f, "Check the installed build tools");
     settleLearningTask(f, second, "Confirmed Bash, CMake, Ninja and Chrome.");
-    check(learnedNotices(f).size() == 1 && Memory(*f.store).memory(localOwner, "alpha", "read_memory", Json::object()).at("version") == 1,
-          "the runtime accepted an out-of-contract number of learnings");
+    const auto remembered = Memory(*f.store).memory(localOwner, "alpha", "read_memory", Json::object()).at("content").get<std::string>();
+    check(learnedNotices(f).size() == 2 && remembered.find("tool 12.") != remembered.npos,
+          "the runtime refused learnings past a fixed count");
 }
 
 void fullMemoryConsolidatesOnlySupersededLearnings() {

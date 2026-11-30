@@ -75,9 +75,7 @@ std::string writeSection(const LearnedSection& section, const std::vector<std::s
 }
 
 Json safeTaskLearnings(const Json& proposed, const SecretRedactor& scrub) {
-    if (!proposed.is_array() || proposed.size() > limits::memory::maxLearnings)
-        return Json::array(
-            {{{"notSaved", "Provide learnings as an array of at most " + std::to_string(limits::memory::maxLearnings) + " items"}}});
+    if (!proposed.is_array()) return Json::array({{{"notSaved", "Provide learnings as an array"}}});
     auto safe = Json::array();
     // An unsafe learning keeps its place with only the reason, so its text is never stored.
     for (const auto& item : proposed) {
