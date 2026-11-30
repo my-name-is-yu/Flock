@@ -23,13 +23,8 @@ public:
         : database(database), secretStorage(secretStorage), sessionParticipations(sessionParticipations), taskRecords(taskRecords),
           taskRunReports(taskRunReports) {}
 
-    bool persistPending(Id message);
-    void forgetPending(Id message);
-    void recordPendingRuns(const SessionTarget&);
     void persist(Id message, const SessionSendReceipt&, std::optional<Seconds> interruptAt = {});
     void saveResult(std::string_view bot, Id message, int step, Json result);
-    // Receipts of sends whose turn has not finished, by message.
-    std::map<Id, SessionSendReceipt> pending;
 private:
     bool recordRun(Id message, const SessionSendReceipt&, std::optional<Seconds> interruptAt = {});
 

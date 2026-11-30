@@ -282,22 +282,6 @@ SessionSendOutcome sessionSendOutcome(const SessionTarget& target, Delivery deli
 }
 }
 
-bool SessionSendReceipts::persistPending(Id message) {
-    const auto receipt = pending.find(message);
-    if (receipt == pending.end()) return false;
-    persist(message, receipt->second);
-    return true;
-}
-
-void SessionSendReceipts::forgetPending(Id message) {
-    pending.erase(message);
-}
-
-void SessionSendReceipts::recordPendingRuns(const SessionTarget& target) {
-    for (const auto& [source, receipt] : pending)
-        if (receipt.target == target) recordRun(source, receipt);
-}
-
 bool SessionSendReceipts::recordRun(Id message, const SessionSendReceipt& receipt, std::optional<Seconds> interruptAt) {
     const auto& target = receipt.target;
     const auto& outcome = receipt.outcome;
@@ -606,9 +590,7 @@ std::optional<CallOutcome> SessionMessageStorage::prepareSessionSend(SessionSend
     auto row = database.query("SELECT effect FROM conversation_steps WHERE message_id=? AND step=? AND result IS NULL", {id, send.step});
     if (!row.next()) return stop;
     if (!row.string(0).empty()) {
-        if (const auto receipt = receipts.pending.find(id); receipt != receipts.pending.end()) {
-            receipts.persist(id, receipt->second);
-        } else if (field(row.json(0), "sendState") == "prepared") {
+        if (field(row.json(0), "sendState") == "prepared") {
             saveSessionSendStep(send, {{"ok", false}, {"delivery", "not_accepted"}, {"error", "The T3 Session message was not sent."}});
         } else {
             receipts.saveResult(message.bot, id, send.step,
@@ -618,7 +600,6 @@ std::optional<CallOutcome> SessionMessageStorage::prepareSessionSend(SessionSend
                                  {"attachments", row.json(0).value("attachments", Json::array())}});
         }
         transaction.commit();
-        receipts.pending.erase(id);
         return advance;
     }
     try {
@@ -802,19 +783,13 @@ void SessionMessageStorage::deliverSessionSend(SessionSend& send) {
     } catch (const std::exception&) {
         receipt.detail = "Could not confirm delivery to T3";
     }
+    // If this write fails, the retried step reports an unknown delivery and the Bot checks the Session.
     std::lock_guard lock(database.mutex);
-    // If SQLite is busy, retry the receipt write without repeating the T3 send.
-    const auto checkpoint = receipts.pending
-                                .insert_or_assign(message.id, SessionSendReceipt{message.bot, send.target, std::move(send.title),
-                                                                                 sessionSendOutcome(send.target, std::move(receipt)),
-                                                                                 send.step, send.savedTaskId, send.savedActionId,
-                                                                                 send.command.actionId, !send.fixesPullRequest(),
-                                                                                 !send.attachmentRefs.empty(), send.wakeOnEnd})
-                                .first;
     Transaction transaction(database.db);
-    receipts.persist(message.id, checkpoint->second);
+    receipts.persist(message.id, {message.bot, send.target, std::move(send.title), sessionSendOutcome(send.target, std::move(receipt)),
+                                  send.step, send.savedTaskId, send.savedActionId, send.command.actionId, !send.fixesPullRequest(),
+                                  !send.attachmentRefs.empty(), send.wakeOnEnd});
     transaction.commit();
-    receipts.pending.erase(checkpoint);
 }
 
 CallOutcome SessionMessageStorage::sendSessionMessage(const conversation::Message& message, int step, const Decision& decision,

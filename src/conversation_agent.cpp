@@ -1077,7 +1077,6 @@ void ConversationTurns::finishTurn(const Message& message, std::optional<std::st
     using enum ConversationReplyRoute;
     if (!text && !allowsSilentFinish(message)) throw ToolError("This turn requires a reply");
     auto woken = wokenTask(message);
-    const bool pendingReceipt = sessionSendReceipts.persistPending(message.id);
     if (route == session_access || route == access || route == channel_access || route == bot_paused) {
         auto pending = database.query(R"SQL(
 SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
@@ -1132,7 +1131,6 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
                       {replyId, int{replyId.is_null()}, message.id});
         database.exec("DELETE FROM conversation_retries WHERE message_id=?", {message.id});
         turnResults.discardUnpersisted(message.id);
-        if (pendingReceipt) sessionSendReceipts.forgetPending(message.id);
     };
     if (!text) {
         if (message.channelScope.empty()) {

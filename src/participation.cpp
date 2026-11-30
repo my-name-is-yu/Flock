@@ -614,11 +614,6 @@ WHERE (? OR p.person_id=?) AND p.bot_id=? AND p.thread_id=? AND (?='' OR p.envir
     if ((message && message <= stoppedThrough) || current == "removed" || (current == "left" && exit == SessionExit::left))
         return {id, stoppedThrough};
 
-    // A send may have returned a receipt before its transaction hit SQLite contention.
-    // Include that Run in the same stop transaction even if the conversation step is retried later.
-    const SessionTarget stoppedTarget{environment, target.threadId};
-    sessionSendReceipts.recordPendingRuns(stoppedTarget);
-
     // The journal ID identifies this stop and fences out all previously admitted turns.
     const auto state = exit == SessionExit::removed ? "removed" : "left";
     const auto cutoff = database.writeJournal({.bot = bot, .kind = JournalKind::session_participation_stop, .time = policyApprovals.now()},

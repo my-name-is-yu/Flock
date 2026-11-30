@@ -64,7 +64,7 @@ struct Store::Impl {
     ConversationTurns conversationTurns{database,    attachments,          botLifecycle,      channelStorage,        gitStorage,
                                         permissions, journalStorage,       modelCalls,        secretStorage,         taskRecords,
                                         waitStorage, conversationMessages, channelDeliveries, sessionParticipations, channelConnectors,
-                                        turnResults, sessionSendReceipts};
+                                        turnResults};
     TurnRunner turnRunner{database,
                           attachments,
                           automationStorage,
@@ -144,8 +144,7 @@ struct Store::Impl {
                                                             conversationTurns,  conversationMessages,
                                                             turnResults,        sessionMessageStorage,
                                                             botLifecycle,       taskOperations,
-                                                            policyApprovals,    sessionParticipations,
-                                                            sessionSendReceipts};
+                                                            policyApprovals,    sessionParticipations};
     SessionReadStorage sessionReadStorage{database,          secretStorage,  sessionParticipations, permissions, conversationMessages,
                                           channelConnectors, policyApprovals};
     BotSetupStorage botSetup{store, database, secretStorage, std::move(options.saveBotSetup), std::move(options.botSetupCatalog)};
