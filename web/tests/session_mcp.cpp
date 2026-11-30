@@ -4,6 +4,7 @@
 #include "flock/web_conversation_intake.hpp"
 #include "http_session_fixture.hpp"
 #include "../../tests/fake_git.hpp"
+#include "../../tests/task_fixture.hpp"
 #include "flock/decision_errors.hpp"
 #include "flock/identity.hpp"
 #include "flock/tasks.hpp"
@@ -636,8 +637,8 @@ void sessionInvitations() {
 
         ModelTurn decide(const ModelInput& input) override {
             if (!input.event.contains("sessionWake") && !input.event.contains("sessionInvitation")) return decideSession(input);
-            for (const auto* tool : {"write_memory", "revert_memory_edit", "request_bot_change", "create_schedule", "answer_task_question",
-                                     "withdraw_task_question", "workspace_write_file", "mcp_call_tool", "git_open_pr", "git_comment"})
+            for (const auto* tool : {"write_memory", "revert_memory_edit", "request_bot_change", "create_schedule",
+                                     "workspace_write_file", "mcp_call_tool", "git_open_pr", "git_comment"})
                 check(std::ranges::find(input.tools, tool) == input.tools.end(),
                       "The invited Bot inherited the Session requester's authority");
             for (const auto* tool : {"expand_context", "check_environment_readiness", "workspace_read_file", "mcp_read_resource"})
@@ -682,7 +683,7 @@ void sessionInvitations() {
             }
             if (event.at("text") == "Rejoin the Session") return reply();
             if (event.at("text") == "Open my Bot settings") {
-                for (const auto* tool : {"write_memory", "request_bot_change", "answer_task_question", "git_open_pr"})
+                for (const auto* tool : {"write_memory", "request_bot_change", "answer_session_question", "git_open_pr"})
                     check(std::ranges::find(input.tools, tool) != input.tools.end(), "The person's reply lost their conversational tools");
                 check(!input.gitReadOnly, "The person's reply inherited the invited Bot's Git restrictions");
                 if (steps.empty()) {
@@ -1068,7 +1069,7 @@ void stopSelectedTaskAndConsultation() {
                 if (steps.empty()) return {{{"start_task", {{"request", request}}, "Start work"}}};
                 return {{{"reply", {{"text", "Started."}}, "Finish the conversation turn"}}};
             }
-            return {{{"delegate", {{"instruction", "Check staging."}, {"doneWhen", "Staging is checked."}}, "Run the task"}}};
+            return {{{"no_reply", Json::object(), "Nothing to add"}}};
         }
     } model;
     TemporaryDirectory dir;
@@ -1083,25 +1084,23 @@ void stopSelectedTaskAndConsultation() {
     Mcp mcp(*server, token);
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; },
                     {.peers = [](std::string_view) { return std::vector{peer("triage")}; }});
-    auto blockingIntake = peer("triage").intake;
-    blockingIntake.request = "Hold the peer's project slot.";
-    const auto blocker = TaskIntake(store).submit(blockingIntake);
+    const auto unrelated = test::saveTask(store, "triage", "Unrelated work.", {test::runningSession("env-1", "other", "unrelated-run")});
     const auto start = [&](const char* key, const char* text) -> Id {
         mcp.call("flock_ask", {{"bot", "release"}, {"threadId", "thread"}, {"requestId", key}, {"text", text}}).at("structuredContent");
         runtime.runConversations();
-        return TaskList(store).tasks("release").front().task.id;
+        return TaskList(store).tasks("release").front().id;
     };
     const auto selected = start("queued-task", "Work in the selected Session.");
     tick(runtime, 4);
-    check(Tasks(store).task(selected).task.activeRun.value().ref.runId == "queued-task" &&
-              Tasks(store).task(blocker).task.state == TaskState::running,
-          "The task did not queue in the selected Session");
+    check(Tasks(store).task(selected).sessions.at(0).runId == "queued-task", "The task did not queue in the selected Session");
     const auto stopped = mcp.call("flock_stop", {{"bot", "release"}, {"threadId", "thread"}}).at("structuredContent");
     tick(runtime, 4);
     check(stopped.at("cancelled") == 1 && stopped.at("stoppedChildSessions") == 0 &&
               t3.cancellations == std::vector<std::string>{"queued-task"} && t3.interrupts.empty() &&
-              Tasks(store).task(selected).task.state == TaskState::cancelled && Tasks(store).task(blocker).task.state == TaskState::running,
-          "Stop left queued work runnable, or touched an unrelated Run");
+              Tasks(store).task(selected).state == TaskState::cancelled && Tasks(store).task(unrelated).open(),
+          "Stop left queued work runnable, or touched an unrelated Run: " + stopped.dump() + " state " +
+              std::string(Tasks(store).task(selected).displayState()) + " cancellations " + std::to_string(t3.cancellations.size()) +
+              " interrupts " + std::to_string(t3.interrupts.size()));
 }
 
 void sessionAsks(std::string_view fixtureUrl, const std::filesystem::path& credentials) {
@@ -1450,11 +1449,10 @@ void stopChildSessions(std::string_view fixtureUrl, const std::filesystem::path&
     const auto child = start("release", "lineage-parent", "matching-child");
     tick(*runtime, 3);
     const auto launching = Tasks(*db).task(child);
-    check(launching.task.state == TaskState::running && launching.task.activeRun.value().ref.threadId == "lineage-child-1",
-          "Child launch did not assign a Run in its own Session: " + taskJson(launching).at("wait").dump());
-    const auto beforeLaunch = start("release", "lineage-parent", "queued-child", "Start another child Session.");
-    tick(*runtime, 4);
-    check(Tasks(*db).task(beforeLaunch).task.state == TaskState::queued, "The second child task did not wait for the project slot");
+    check(launching.open() && launching.sessions.at(0).threadId == "lineage-child-1",
+          "Child launch did not assign a Run in its own Session: " + Json(launching.sessions.size()).dump());
+    const auto second = start("release", "lineage-parent", "second-child", "Start another child Session.");
+    tick(*runtime, 3);
     const auto otherOrigin = start("release", "lineage-unrelated", "unrelated-origin");
     const auto otherBot = start("triage", "lineage-parent", "unrelated-bot");
     const Json stop{{"bot", "release"}, {"threadId", "lineage-parent"}};
@@ -1462,10 +1460,10 @@ void stopChildSessions(std::string_view fixtureUrl, const std::filesystem::path&
     check(stopped.at("structuredContent").at("stoppedChildSessions") == 2 &&
               stopped.at("content").at(0).at("text").get<std::string>().find("2 child Sessions.") != std::string::npos &&
               Mcp(*server, token).call("flock_stop", stop) == stopped,
-          "Stop did not report the exact child cancellation once");
-    check(Tasks(*db).task(child).task.state == TaskState::cancelling && Tasks(*db).task(otherOrigin).task.state == TaskState::queued &&
-              Tasks(*db).task(otherBot).task.state == TaskState::queued && interrupts().empty(),
-          "Stop targeted unrelated tasks or failed to durably admit the cancellation");
+          "Stop did not report the exact child cancellation once: " + stopped.dump());
+    check(Tasks(*db).task(child).state == TaskState::cancelled && Tasks(*db).task(second).state == TaskState::cancelled &&
+              Tasks(*db).task(otherOrigin).open() && Tasks(*db).task(otherBot).open() && interrupts().empty(),
+          "Stop targeted unrelated tasks or failed to durably cancel the child tasks");
 
     // Restart before the cancellation worker ever sees the stopped task.
     runtime.reset();
@@ -1474,13 +1472,11 @@ void stopChildSessions(std::string_view fixtureUrl, const std::filesystem::path&
     server = startWeb(*db, 0, cb);
     runtime = std::make_unique<Runtime>(*db, model, *t3, soul, options);
     tick(*runtime, 3);
-    check(Tasks(*db).task(child).task.state == TaskState::cancelled && Tasks(*db).task(beforeLaunch).task.state == TaskState::cancelled &&
-              Tasks(*db).task(otherOrigin).task.state != TaskState::cancelled &&
-              Tasks(*db).task(otherOrigin).task.state != TaskState::cancelling &&
-              Tasks(*db).task(otherBot).task.state == TaskState::queued &&
-              interrupts() == Json::array({{{"threadId", "lineage-child-1"}, {"runId", "root"}}}) &&
+    const auto childRuns = interrupts();
+    check(Tasks(*db).task(otherOrigin).open() && Tasks(*db).task(otherBot).open() && childRuns.size() == 2 &&
+              childRuns.at(0).at("threadId") == "lineage-child-1" && childRuns.at(1).at("threadId") == "lineage-child-2" &&
               Mcp(*server, token).call("flock_stop", stop) == stopped,
-          "Restart did not settle precisely the child's Run, or the origin Session was interrupted");
+          "Restart did not settle precisely the children's Runs, or the origin Session was interrupted: " + childRuns.dump());
     Mcp(*server, token)
         .call("flock_ask",
               {{"bot", "release"}, {"threadId", "lineage-parent"}, {"requestId", "return-without-child"}, {"text", "Confirm reactivation"}})
@@ -1489,7 +1485,7 @@ void stopChildSessions(std::string_view fixtureUrl, const std::filesystem::path&
     const auto stoppedAgain = Mcp(*server, token).call("flock_stop", stop);
     check(stoppedAgain.at("structuredContent").at("stoppedChildSessions") == 0 &&
               Mcp(*server, token).call("flock_stop", stop) == stoppedAgain &&
-              interrupts() == Json::array({{{"threadId", "lineage-child-1"}, {"runId", "root"}}}),
+              interrupts() == childRuns,
           "A later stop counted or repeated the previous participation's child cancellation");
 }
 }

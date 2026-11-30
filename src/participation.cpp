@@ -672,7 +672,7 @@ WHERE t.status IN ('paused','policy_waiting') AND (
                                      ConversationReplyRoute::session_access);
     // Tasks started from the ended Session stop with it, and so do their Runs.
     auto children = database.query((stopCascade + R"SQL(
-SELECT DISTINCT t.id FROM stopping s JOIN session_participations p ON p.id=s.id
+SELECT DISTINCT t.id,p.id FROM stopping s JOIN session_participations p ON p.id=s.id
 JOIN tasks t ON t.bot_id=p.bot_id
 JOIN messages m ON m.id=t.source_message_id AND m.bot_id=p.bot_id AND m.person_id=p.person_id
 WHERE t.origin_environment_id=p.environment_id AND t.origin_thread_id=p.thread_id AND t.state='open'
@@ -680,11 +680,18 @@ ORDER BY t.id
 )SQL")
                                        .c_str(),
                                    {id, cutoff});
-    std::vector<Id> cancellations;
-    while (children.next()) cancellations.push_back(children.number(0));
-    for (const auto taskId : cancellations) {
+    std::vector<std::pair<Id, Id>> cancellations;
+    while (children.next()) cancellations.emplace_back(children.number(0), children.number(1));
+    for (const auto [taskId, participant] : cancellations) {
         auto task = taskRecords.load(taskId);
-        taskRecords.cancel(task, "The T3 Session participation has ended.");
+        const auto cancelled = taskRecords.cancel(task, "The T3 Session participation has ended.");
+        // The stop result counts tasks that ran in Sessions of their own as the child Sessions it stopped.
+        database.exec(R"SQL(
+UPDATE journal SET session_participation_id=?1,session_stop_id=?2 WHERE id=?3 AND EXISTS (
+ SELECT 1 FROM task_sessions x JOIN tasks t ON t.id=x.task_id
+ WHERE x.task_id=?4 AND x.run_id<>'' AND NOT (x.environment_id=t.origin_environment_id AND x.thread_id=t.origin_thread_id))
+)SQL",
+                      {participant, cutoff, cancelled, taskId});
         taskRecords.stopRuns(taskId, std::nullopt, cutoff);
     }
     // Work the Bot sent into the ended Session is no longer watched.
@@ -801,7 +808,7 @@ SELECT state,count(*) FROM session_queue_cancellations WHERE stop_id=?2 AND part
             result.pending = rows.number(1);
     }
     auto children = database.query((stopCascade + R"SQL(
-SELECT count(*) FROM journal WHERE kind='cancel_requested'
+SELECT count(*) FROM journal WHERE kind='cancelled'
  AND session_stop_id=?2 AND session_participation_id IN stopping
 )SQL")
                                        .c_str(),
