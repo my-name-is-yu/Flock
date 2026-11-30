@@ -94,8 +94,8 @@ const std::vector<std::string>& gitTools();
 bool isGitTool(std::string_view tool);
 std::string_view gitOperation(const Decision&);
 void appendReadOnlyGitTools(std::vector<std::string>& tools);
-void appendGitNotificationTools(const Json& event, std::vector<std::string>& tools);
-bool gitNotificationToolAllowed(const Decision&, const Json& event);
+void appendGitNotificationTools(std::vector<std::string>& tools);
+bool gitNotificationTool(std::string_view name);
 Json gitToolSchema(std::string_view tool, bool readOnly = false);
 
 }

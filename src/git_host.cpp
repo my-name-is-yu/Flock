@@ -408,9 +408,15 @@ Json GitStorage::gitConversationTool(GitHost* host, const conversation::Message&
         if (message.routing.contains("gitEvent")) {
             const auto& webhook = message.routing.at("gitEvent");
             const auto owner = webhook.at("taskId").get<Id>();
-            if ((call.args.contains("taskId") && call.args.at("taskId") != owner) || field(call.args, "host") != field(webhook, "host") ||
-                field(call.args, "repo") != field(webhook, "repo") || !gitNotificationToolAllowed(call, webhook))
-                throw Conflict("Git notification tools must use the watched target");
+            const auto watched = [&] {
+                if (field(call.args, "host") == field(webhook, "host") && field(call.args, "repo") == field(webhook, "repo")) return true;
+                std::lock_guard lock(database.mutex);
+                return std::ranges::any_of(watchedPullRequests(message), [&](const Json& pr) {
+                    return field(pr, "host") == field(call.args, "host") && field(pr, "repo") == field(call.args, "repo");
+                });
+            };
+            if ((call.args.contains("taskId") && call.args.at("taskId") != owner) || !gitNotificationTool(call.tool) || !watched())
+                throw Conflict("Git notification tools must use a watched repository");
             call.args["taskId"] = owner;
         }
         return gitTool(*host, message.bot, field(message.routing, "environmentId"), field(message.routing, "projectId"), call, key,

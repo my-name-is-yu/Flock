@@ -1281,7 +1281,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
     const bool web = manages && !channel;
     auto tools = notification ? std::vector<std::string>{"reply", "read_tool_result"} : turnTools;
     if (gitHost && notification) {
-        appendGitNotificationTools(message.routing.at("gitEvent"), tools);
+        appendGitNotificationTools(tools);
     } else if (gitHost && web) {
         if (message.botOrigin)
             appendReadOnlyGitTools(tools);
