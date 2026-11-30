@@ -27,8 +27,7 @@ function fixtures() {
     sessions: [{ state: 'running', name: 'T3 Session' }],
   };
   const approval = {
-    botId: 'release', botName: 'Release', itemKind: 'policy_approval', itemId: 203, waitId: 203, taskId: 23,
-    targetRevision: 1, targetGeneration: 5, action: 'repository.pr', target: 'team/guide',
+    botId: 'release', botName: 'Release', itemKind: 'policy_approval', itemId: 203, taskId: 23, action: 'repository.pr', target: 'team/guide',
     requestTitle: 'repository.pr · team/guide', prompt: JSON.stringify(['git_update_pr', { prNumber: 42 }]),
     status: 'pending', canDecide: true, canSaveRule: false,
   };

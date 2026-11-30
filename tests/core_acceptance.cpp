@@ -90,7 +90,6 @@ struct SimulatedT3 : T3 {
     std::vector<Excerpt> historyPages;
     std::function<void()> beforeRead;
     std::function<void()> beforeAttachmentAuthorization;
-    std::function<RunEvidence(const RunRef&, std::string_view)> recoverEvidence;
     std::vector<RunRef> interruptedRuns;
     std::map<std::string, std::vector<T3Project>, std::less<>> projectsByEnvironment;
     std::function<void()> onPreflight;
@@ -166,9 +165,6 @@ struct SimulatedT3 : T3 {
     Observation observe(const std::string&, const Json&, const RunRef& ref) override {
         ++polls;
         return runs.at(ref.runId);
-    }
-    RunEvidence readRunEvidence(const std::string& env, const Json& config, const RunRef& ref, std::string_view status) override {
-        return recoverEvidence ? recoverEvidence(ref, status) : T3::readRunEvidence(env, config, ref, status);
     }
     InterruptOutcome interrupt(const std::string&, const Json&, const RunRef& ref) override {
         check(runs.contains(ref.runId), "interrupted unrelated Run");
@@ -551,8 +547,7 @@ void supervisedLaunchWaitsForApproval() {
               "a supervised launch started or saved a task before approval");
         const auto& item = items.at(0);
         Inbox(*f.store).decideInbox(localOwner,
-                                    {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("waitId"), item.at("taskId"),
-                                     item.at("targetRevision"), item.at("targetGeneration")},
+                                    {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("taskId")},
                                     decision);
         f.runtime->runConversations();
         const bool allowed = std::string_view(decision) == "allow_once";

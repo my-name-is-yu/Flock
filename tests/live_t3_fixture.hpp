@@ -1,6 +1,8 @@
 #pragma once
 
-#include "flock/task_control.hpp"
+#include "flock/conversation_intake.hpp"
+#include "flock/intake.hpp"
+#include "flock/task_list.hpp"
 #include "flock/task_history.hpp"
 #include "flock/model_error.hpp"
 #include "flock/person.hpp"
@@ -31,13 +33,28 @@ inline constexpr auto sameQuestion =
 
 inline constexpr auto smokeReport = "Flock live T3 smoke complete";
 
-// Tasks never call a model, so any call is a failure of the fixture.
+// Plays the Bot for live T3 cases: start the requested work, answer every Session question with main,
+// and complete the task with the Session's report.
 class TestModel final : public Model {
 public:
     unsigned calls = 0;
-    ModelTurn decide(const ModelInput&) override {
+    ModelTurn decide(const ModelInput& input) override {
         ++calls;
-        throw ModelError("The live T3 fixture does not expect model calls", false);
+        if (!input.event.value("turn", Json::array()).empty()) return {{{"reply", {{"text", "Done."}}, "Live fixture"}}, {}};
+        if (!input.event.contains("sessionWake"))
+            return {{{"start_task", {{"request", input.event.at("text")}}, "Live fixture"}}, {}};
+        const auto& task = input.event.at("task");
+        for (const auto& session : task.at("sessions"))
+            if (session.contains("question")) {
+                Json answers = Json::object();
+                for (const auto& field : session.at("question").at("fields")) answers[field.at("id").get<std::string>()] = "main";
+                return {{{"answer_session_question", {{"taskId", task.at("taskId")}, {"answers", answers}}, "Live fixture"}}, {}};
+            }
+        if (task.at("running").get<bool>()) return {{{"no_reply", Json::object(), "Live fixture"}}, {}};
+        std::string report;
+        for (const auto& session : task.at("sessions"))
+            if (session.contains("report")) report = session.at("report").at("excerpt");
+        return {{{"complete_task", {{"taskId", task.at("taskId")}, {"report", report}}, "Live fixture"}}, {}};
     }
 };
 
@@ -81,7 +98,12 @@ inline constexpr std::string_view t3Scenarios[] = {"smoke",
                                                    "profile-short",
                                                    "profile-long"};
 
-inline Id submit(Store& store, std::string_view environmentId, std::string_view projectId, std::string_view scenario,
+inline Runtime fixtureRuntime(Store& store, Model& model, T3& t3) {
+    return Runtime(store, model, t3, [](std::string_view) { return std::string("Validate the acceptance fixture"); });
+}
+
+// Sends the case to the acceptance Bot, which starts it as a task.
+inline Id submit(Store& store, T3& t3, std::string_view environmentId, std::string_view projectId, std::string_view scenario,
                  std::string_view providerId = {}, std::string_view model = {}) {
     if (std::ranges::find(t3Scenarios, scenario) == std::ranges::end(t3Scenarios))
         throw Conflict("Unknown T3 fixture case: " + std::string(scenario));
@@ -92,33 +114,32 @@ inline Id submit(Store& store, std::string_view environmentId, std::string_view 
     }
     if (scenario == "question" || scenario == "ambiguous-question") config["session"]["interactionMode"] = "plan";
     if (const auto* mode = std::getenv("FLOCK_ACCEPTANCE_RUNTIME_MODE")) config["session"]["runtimeMode"] = mode;
-    return TaskIntake(store).submit({"acceptance", caseInstruction(scenario), std::string(environmentId), std::string(projectId), config});
+    const auto request = caseInstruction(scenario);
+    ConversationIntake(store).receive(localOwner, {"acceptance", request, std::string(environmentId), std::string(projectId), config},
+                                      "live-" + std::string(scenario) + "-" + std::to_string(unixTime()), request);
+    TestModel bot;
+    auto runtime = fixtureRuntime(store, bot, t3);
+    runtime.runConversations();
+    const auto tasks = TaskList(store).tasks("acceptance", 0, 1);
+    if (tasks.empty()) throw Conflict("The acceptance Bot did not start the case");
+    return tasks.front().id;
 }
 
 inline int pump(Store& store, T3& t3, Id id, std::string_view targetState) {
     using namespace std::chrono_literals;
     TestModel model;
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string("Validate the acceptance fixture"); });
+    auto runtime = fixtureRuntime(store, model, t3);
     std::string previous;
     const auto end = std::chrono::steady_clock::now() + 5min;
     do {
-        const auto task = taskJson(Tasks(store).task(id));
-        const auto state = task.at("state").get<std::string>();
+        const auto task = Tasks(store).task(id);
+        const auto state = task.displayState();
         if (previous != state) {
-            std::cout << state << " ";
-            if (!task.at("activeRun").is_null()) std::cout << task.at("activeRun").dump();
-            if (!task.at("wait").is_null()) std::cout << task.at("wait").dump();
-            std::cout << std::endl;
+            std::cout << state << " " << taskJson(task).at("sessions").dump() << std::endl;
             previous = state;
         }
         if (state == targetState) return 0;
-        const auto reason = state == "waiting" ? task.at("wait").value("reason", "") : std::string{};
-        if (reason == "user_question") {
-            // The fixture's person always targets main.
-            TaskControl(store).operate(localOwner, TaskTarget::from(Tasks(store).task(id).task, task.at("wait").at("id")), "answer",
-                                       {{"text", "main"}});
-        } else if ((state == "waiting" && reason != "t3_input") || state == "completed" || state == "cancelled")
-            return 3;
+        if (state == "completed" || state == "cancelled") return 3;
         runtime.tick();
         std::this_thread::sleep_for(250ms);
     } while (std::chrono::steady_clock::now() < end);

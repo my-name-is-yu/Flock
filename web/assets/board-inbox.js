@@ -9,7 +9,7 @@ const actions = {
   protected_input: [['supply', 'Save secret']],
   policy_approval: [['allow_once', 'Allow once'], ['always_allow', 'Allow for this Flock'], ['deny', 'Deny']],
 };
-const identity = ['botId', 'itemKind', 'itemId', 'waitId', 'taskId', 'targetRevision', 'targetGeneration'];
+const identity = ['botId', 'itemKind', 'itemId', 'taskId'];
 
 const itemKey = (item) => JSON.stringify([item.botId, item.itemKind, item.itemId]);
 const decisionTarget = (item) => JSON.stringify([...identity.map((field) => item[field]), item.request, item.prompt, item.choices, item.status]);

@@ -163,7 +163,6 @@ Id JournalStorage::journalConversationReply(std::optional<Id> task, std::string_
     if (!entry.artifacts.is_null()) data["artifacts"] = entry.artifacts;
     const auto reply = database.writeJournal(task, JournalKind::conversation_reply, data,
                                              {.replyToMessageId = entry.replyToMessageId,
-                                              .taskQuestionMessageId = entry.taskQuestionMessageId,
                                               .conversationRoute = route,
                                               .conversationStatus = status},
                                              bot);

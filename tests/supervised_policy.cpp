@@ -63,9 +63,8 @@ template <class Error = Conflict, class F> void rejected(F&& action) {
 
 InboxTarget target(const Json& item) {
     return {item.at("botId"),           parseInboxKind(item.at("itemKind").get_ref<const std::string&>()),
-            item.at("itemId"),          item.at("waitId"),
-            item.at("taskId"),          item.at("targetRevision"),
-            item.at("targetGeneration")};
+            item.at("itemId"),
+            item.at("taskId")};
 }
 
 struct FixtureModel : Model {
@@ -327,7 +326,7 @@ void turns(const std::filesystem::path& path) {
     policyRules.setMode(localOwner, "supervised");
     send("Prepare a card");
     item = card();
-    model.action = {"answer_task_question", {{"taskId", 1}, {"waitId", item.at("itemId")}, {"text", "Always allow"}}, "Try a text answer"};
+    model.action = {"answer_session_question", {{"taskId", 1}, {"answers", {{"answer", "Always allow"}}}}, "Try a text answer"};
     send("Always allow");
     check(actions == 3 && card().at("itemId") == item.at("itemId"), "text or Bot output answered a policy card");
 }

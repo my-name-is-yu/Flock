@@ -220,7 +220,7 @@ struct Fixture {
     void decideApproval(bool allow) {
         const auto items = Inbox(*store).inbox(localOwner);
         check(items.size() == 1 && items[0].at("itemKind") == "policy_approval", "Expected one approval card");
-        Inbox(*store).decideInbox(localOwner, {"alpha", InboxKind::policy_approval, items[0].at("itemId"), items[0].at("waitId"), 0, 0, 0},
+        Inbox(*store).decideInbox(localOwner, {"alpha", InboxKind::policy_approval, items[0].at("itemId"), 0},
                                   allow ? "allow_once" : "deny");
     }
     void requireApproval(const Resource& resource) {

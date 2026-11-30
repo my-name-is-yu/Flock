@@ -127,27 +127,5 @@ private:
     }
 };
 
-inline RunRef decodeRunRef(const Json& data, const RecordDecoder& row) {
-    return {row.get<std::string>(data, "threadId"), row.get<std::string>(data, "runId"), row.get<std::string>(data, "link"),
-            row.optional<std::string>(data, "gatewayEnvironmentId").value_or("")};
-}
 
-inline RunAssignment decodeRunAssignment(const Json& data, const RecordDecoder& row) {
-    return {row.get<std::string>(data, "ownerBotId"), row.get<std::string>(data, "projectId"), row.nullable<Id>(data, "revisionId")};
-}
-
-inline AssignedRun decodeAssignedRun(const Json& data, const RecordDecoder& row) {
-    return {decodeRunRef(data, row), row.get<std::string>(data, "environmentId"), decodeRunAssignment(data, row)};
-}
-
-inline std::optional<RunAssignment> decodeOptionalRunAssignment(const Json& data, const RecordDecoder& row) {
-    if (!data.contains("ownerBotId") && !data.contains("projectId") && !data.contains("revisionId")) return std::nullopt;
-    return decodeRunAssignment(data, row);
-}
-
-inline void encodeRunAssignment(Json& data, const RunAssignment& assignment) {
-    data["ownerBotId"] = assignment.ownerBotId;
-    data["projectId"] = assignment.projectId;
-    data["revisionId"] = assignment.revisionId ? Json(*assignment.revisionId) : Json(nullptr);
-}
 }

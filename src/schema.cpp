@@ -33,14 +33,11 @@ CREATE INDEX task_sessions_thread ON task_sessions(environment_id,thread_id) WHE
 CREATE TABLE journal(
   id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id),
   time INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, conversation_bot_id TEXT,
-  wait_id INTEGER, wait_reason TEXT, user_answer_conversation INTEGER CHECK(user_answer_conversation IN (0,1)),
-  task_question_message_id INTEGER REFERENCES journal(id),
-  action_id TEXT, run_environment_id TEXT, run_thread_id TEXT, run_id TEXT, run_gateway_id TEXT,
-  result_run_id TEXT, run_status TEXT, revision_id INTEGER, stop_requested INTEGER CHECK(stop_requested IN (0,1)),
-  message_id INTEGER, instruction_step INTEGER,
+  run_environment_id TEXT, run_thread_id TEXT, run_id TEXT, run_gateway_id TEXT,
+  result_run_id TEXT, run_status TEXT, message_id INTEGER,
   git_event_id TEXT, operation_id TEXT,
   reply_to_message_id INTEGER, conversation_route TEXT, conversation_status TEXT,
-  session_participation_id INTEGER, session_stop_id INTEGER, feedback_event_id INTEGER,
+  session_participation_id INTEGER, session_stop_id INTEGER,
   CHECK(task_id IS NOT NULL OR conversation_bot_id IS NOT NULL));
 CREATE INDEX journal_task ON journal(task_id,id);
 CREATE UNIQUE INDEX bot_setup_operation ON journal(operation_id) WHERE kind='bot_setup_updated';
@@ -61,7 +58,6 @@ CREATE TABLE session_read_refs(
   UNIQUE(bot,kind,environment,thread,payload));
 CREATE INDEX journal_session_changes ON journal(id,task_id) WHERE kind IN ('completed','cancelled');
 CREATE INDEX journal_pr_followup ON journal(task_id,operation_id,git_event_id) WHERE kind='git_pr_followup_requested';
-CREATE INDEX journal_tool_feedback ON journal(task_id,feedback_event_id,id) WHERE kind='tool_error';
 
 CREATE TABLE web_identity_required(id INTEGER PRIMARY KEY CHECK(id=1));
 CREATE TABLE policy_settings(id INTEGER PRIMARY KEY CHECK(id=1),mode TEXT NOT NULL CHECK(mode IN ('full','supervised')), revision INTEGER NOT NULL);
@@ -72,10 +68,9 @@ CREATE TABLE policy_approvals(
  id INTEGER PRIMARY KEY, operation TEXT NOT NULL UNIQUE, bot TEXT NOT NULL,
  action TEXT NOT NULL,target TEXT NOT NULL,fingerprint TEXT NOT NULL,preview TEXT NOT NULL,
  scope TEXT NOT NULL, requester TEXT NOT NULL, anchor INTEGER NOT NULL, turn INTEGER NOT NULL,
- task INTEGER NOT NULL, revision INTEGER NOT NULL,generation INTEGER NOT NULL,
+ task INTEGER NOT NULL,
  created_at INTEGER NOT NULL,expires_at INTEGER,mode_revision INTEGER NOT NULL,
- status TEXT NOT NULL DEFAULT 'pending',
- wait_id INTEGER NOT NULL DEFAULT 0, card_generation INTEGER NOT NULL, resume_state TEXT NOT NULL DEFAULT ''
+ status TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE INDEX policy_pending ON policy_approvals(status,bot);
 CREATE INDEX policy_denied ON policy_approvals(bot,scope,action,target,status);
@@ -316,10 +311,9 @@ CREATE INDEX git_events_repo ON git_webhook_events(host,repo);
 
 CREATE TABLE inbox_decisions(
     id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, item_kind TEXT NOT NULL, item_id INTEGER NOT NULL,
-    wait_id INTEGER NOT NULL, task_id INTEGER REFERENCES tasks(id),
-    target_revision INTEGER NOT NULL, target_generation INTEGER NOT NULL,
+    task_id INTEGER REFERENCES tasks(id),
     decided_by TEXT NOT NULL, decided_at INTEGER NOT NULL, decision TEXT NOT NULL,
-    UNIQUE(bot_id,item_kind,item_id,wait_id));
+    UNIQUE(bot_id,item_kind,item_id));
 CREATE INDEX inbox_decisions_by_bot ON inbox_decisions(bot_id,id);
 
 

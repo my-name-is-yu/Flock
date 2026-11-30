@@ -30,10 +30,7 @@ Json key(const InboxTarget& item) {
     return {{"botId", item.botId},
             {"itemKind", inboxKindName(item.itemKind)},
             {"itemId", item.itemId},
-            {"waitId", item.waitId},
-            {"taskId", item.taskId},
-            {"targetRevision", item.targetRevision},
-            {"targetGeneration", item.targetGeneration}};
+            {"taskId", item.taskId}};
 }
 
 std::string title(std::string_view request) {
@@ -136,7 +133,7 @@ Json InboxStorage::inbox(const Person& actor, std::string_view bot) const {
         };
         const auto addProtectedInput = [&](InboxKind kind, Id requestId, std::string_view label, const std::string& request,
                                            std::string prompt, Id message, Id createdAt = 0) {
-            add({id, kind, requestId, 0, 0, 0, 0},
+            add({id, kind, requestId, 0},
                 {{"requestTitle", request.empty() ? std::string(label) : title(request)},
                  {"request", request},
                  {"prompt", std::move(prompt)}},
@@ -162,13 +159,11 @@ void InboxDecisions::record(const Person& actor, const InboxTarget& target, std:
     secretStorage.redactor(target.botId).requirePublic(actor.id);
     const auto now = unixTime();
     database.exec(R"SQL(
-INSERT INTO inbox_decisions(bot_id,item_kind,item_id,wait_id,task_id,target_revision,target_generation,
-                            decided_by,decided_at,decision)
-VALUES(?,?,?,?,?,?,?,?,?,?)
+INSERT INTO inbox_decisions(bot_id,item_kind,item_id,task_id,decided_by,decided_at,decision)
+VALUES(?,?,?,?,?,?,?)
 )SQL",
-                  {target.botId, inboxKindName(target.itemKind), target.itemId, target.waitId,
-                   target.taskId ? Json(target.taskId) : Json(nullptr), target.targetRevision, target.targetGeneration, actor.id, now,
-                   decision});
+                  {target.botId, inboxKindName(target.itemKind), target.itemId, target.taskId ? Json(target.taskId) : Json(nullptr),
+                   actor.id, now, decision});
     if (target.taskId) {
         auto entry = key(target);
         entry.update(Json{{"decidedBy", actor.id}, {"decidedAt", now}, {"decision", decision}});
@@ -183,8 +178,7 @@ Json InboxStorage::decisionHistory(const Person& actor, std::string_view bot) co
     for (const auto& id : visibleBoardBots(actor, bot)) {
         // Join what was decided on, so History can say what each response was about.
         auto rows = database.query(R"SQL(
-SELECT d.id,d.item_kind,d.item_id,d.wait_id,coalesce(d.task_id,0),d.target_revision,d.target_generation,
-       d.decided_by,d.decided_at,d.decision,
+SELECT d.id,d.item_kind,d.item_id,coalesce(d.task_id,0),d.decided_by,d.decided_at,d.decision,
        coalesce(nullif(t.request,''),m.text,''),
        coalesce(a.action,''),coalesce(a.target,'')
 FROM inbox_decisions d
@@ -200,18 +194,17 @@ WHERE d.bot_id=? ORDER BY d.id DESC LIMIT 100
                                    {id});
         const auto scrub = secretStorage.redactor(id);
         while (rows.next()) {
-            auto row =
-                key({id, parseInboxKind(rows.string(1)), rows.number(2), rows.number(3), rows.number(4), rows.number(5), rows.number(6)});
-            const auto decidedBy = rows.string(7);
+            auto row = key({id, parseInboxKind(rows.string(1)), rows.number(2), rows.number(3)});
+            const auto decidedBy = rows.string(4);
             row.update(Json{{"id", rows.number(0)},
                             {"decidedBy", scrub.text(decidedBy)},
                             {"decidedByYou", decidedBy == actor.id},
-                            {"decidedAt", rows.number(8)},
-                            {"decision", rows.string(9)},
+                            {"decidedAt", rows.number(5)},
+                            {"decision", rows.string(6)},
                             {"botName", id},
-                            {"requestTitle", title(scrub.text(rows.string(10)))},
-                            {"action", rows.string(11)},
-                            {"target", scrub.text(rows.string(12))}});
+                            {"requestTitle", title(scrub.text(rows.string(7)))},
+                            {"action", rows.string(8)},
+                            {"target", scrub.text(rows.string(9))}});
             result.push_back(std::move(row));
         }
     }
@@ -238,7 +231,7 @@ void InboxStorage::decideInbox(const Person& actor, const InboxTarget& item, std
     if (kind == policy_approval) {
         policyApprovals.decidePolicyApproval(actor, item, decision);
     } else if (kind == protected_input) {
-        if (item.waitId || item.taskId || item.targetRevision || item.targetGeneration) throw RequestChanged{};
+        if (item.taskId) throw RequestChanged{};
         policy_storage::fulfillSecret(database, policy, secretStorage, inboxDecisions, actor, item.botId, item.itemId, textInput("value"));
     } else {
         throw std::invalid_argument("Invalid inbox decision");

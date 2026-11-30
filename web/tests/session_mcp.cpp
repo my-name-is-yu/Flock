@@ -768,8 +768,8 @@ void sessionInvitations() {
     check(approval.at("botId") == "triage" && approval.at("conversationEventId") == first.at("messageId"),
           "The invited Bot's send did not ask the Session requester for approval");
     Inbox(store).decideInbox(bob,
-                             {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"), approval.at("waitId"),
-                              approval.at("taskId"), approval.at("targetRevision"), approval.at("targetGeneration")},
+                             {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"),
+                              approval.at("taskId")},
                              "allow_once");
     runtime->runConversations();
     check(t3.sends.size() == 1 && t3.sends.front().ownerBotId == "triage" && t3.sends.front().target.threadId == "thread" &&
@@ -1011,8 +1011,7 @@ void slowProbeAndStoppedApproval() {
     bool unavailable = false;
     try {
         Inbox(store).decideInbox(localOwner,
-                                 {card.at("botId"), InboxKind::policy_approval, card.at("itemId"), card.at("waitId"), card.at("taskId"),
-                                  card.at("targetRevision"), card.at("targetGeneration")},
+                                 {card.at("botId"), InboxKind::policy_approval, card.at("itemId"), card.at("taskId")},
                                  "allow_once");
     } catch (const DecisionUnavailable&) {
         unavailable = true;
@@ -1204,8 +1203,8 @@ void sessionAsks(std::string_view fixtureUrl, const std::filesystem::path& crede
     check(sends().empty() && approval.at("status") == "pending" && approval.at("conversationEventId") == anchor,
           "Supervised ask did not wait for the asking person's approval");
     Inbox(*db).decideInbox(bob,
-                           {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"), approval.at("waitId"),
-                            approval.at("taskId"), approval.at("targetRevision"), approval.at("targetGeneration")},
+                           {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"),
+                            approval.at("taskId")},
                            "allow_once");
     runtime->runConversations();
     const auto wire = sends();

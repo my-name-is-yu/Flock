@@ -19,69 +19,34 @@ struct RunRef;
 class Store;
 
 enum class JournalKind {
-    waiting,
-    user_answer,
-    send_started,
     report,
-    run_settled,
-    interrupt_requested,
-    instruction_accepted,
     instruction_delivered,
-    task_revision,
     git_pr_followup_requested,
     conversation_message,
     conversation_handoff,
     conversation_reply,
     memory_learned,
     completed,
-    cancel_requested,
     cancelled,
-    tool_error,
-    decision,
-    blocker_cleared,
-    blocker_recorded,
     bot_setup_undone,
     bot_setup_updated,
-    cancelling,
-    delivery_superseded,
-    delivery_unconfirmed,
     git_mutation,
     git_webhook,
     inbox_decision,
-    interrupt_settled,
     memory_remembered,
-    policy_action_closed,
     policy_approval,
     policy_denied,
-    question_withdrawn,
-    replanning,
-    request,
-    run_id_pending,
-    run_started,
-    session_answered,
-    answer_delivery_unconfirmed,
-    session_destination_changed,
-    session_lineage_unavailable,
     session_participation_stop,
-    session_question,
-    session_question_closed,
-    task_contract_changed,
-    wait_closed,
     resource_used,
 };
 
 struct JournalKeys {
-    std::optional<Id> waitId, revisionId;
-    std::optional<std::string_view> waitReason;
-    std::optional<bool> answerInConversation, stopRequested;
     const RunRef* run = nullptr;
-    std::optional<std::string_view> environmentId, resultRunId, status, actionId;
+    std::optional<std::string_view> environmentId, resultRunId, status;
     std::optional<Id> messageId;
-    std::optional<int> instructionStep;
     std::optional<std::string_view> gitEventId, operationId;
-    std::optional<Id> replyToMessageId, taskQuestionMessageId;
+    std::optional<Id> replyToMessageId;
     std::optional<std::string_view> conversationRoute, conversationStatus;
-    std::optional<Id> sessionParticipationId, sessionStopId, feedbackEventId;
 };
 
 class StorageError : public std::runtime_error {

@@ -292,14 +292,6 @@ WHERE id=? AND task_id=?
                    session.link, taskSessionStatusName(session.status), sessionData(session), session.id, task});
 }
 
-std::optional<std::pair<Id, Id>> TaskRecords::sessionByThread(std::string_view environment, std::string_view thread) const {
-    if (thread.empty()) return std::nullopt;
-    auto row = database.query("SELECT task_id,id FROM task_sessions WHERE environment_id=? AND thread_id=? ORDER BY id DESC LIMIT 1",
-                              {environment, thread});
-    if (!row.next()) return std::nullopt;
-    return std::pair{row.number(0), row.number(1)};
-}
-
 void TaskRecords::recordRun(Id task, const TaskSession& session) {
     if (session.threadId.empty() || session.runId.empty()) return;
     database.exec("INSERT OR IGNORE INTO runs(task_id,session_id,environment_id,thread_id,run_id,link) VALUES(?,?,?,?,?,?)",

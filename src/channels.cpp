@@ -672,7 +672,7 @@ WHERE d.state IN ('pending','unknown') AND next_attempt<=? ORDER BY d.rowid LIMI
                 if (!used) {
                     const auto requester = policyApprovals.policyOrigin(conversationMessages.load(source));
                     const auto gate =
-                        policyApprovals.approveAction({bot, requester.scope, requester.requester, requester.anchor, 0, 0, 0, 0, true},
+                        policyApprovals.approveAction({bot, requester.scope, requester.requester, requester.anchor, 0, 0, true},
                                                       {Action::channel_post, target, true}, approval, payload, policyApprovals.now());
                     if (gate == ApprovalGate::waiting) {
                         database.exec("UPDATE channel_deliveries SET next_attempt=? WHERE id=?", {unixTime() + 5, key});

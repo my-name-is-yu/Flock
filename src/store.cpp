@@ -165,7 +165,7 @@ Conversations::ConversationChanges Conversations::conversationChangesSince(std::
 SELECT DISTINCT m.bot_id,m.id FROM journal j JOIN messages m ON m.id=CASE j.kind
   WHEN 'conversation_reply' THEN j.reply_to_message_id ELSE j.message_id END
 WHERE j.id>?1 AND j.id<=?2 AND (?3='' OR m.bot_id=?3)
-  AND j.kind IN ('conversation_reply','conversation_handoff','instruction_accepted','instruction_delivered')
+  AND j.kind IN ('conversation_reply','conversation_handoff','instruction_delivered')
 UNION ALL
 SELECT conversation_bot_id,json_extract(data,'$.eventId') FROM journal
 WHERE kind='bot_setup_undone' AND id>?1 AND id<=?2 AND (?3='' OR conversation_bot_id=?3)
@@ -208,16 +208,8 @@ FROM visible_bots b JOIN tasks t ON t.bot_id=b.bot JOIN journal j ON j.task_id=t
 WHERE j.conversation_bot_id IS NULL AND (
   (j.kind='report' AND (
     j.run_status IN ('failed','rolled_back')
-    OR ((j.run_status='interrupted' OR (
-           j.run_status='cancelled' AND j.stop_requested=0
-           AND length(j.run_id)>0 AND length(j.run_thread_id)>0
-        )) AND j.stop_requested IS NOT 1
-        AND NOT EXISTS (
-          SELECT 1 FROM journal stop
-          WHERE stop.task_id=j.task_id AND stop.id<j.id AND stop.kind='interrupt_requested'
-            AND (stop.run_environment_id,stop.run_thread_id,stop.run_id,stop.run_gateway_id)
-            IS (j.run_environment_id,j.run_thread_id,j.run_id,j.run_gateway_id)
-        ))
+    OR j.run_status='interrupted'
+    OR (j.run_status='cancelled' AND length(j.run_id)>0 AND length(j.run_thread_id)>0)
   ))
 )
 )
@@ -284,8 +276,7 @@ WITH visible AS NOT MATERIALIZED (
     AND (?3=0 OR kind IN ('conversation_reply','report','completed'))
     AND ((conversation_bot_id IS NOT NULL AND kind NOT IN ('git_webhook','session_participation_stop','bot_setup_undone'))
       OR (conversation_bot_id IS NULL
-        AND kind IN ('request','report','completed','cancelled')
-        AND (kind!='request' OR json_extract(data,'$.source') IS NOT 'conversation')))
+        AND kind IN ('report','completed','cancelled')))
 ), bot_page AS (
   SELECT id FROM visible WHERE conversation_bot_id=?1 ORDER BY id DESC LIMIT ?4
 ), page_ids AS MATERIALIZED (

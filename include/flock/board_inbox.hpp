@@ -15,7 +15,7 @@ InboxKind parseInboxKind(std::string_view);
 struct InboxTarget {
     std::string botId;
     InboxKind itemKind;
-    Id itemId, waitId, taskId, targetRevision, targetGeneration;
+    Id itemId, taskId;
     bool operator==(const InboxTarget&) const = default;
 };
 

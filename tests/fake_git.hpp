@@ -158,10 +158,7 @@ inline Json openArgs(std::string branch = "change", std::string repo = repoName)
 }
 
 inline InboxTarget target(const Json& row) {
-    return {row.at("botId"),           parseInboxKind(row.at("itemKind").get<std::string>()),
-            row.at("itemId"),          row.at("waitId"),
-            row.at("taskId"),          row.at("targetRevision"),
-            row.at("targetGeneration")};
+    return {row.at("botId"), parseInboxKind(row.at("itemKind").get<std::string>()), row.at("itemId"), row.at("taskId")};
 }
 
 inline unsigned historyCount(Store& store, Id task, std::string_view kind) {

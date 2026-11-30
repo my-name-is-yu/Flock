@@ -177,8 +177,8 @@ ConversationReplyStatus effectStatus(const Json& actions) {
     auto status = done;
     for (const auto& action : actions) {
         const auto effect = field(action, "effect");
-        if (effect == "replanning" || effect == "cancelling" || effect == "interrupt_requested") return stopping;
-        if (effect == "started" || effect == "accepted" || effect == "answered" || effect == "delivered") status = working;
+        if (effect == "interrupt_requested") return stopping;
+        if (effect == "started" || effect == "answered" || (effect == "sent" && action.contains("taskId"))) status = working;
     }
     return status;
 }

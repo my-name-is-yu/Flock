@@ -270,8 +270,8 @@ void sessionMessageWake(T3& t3, const std::filesystem::path& database, const std
     const auto item = Inbox(*store).inbox(localOwner).at(0);
     check(sends() == before && item.at("status") == "pending", "Supervised sent before approval");
     restart();
-    const InboxTarget approval{item.at("botId"),  InboxKind::policy_approval, item.at("itemId"),          item.at("waitId"),
-                               item.at("taskId"), item.at("targetRevision"),  item.at("targetGeneration")};
+    const InboxTarget approval{item.at("botId"),  InboxKind::policy_approval, item.at("itemId"),
+                               item.at("taskId")};
     Inbox(*store).decideInbox(localOwner, approval, "allow_once");
     runtime->runConversations();
     if (sends() != before + 1 || model.result.value("delivery", "") != "queued")
@@ -446,8 +446,7 @@ void sessionMessageWake(T3& t3, const std::filesystem::path& database, const std
         items, [](const Json& item) { return item.value("itemKind", "") == "policy_approval" && item.value("status", "") == "pending"; });
     check(sends() == before + 3 && card != items.end(), "The Slack send did not wait for policy approval");
     Inbox(*store).decideInbox(localOwner,
-                              {card->at("botId"), InboxKind::policy_approval, card->at("itemId"), card->at("waitId"), card->at("taskId"),
-                               card->at("targetRevision"), card->at("targetGeneration")},
+                              {card->at("botId"), InboxKind::policy_approval, card->at("itemId"), card->at("taskId")},
                               "allow_once");
     runtime->runConversations();
     check(sends() == before + 4, "The approved Slack send did not queue");

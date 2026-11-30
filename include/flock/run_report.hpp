@@ -12,10 +12,4 @@ struct RunEvidence {
     bool operator==(const RunEvidence&) const = default;
 };
 
-struct SettledRunReport {
-    AssignedRun run;
-    std::string resultRunId, status;
-    RunEvidence evidence;
-    bool stopRequested = false;
-};
 }

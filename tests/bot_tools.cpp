@@ -252,7 +252,7 @@ struct Fixture {
     }
     void approvePolicy(const Json& item) {
         check(item.at("itemKind") == "policy_approval", "Expected a policy approval");
-        Inbox(*store).decideInbox(owner, {"alpha", InboxKind::policy_approval, item.at("itemId"), item.at("waitId"), 0, 0, 0},
+        Inbox(*store).decideInbox(owner, {"alpha", InboxKind::policy_approval, item.at("itemId"), 0},
                                   "allow_once");
     }
     Json pendingApproval() {

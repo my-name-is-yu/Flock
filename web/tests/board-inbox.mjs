@@ -24,10 +24,8 @@ async function exercise(mountBoardInbox) {
   byId('composer-container').hidden = false;
 
   const prompt = '<img data-user-content> Supply the deploy token';
-  const secret = { botId: 'release', botName: 'Release', itemKind: 'protected_input', itemId: 3, waitId: 0, taskId: 0,
-    targetRevision: 0, targetGeneration: 0, requestTitle: 'Protected input', prompt, canDecide: true, conversationEventId: 18 };
-  const approval = { ...secret, itemKind: 'policy_approval', itemId: 10, waitId: 10, taskId: 1, targetRevision: 3,
-    targetGeneration: 4, status: 'pending', action: 'repository.pr', target: 'team/guide', canSaveRule: false,
+  const secret = { botId: 'release', botName: 'Release', itemKind: 'protected_input', itemId: 3, taskId: 0, requestTitle: 'Protected input', prompt, canDecide: true, conversationEventId: 18 };
+  const approval = { ...secret, itemKind: 'policy_approval', itemId: 10, taskId: 1, status: 'pending', action: 'repository.pr', target: 'team/guide', canSaveRule: false,
     requestTitle: 'repository.pr · team/guide', prompt: JSON.stringify(['git_update_pr', { prNumber: 42 }]) };
   const readOnly = { ...secret, itemId: 4, canDecide: false, prompt: 'Supply another value' };
   const docs = { ...secret, botId: 'docs', botName: 'Docs', itemId: 6, prompt: 'Supply the docs token' };
@@ -106,7 +104,7 @@ async function exercise(mountBoardInbox) {
   await settled();
   const [saved] = submissions();
   check(submissions().length === 1 && saved.decision === 'supply' && saved.data.value === 'token-1' &&
-    ['botId', 'itemKind', 'itemId', 'waitId', 'taskId', 'targetRevision', 'targetGeneration'].every(field => saved[field] === secret[field]),
+    ['botId', 'itemKind', 'itemId', 'taskId'].every(field => saved[field] === secret[field]),
     'Saving the secret changed its exact target or value');
   check(board.busy(secret) && button('Save secret').disabled, 'An in-flight secret could be submitted again');
   await browse(next);
@@ -223,8 +221,7 @@ async function exercise(mountBoardInbox) {
 function liveFixture() {
   const bot = { id: 'release', name: 'Release', model: 'demo', latestIncomingEventId: 0,
     presence: 'waiting', preview: 'Open a pull request' };
-  const approval = { botId: bot.id, botName: bot.name, itemKind: 'policy_approval', itemId: 2, taskId: 2, waitId: 2,
-    targetRevision: 1, targetGeneration: 1, action: 'repository.pr', target: 'team/guide',
+  const approval = { botId: bot.id, botName: bot.name, itemKind: 'policy_approval', itemId: 2, taskId: 2, action: 'repository.pr', target: 'team/guide',
     requestTitle: 'repository.pr · team/guide', conversationEventId: 4,
     prompt: JSON.stringify(['git_update_pr', {prNumber: 42, state: 'closed'}]), canDecide: true, canSaveRule: false, status: 'pending' };
   const limits = { messageBytes: 45, attachments: 1 };

@@ -84,9 +84,8 @@ Json row(const Json& rows, std::string_view key, const Json& value) {
 
 InboxTarget target(const Json& item) {
     return {item.at("botId"),           parseInboxKind(item.at("itemKind").get<std::string>()),
-            item.at("itemId"),          item.at("waitId"),
-            item.at("taskId"),          item.at("targetRevision"),
-            item.at("targetGeneration")};
+            item.at("itemId"),
+            item.at("taskId")};
 }
 
 InboxTarget pending(Store& store, InboxKind kind, std::string_view bot = {}) {

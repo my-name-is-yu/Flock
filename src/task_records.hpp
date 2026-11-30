@@ -42,7 +42,6 @@ public:
     TaskSession& addSession(TaskData&, TaskSession);
     void saveSession(Id task, const TaskSession&);
     // The task and Session that own a T3 thread, if a task started it.
-    std::optional<std::pair<Id, Id>> sessionByThread(std::string_view environment, std::string_view thread) const;
     void recordRun(Id task, const TaskSession&);
 
     Id recordInstruction(Id task, const TaskSession&, std::string_view text, Id messageId);

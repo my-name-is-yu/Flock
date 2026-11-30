@@ -490,10 +490,7 @@ void conversationRequestApproval(const std::filesystem::path& path) {
     Json decision{{"botId", item.at("botId")},
                   {"itemKind", item.at("itemKind")},
                   {"itemId", item.at("itemId")},
-                  {"waitId", item.at("waitId")},
                   {"taskId", item.at("taskId")},
-                  {"targetRevision", item.at("targetRevision")},
-                  {"targetGeneration", item.at("targetGeneration")},
                   {"decision", "always_allow"}};
     browser.post("/api/inbox/decide", decision, 403);
     check(browser.get("/api/inbox").at("items") == approvals && rules.rules().empty(),
@@ -1124,9 +1121,9 @@ void retryHistoryInvalidation(const std::filesystem::path& path) {
                 sqlite3_busy_timeout(db.get(), 2000);
                 std::string write;
                 for (const auto& [kind, time] : {std::pair{"instruction_delivered", "160"}, std::pair{"instruction_delivered", "200"}})
-                    write += "INSERT INTO journal(task_id,time,kind,data,message_id,instruction_step) VALUES(" + std::to_string(task) +
+                    write += "INSERT INTO journal(task_id,time,kind,data,message_id) VALUES(" + std::to_string(task) +
                              "," + time + ",'" + kind + "',json_object('messageId'," + std::to_string(message) + ",'step',1)," +
-                             std::to_string(message) + ",1);";
+                             std::to_string(message) + ");";
                 check(sqlite3_exec(db.get(), write.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK,
                       "could not record the historical delivery");
                 return true;
@@ -1184,9 +1181,9 @@ void retryOneBotProjection(const std::filesystem::path& path) {
     sqlite3_busy_timeout(db.get(), 2000);
     const auto event = [&](std::string_view kind) {
         return "(" + std::to_string(task) + ",CAST(strftime('%s','now') AS INTEGER),'" + std::string(kind) +
-               "',json_object('messageId'," + std::to_string(message) + ",'step',1)," + std::to_string(message) + ",1)";
+               "',json_object('messageId'," + std::to_string(message) + ",'step',1)," + std::to_string(message) + ")";
     };
-    const auto write = "INSERT INTO journal(task_id,time,kind,data,message_id,instruction_step) VALUES" + event("instruction_delivered");
+    const auto write = "INSERT INTO journal(task_id,time,kind,data,message_id) VALUES" + event("instruction_delivered");
     check(sqlite3_exec(db.get(), write.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK, "could not update historical message");
     ConversationIntake(writer).receive(localOwner, web.intake("triage", "unused"), "healthy", "Healthy Bot request");
     expectBot(triage, "triage");

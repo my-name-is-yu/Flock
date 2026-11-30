@@ -1377,9 +1377,7 @@ void destinationFollowupValidatesAndRedactsSourceReport() {
               approvals.front().at("prompt").get<std::string>().find(secret) == std::string::npos && f.t3.sent.size() == sentBefore,
           "the destination follow-up skipped its approval or exposed its synthetic secret");
     Inbox(*f.store).decideInbox(localOwner,
-                                {approvals.front().at("botId"), InboxKind::policy_approval, approvals.front().at("itemId"),
-                                 approvals.front().at("waitId"), approvals.front().at("taskId"), approvals.front().at("targetRevision"),
-                                 approvals.front().at("targetGeneration")},
+                                {approvals.front().at("botId"), InboxKind::policy_approval, approvals.front().at("itemId"), approvals.front().at("taskId")},
                                 "allow_once");
     f.runtime->runConversations();
     const auto& sent = f.t3.sent.back();
@@ -1602,8 +1600,7 @@ void ordinarySessionApprovalKeepsItsPayload() {
     f.restart();
     const auto& card = approvals.front();
     Inbox(*f.store).decideInbox(localOwner,
-                                {card.at("botId"), InboxKind::policy_approval, card.at("itemId"), card.at("waitId"), card.at("taskId"),
-                                 card.at("targetRevision"), card.at("targetGeneration")},
+                                {card.at("botId"), InboxKind::policy_approval, card.at("itemId"), card.at("taskId")},
                                 "allow_once");
     f.runtime->runConversations();
     check(f.t3.sent.size() == 1 && f.t3.sent.front().tool == CommandTool::message_session,
@@ -1665,8 +1662,7 @@ void deniedFreshSessionWaitsForTheBot() {
     check(items.size() == 1, "the fresh Session asked for no approval");
     const auto& item = items.front();
     Inbox(*f.store).decideInbox(localOwner,
-                                {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("waitId"), item.at("taskId"),
-                                 item.at("targetRevision"), item.at("targetGeneration")},
+                                {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("taskId")},
                                 "deny");
     f.runtime->runConversations();
     f.tick(4);

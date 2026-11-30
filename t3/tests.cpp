@@ -270,8 +270,8 @@ void sessionOriginLaunch(T3& t3, const std::filesystem::path& database, const st
         if (item.at("status") == "pending") approval = item;
     check(!approval.is_null() && launches().size() == before, "The linked launch bypassed Supervised approval");
     Inbox(store).decideInbox(member,
-                             {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"), approval.at("waitId"),
-                              approval.at("taskId"), approval.at("targetRevision"), approval.at("targetGeneration")},
+                             {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"),
+                              approval.at("taskId")},
                              "allow_once");
     for (int i = 0; i < 6 && launches().size() == before; ++i) runtime.runConversations();
     const auto attempts = launches();
@@ -571,12 +571,6 @@ int main(int argc, char** argv) {
                       observed.resultRunId == (later ? "later" : "root") && observed.report.empty() &&
                       observed.evidence == Availability::ReportUnavailable && !observed.detail.empty(),
                   "unreadable report erased settlement or its proven source");
-            fixture({{"reportReadFailure", nullptr}, {"waitFailure", true}});
-            const auto evidence =
-                restarted->readRunEvidence("env-1", launch.config, {run.threadId, observed.resultRunId, run.link}, observed.status);
-            check(evidence.availability == Availability::Available && evidence.report == (later ? "later report" : "root report"),
-                  "report recovery depended on another wait or read the wrong Run");
-            fixture({{"waitFailure", false}});
         }
         fixture({{"scenario", "settled"}, {"terminalStatus", "failed"}, {"reportReadFailure", "activity"}});
         observation = adapter->observe("env-1", launch.config, run);

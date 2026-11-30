@@ -1467,20 +1467,6 @@ public:
         }
     }
 
-    RunEvidence readRunEvidence(const std::string& environmentId, const Json& config, const RunRef& source,
-                                std::string_view status) override {
-        try {
-            const auto gateway = gatewayFor(environmentId, source.gatewayEnvironmentId);
-            auto connection = credential(gateway, config);
-            const auto origin = checkedUrl(connection.mcpUrl).origin;
-            Client client(std::move(connection), {}, targetRoute(environmentId, gateway));
-            if (auto problem = pinnedEvidenceProblem(client, config, source, status, origin)) return std::move(*problem);
-            return readTerminalEvidence(client, source, status);
-        } catch (const Failure& failure) {
-            return unavailableReport(failure);
-        }
-    }
-
     InterruptOutcome interrupt(const std::string& environmentId, const Json& config, const RunRef& run) override {
         return interruptRun(environmentId, config, run, false);
     }

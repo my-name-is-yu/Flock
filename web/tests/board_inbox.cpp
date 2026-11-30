@@ -57,9 +57,9 @@ void boardInboxEndpoints(const std::filesystem::path& path) {
     origin.erase("X-Flock-Action");
     Browser::checked(browser.client.Post("/api/inbox/decide", origin, supply.dump(), "application/json"), 403);
     auto stale = supply;
-    stale["targetGeneration"] = 1;
+    stale["taskId"] = 1;
     check(browser.post("/api/inbox/decide", stale, 409).at("error") == "request_changed", "HTTP did not report a changed target");
-    stale.erase("targetRevision");
+    stale.erase("taskId");
     browser.post("/api/inbox/decide", stale, 400);
     browser.client.set_default_headers({{"Authorization", "Bearer reader"}});
     access.setMember(owner, "release", "reader", false);

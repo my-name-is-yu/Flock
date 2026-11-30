@@ -77,10 +77,7 @@ void boardInboxRoutes(httplib::Server& server, Store& store, const WebCallbacks&
             const InboxTarget target{body.at("botId").get<std::string>(),
                                      kind,
                                      targetId(body, "itemId", 1),
-                                     targetId(body, "waitId"),
-                                     targetId(body, "taskId"),
-                                     targetId(body, "targetRevision"),
-                                     targetId(body, "targetGeneration")};
+                                     targetId(body, "taskId")};
             if (!validBotId(target.botId)) return error(res, 400, "invalid_bot");
             const auto actor = person(callbacks, req);
             const auto decision = body.at("decision").get<std::string>();

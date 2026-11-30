@@ -352,8 +352,7 @@ void supervised(Scenario& fixture) {
         for (const auto& item : pending())
             Inbox(fixture.store)
                 .decideInbox(localOwner,
-                             {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("waitId"), item.at("taskId"),
-                              item.at("targetRevision"), item.at("targetGeneration")},
+                             {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("taskId")},
                              "allow_once");
         fixture.runtime.runConversations();
     }

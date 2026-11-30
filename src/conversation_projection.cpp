@@ -49,7 +49,7 @@ Json omitted(const Json& entry) {
     const auto& tool = entry.at("tool").get_ref<const std::string&>();
     Json result{{"evidenceOmitted", true}};
     for (const auto* key :
-         {"ok", "notRun", "untrustedData", "accessRevoked", "unsupported", "cursorStale", "stale", "applied", "taskId", "waitId"}) {
+         {"ok", "notRun", "untrustedData", "accessRevoked", "unsupported", "cursorStale", "stale", "applied", "taskId"}) {
         const auto value = source.find(key);
         if (value != source.end() && (value->is_boolean() || value->is_number_integer())) result[key] = *value;
     }
