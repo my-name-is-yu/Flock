@@ -28,15 +28,19 @@ async function read() {
   return (await response.json()).system;
 }
 
-async function change(patch, status = 200) {
-  const response = await fetch(`${daemon.origin}/api/settings/installation/system`,{
+async function change(patch, status = 200, section = 'system') {
+  const response = await fetch(`${daemon.origin}/api/settings/installation/${section}`,{
     method: 'POST',
     headers: { Origin: daemon.origin, 'Content-Type': 'application/json', 'X-Flock-Action': '1' },
     body: JSON.stringify(patch),
     signal: AbortSignal.timeout(5000),
   });
-  assert.equal(response.status,status,await response.text());
+  const text = await response.text();
+  assert.equal(response.status,status,text);
+  return JSON.parse(text);
 }
+
+const startedAt = async () => (await (await fetch(`${daemon.origin}/api/settings/installation`,{ signal: AbortSignal.timeout(5000) })).json()).startedAt;
 
 try {
   occupied.listen(0,'127.0.0.1');
@@ -50,42 +54,50 @@ try {
 
   await change({ port: nextPort, remoteAddress: 'localhost' },409);
   assert.deepEqual(await read(),initial,'Invalid settings must not be applied in part');
-  await change({ port: nextPort });
+  const apply = (patch) => daemon.reloadAfter(() => change(patch));
+  const before = await startedAt();
+  let saved;
+  await daemon.reloadAfter(async () => { saved = await change({ port: nextPort }); });
+  assert.deepEqual(saved.reload,{ startedAt: before, port: nextPort },'A save must name the instance that took it and the port Flock tries');
+  assert.notEqual(await startedAt(),before,'Flock did not reload after the save');
   assert.deepEqual(await read(),{
     active: initial.active,
     saved: { port: nextPort, remoteAddress: null },
     next: { port: nextPort, remoteAddress: null },
     overrides: { port: false, remoteAddress: false },
     pending: { port: true, remoteAddress: false },
-  });
+  },'A busy port must leave the earlier port serving requests');
   assert.equal(statSync(systemSettingsFile).mode & 0o777,0o600);
 
-  await stop();
-  daemon = await start();
-  assert.deepEqual((await read()).active,{ port: initial.active.port, remoteAddress: null });
-  assert.deepEqual((await read()).pending,{ port: true, remoteAddress: false },'Busy port must stay pending while the earlier port serves requests');
-
-  await stop();
   const released = once(occupied,'close');
   occupied.close();
   await released;
-  daemon = await start();
+  const fallback = daemon.origin;
+  await daemon.reloadAfter(async () => { saved = await change({ remoteAddress: null }); });
+  assert.equal(`http://127.0.0.1:${saved.reload.port}`,fallback,'Another save must not move Flock');
+  assert.equal(daemon.origin,fallback,'Another save moved Flock');
+  assert.equal(await apply({ port: nextPort }),`http://127.0.0.1:${nextPort}`,'A saved port did not apply without a restart');
   const applied = await read();
   assert.deepEqual(applied.active,applied.saved);
   assert.deepEqual(applied.pending,{ port: false, remoteAddress: false });
-  await change({ port: null });
-  assert.deepEqual(await read(),{ ...applied, saved: { ...applied.saved, port: null }, next: { ...applied.next, port: null },
-    pending: { port: true, remoteAddress: false } },'Returning to an automatic port must stay pending until restart');
+  await apply({ port: null });
+  const automatic = await read();
+  assert.deepEqual(automatic.pending,{ port: false, remoteAddress: false },'Returning to an automatic port did not apply');
+  assert.equal(automatic.saved.port,null);
+  assert.equal(automatic.active.port,applied.active.port,'An automatic port moved Flock without need');
   await change({ port: applied.saved.port });
   assert.deepEqual(await read(),applied);
   for (const address of ['127.0.0.1','mini tailnet','']) await change({ remoteAddress: address },409);
-  await change({ remoteAddress: 'mini.example.ts.net' });
+  await apply({ remoteAddress: 'mini.example.ts.net' });
   const remote = await read();
-  assert.equal(remote.next.remoteAddress,'mini.example.ts.net');
-  assert.equal(remote.active.remoteAddress,null);
-  assert.equal(remote.pending.remoteAddress,true,'A new address for other computers must wait for restart');
-  await change({ remoteAddress: null });
+  assert.equal(remote.active.remoteAddress,'mini.example.ts.net','A new address for other computers did not apply');
+  assert.equal(remote.pending.remoteAddress,false);
+  await apply({ remoteAddress: null });
   assert.deepEqual(await read(),applied);
+
+  await daemon.reloadAfter(() => change({ action: 'search', key: 'fixture-search-key' },200,'tools'));
+  const installation = await (await fetch(`${daemon.origin}/api/settings/installation`,{ signal: AbortSignal.timeout(5000) })).json();
+  assert.ok(installation.connections.tools.searchKeySet && !installation.connections.tools.pending,'A saved search key did not apply without a restart');
 
   await stop();
   const savedSettings = JSON.parse(readFileSync(systemSettingsFile,'utf8'));
