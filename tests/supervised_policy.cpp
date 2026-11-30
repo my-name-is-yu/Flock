@@ -106,10 +106,10 @@ void rules(const std::filesystem::path& path) {
     Store store(path);
     Policy policy{store};
     PolicyRules policyRules{store};
-    const auto asks = {Action::repository_write, Action::repository_pr, Action::repository_review,  Action::repository_issues,
-                       Action::channel_post,     Action::email_send,    Action::environment_launch, Action::t3_send,
-                       Action::bot_create,       Action::bot_settings,  Action::automation_change,  Action::destructive_write,
-                       Action::secret_use,       Action::mcp_invoke};
+    const auto asks = {Action::repository_write, Action::repository_pr, Action::repository_review,    Action::repository_issues,
+                       Action::channel_post,     Action::email_send,    Action::environment_launch,   Action::t3_send,
+                       Action::bot_create,       Action::bot_settings,  Action::automation_change,    Action::destructive_write,
+                       Action::secret_use,       Action::mcp_invoke,    Action::installation_settings};
     for (const auto mode : {"full", "supervised"}) {
         policyRules.setMode(localOwner, mode);
         for (const auto action : asks)
@@ -618,6 +618,47 @@ void secrets(const std::filesystem::path& path) {
     rejected([&] { secretRequests.useSecret(task, secret, "other.example", "third", true, adapter); });
     check(uses == 2 && Inbox(store).inbox(requester).size() == 1, "secret destination did not gate subsequent use");
 }
+
+void installationSettings(const std::filesystem::path& path) {
+    auto applied = Json::array();
+    Store store(path, {.changeInstallationSettings = [&](const Person& actor, std::string_view section, const Json& change) {
+                    applied.push_back({{"actor", actor.id}, {"section", section}, {"change", change}});
+                    return Json{{"tools", {{"searchKeySet", true}}}};
+                }});
+    BotAccess{store}.setOwner(requester, "release");
+    SecretRequests secretRequests{store};
+    constexpr auto value = "SEARCH_FIXTURE_VALUE";
+    secretRequests.submitSecret(localOwner, "release", secretRequests.requestSecret("release", SecretRef{"search-key"}), value);
+    FixtureModel model;
+    Adapter adapter;
+    Runtime runtime(store, model, adapter, [](auto) { return std::string{}; });
+    const auto ask = [&](const Person& person, std::string_view id, std::string_view secret) {
+        model.action = {std::string(installationSettingsTool),
+                        {{"section", "tools"}, {"change", {{"action", "search"}, {"key", {{"secret", secret}}}}}},
+                        "Save the key"};
+        model.outcome = nullptr;
+        ConversationIntake(store).receive(person, intake, id, "Use my search key");
+        runtime.runConversations();
+        return model.outcome.is_null() ? Json() : model.outcome.at(0).at("result");
+    };
+    auto result = ask(localOwner, "admin", "search-key");
+    check(applied.size() == 1 && applied[0].at("actor") == localOwner.id && applied[0].at("change").at("key") == value &&
+              result.value("ok", false) && model.outcome.dump().find(value) == std::string::npos,
+          "An admin's request did not apply the stored secret without showing it");
+    result = ask(localOwner, "missing", "other-key");
+    check(applied.size() == 1 && !result.value("ok", true), "A secret the person never supplied reached the settings");
+    result = ask(requester, "owner", "search-key");
+    check(applied.size() == 1 && !result.value("ok", true), "A Bot owner who is not an admin changed installation settings");
+
+    PolicyRules{store}.setMode(localOwner, "supervised");
+    ask(localOwner, "supervised", "search-key");
+    const auto items = Inbox(store).inbox(localOwner);
+    check(applied.size() == 1 && items.size() == 1 && items.dump().find(value) == std::string::npos,
+          "Supervised mode applied an installation change without asking");
+    Inbox(store).decideInbox(localOwner, target(items.at(0)), "allow_once");
+    runtime.runConversations();
+    check(applied.size() == 2 && model.outcome.at(0).at("result").value("ok", false), "An approved installation change did not apply");
+}
 }
 
 int main() {
@@ -634,6 +675,7 @@ int main() {
         stopRequesterDecidesCurrentStopApproval(root / "stop-requester.db");
         secrets(root / "secrets.db");
         channel(root / "channel.db");
+        installationSettings(root / "installation.db");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         status = 1;

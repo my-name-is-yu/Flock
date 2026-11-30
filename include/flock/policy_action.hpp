@@ -40,7 +40,8 @@ enum class Action {
     t3_send,
     automation_change,
     email_send,
-    destructive_write
+    destructive_write,
+    installation_settings
 };
 enum class PolicyResult { allow, ask, deny };
 enum class RuleKind { allow, ask, never };

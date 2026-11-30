@@ -14,5 +14,6 @@ struct StoreOptions {
     MemorySeed memorySeed = {};
     SaveBotSetup saveBotSetup = {};
     std::function<Json()> botSetupCatalog = {};
+    ChangeInstallationSettings changeInstallationSettings = {};
 };
 }

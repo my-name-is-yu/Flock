@@ -147,7 +147,12 @@ struct Store::Impl {
                                                             policyApprovals,    sessionParticipations};
     SessionReadStorage sessionReadStorage{database,          secretStorage,  sessionParticipations, permissions, conversationMessages,
                                           channelConnectors, policyApprovals};
-    BotSetupStorage botSetup{store, database, secretStorage, std::move(options.saveBotSetup), std::move(options.botSetupCatalog)};
+    BotSetupStorage botSetup{store,
+                             database,
+                             secretStorage,
+                             std::move(options.saveBotSetup),
+                             std::move(options.botSetupCatalog),
+                             std::move(options.changeInstallationSettings)};
     Impl(Store&, std::filesystem::path path, StoreOptions);
 };
 

@@ -34,6 +34,7 @@ export const actionLabels = {
   'automation.change': 'Change automations',
   'email.send': 'Send email',
   'data.destructive_write': 'Make destructive changes',
+  'installation.settings': 'Change Flock settings',
 };
 export const actionLabel = (action) => Object.hasOwn(actionLabels, action) ? actionLabels[action] : action;
 
