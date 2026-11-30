@@ -81,7 +81,10 @@ Json safeTaskLearnings(const Json& proposed, const SecretRedactor& scrub) {
     auto safe = Json::array();
     // An unsafe learning keeps its place with only the reason, so its text is never stored.
     for (const auto& item : proposed) {
-        if (!item.is_object() || item.size() != (item.contains("replaces") ? 3 : 2) || field(item, "runId").empty())
+        if (item.is_object() && item.size() == 1 && item.contains("notSaved") && item.at("notSaved").is_string() &&
+            !scrub.containsProtected(item))
+            safe.push_back(item);
+        else if (!item.is_object() || item.size() != (item.contains("replaces") ? 3 : 2) || field(item, "runId").empty())
             safe.push_back({{"notSaved", "Each learning needs text, runId and an optional replaces"}});
         else if (scrub.containsProtected(item) || !safeLearningText(field(item, "text"), scrub) ||
                  (item.contains("replaces") && !safeLearningText(field(item, "replaces"), scrub)))
