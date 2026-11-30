@@ -137,9 +137,10 @@ WHERE entry.bot_id=? AND entry.id>?
     const auto scope = historyScope(message);
     if (scope.kind == HistoryScope::Kind::task) {
         eligible += R"SQL(  AND (entry.task_id=? OR (entry.kind IN ('conversation_message','conversation_reply') AND (entry.source_message_id=?
-    OR entry.source_message_id IN (SELECT id FROM messages WHERE bot_id=? AND json_extract(routing,'$.sessionWake.taskId')=?))))
+    OR entry.source_message_id IN (SELECT id FROM messages WHERE bot_id=? AND json_extract(routing,'$.sessionWake.taskId')=?)
+    OR entry.source_message_id IN (SELECT message_id FROM journal WHERE task_id=? AND kind='instruction_delivered'))))
 )SQL";
-        for (const Json& value : {Json(scope.taskId), Json(scope.sourceMessageId), Json(message.bot), Json(scope.taskId)})
+        for (const Json& value : {Json(scope.taskId), Json(scope.sourceMessageId), Json(message.bot), Json(scope.taskId), Json(scope.taskId)})
             filter.push_back(value);
     } else if (scope.kind == HistoryScope::Kind::session) {
         eligible += R"SQL(  AND entry.kind IN ('conversation_message','conversation_reply') AND entry.source_message_id IN (
@@ -265,6 +266,9 @@ Json ConversationContextStorage::contextTool(std::string_view tool, const Json& 
     const auto latest = compactions(bot, 0, 1);
     const Id boundary = latest.empty() ? 0 : latest.front().at("endMessageId").get<Id>();
     if (tool == "compact_conversation") {
+        // A wake sees only its own work, so a summary written there would drop the rest of the conversation.
+        if (historyScope(message).kind != HistoryScope::Kind::conversation)
+            throw Conflict("Compact the conversation from a person turn; a wake sees only its own work");
         const auto end = identifier(args, "endMessageId", true);
         const auto summary = secretStorage_.redactor(bot).text(conversation_storage::text(args, "summary", maxSummaryBytes, true));
         if (summary.size() > maxSummaryBytes || Json(summary).dump().size() > maxExpandedBytes)
