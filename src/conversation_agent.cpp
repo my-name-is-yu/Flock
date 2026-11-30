@@ -245,7 +245,7 @@ std::optional<TaskData> ConversationTurns::wokenTask(const Message& message) con
     if (wake == message.routing.end() || !wake->contains("taskId")) return std::nullopt;
     auto task = taskRecords.load(wake->at("taskId").get<Id>());
     if (task.botId != message.bot || task.state != TaskState::deciding || !task.actionId.empty() || task.activeRun ||
-        !task.pendingInstructions.empty())
+        (!task.pendingInstructions.empty() && field(*wake, "reason") != "denied"))
         return std::nullopt;
     auto current = database.query(R"SQL(
 SELECT 1 FROM events WHERE id=? AND task_id=? AND consumed=1
@@ -731,8 +731,11 @@ WHERE j.id=?1 AND j.id<?2 AND (j.conversation_bot_id=?3 OR t.bot_id=?3)
                          {"doneWhen", bounded(scrub.text(effectiveDoneWhen(*woken)), 1600)},
                          {"report", bounded(scrub.text(taskRecords.latestReportText(woken->id)), 8000)}};
         if (woken->hasDestinations()) event["task"]["runResults"] = conversationTurns.taskState(*woken, message, true).at("runResults");
-        if (const auto answer = field(TaskEvents(database).currentEvent(*woken), "userAnswer"); !answer.empty())
+        const auto current = TaskEvents(database).currentEvent(*woken);
+        if (const auto answer = field(current, "userAnswer"); !answer.empty())
             event["task"]["userAnswer"] = bounded(scrub.text(answer), 8000);
+        if (field(current, "kind") == "policy_outcome" && !current.contains("userAnswer"))
+            event["task"]["denied"] = bounded(scrub.text(field(current, "text")), 2000);
     } else if (const auto asked = conversationTurns.questionWakeTask(message)) {
         Question question{asked->question->target.requestId, asked->question->fields};
         redactQuestion(question, scrub);

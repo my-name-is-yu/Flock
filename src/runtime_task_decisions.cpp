@@ -123,7 +123,13 @@ void runtime::TaskDecisions::handle(const TaskData& task, const Json& event, con
         const auto& kind = event.at("kind");
         if (kind == "policy_outcome" && !event.contains("userAnswer")) {
             updates.consumeEvent(current);
-            settleUndecided(current, "denied", taskRecords, waitStorage, field(event, "text"));
+            if (!current.sourceMessageId) {
+                settleUndecided(current, "denied", taskRecords, waitStorage, field(event, "text"));
+                return true;
+            }
+            current.state = TaskState::deciding;
+            conversationTurns.enqueueTaskWake(*current.sourceMessageId, {current.environmentId, "", "", "denied", 0, current.id},
+                                              event.at("id").get<Id>());
             return true;
         }
         if (current.hasDestinations() && current.sourceMessageId) {
