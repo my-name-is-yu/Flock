@@ -1458,6 +1458,9 @@ void conversationBotSetup(const std::filesystem::path& directory) {
     check(noticeCount() == count + 1 && bot().at("avatar").at("kind") == "upload" && uploaded &&
               uploaded->bytes() == decodeBase64(pngData, 1024),
           "The person's attached image did not become the Bot's avatar");
+    const auto avatarChange = updates().back();
+    undo(avatarChange);
+    check(bot().at("avatar").at("kind") != "upload", "The attached-image avatar change could not be undone");
 }
 
 constexpr auto blockers = "Summarize the release blockers.";
