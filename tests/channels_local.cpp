@@ -692,7 +692,8 @@ void managersUseBotToolsInChannels(const std::filesystem::path& database) {
     Json result;
     model.decideNext = [&](const ModelInput& input) -> Decision {
         offered = std::ranges::find(input.tools, "read_memory") != input.tools.end();
-        check(std::ranges::find(input.tools, "compact_conversation") == input.tools.end(), "Channel advertised Web context tools");
+        for (const auto* webOnly : {"compact_conversation", "message_bot", "workspace_read_file"})
+            check(std::ranges::find(input.tools, webOnly) == input.tools.end(), "Channel advertised a tool that works only in Flock Web");
         const auto& steps = input.event.at("turn");
         if (steps.empty()) return {"read_memory", Json::object(), {}};
         result = steps.at(0).at("result");

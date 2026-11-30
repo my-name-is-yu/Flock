@@ -1222,10 +1222,13 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         }
     };
     const bool notification = message.principalSource == PrincipalSource::gitWebhook;
-    const bool web = !notification && (message.channelScope.empty() || [&] {
+    const bool channel = !message.channelScope.empty();
+    // A channel message from someone who manages the Bot gets the Bot-wide tools that work in a channel thread.
+    const bool manages = !notification && (!channel || [&] {
         std::lock_guard lock(database.mutex);
         return permissions.allows(conversationMessages.actor(message), Action::bot_settings, message.bot);
     }());
+    const bool web = manages && !channel;
     auto tools = notification ? std::vector<std::string>{"reply", "read_tool_result"} : turnTools;
     if (gitHost && notification) {
         appendGitNotificationTools(message.routing.at("gitEvent"), tools);
@@ -1236,12 +1239,11 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
             tools.insert(tools.end(), gitTools().begin(), gitTools().end());
     }
     if (web) tools.emplace_back("message_bot");
-    if (web) {
+    if (manages) {
         tools.insert(tools.end(), webTools.begin(), webTools.end());
-        if (!message.channelScope.empty())
-            std::erase_if(tools, [](const auto& tool) { return tool == "compact_conversation" || tool == "expand_context"; });
-        tools.insert(tools.end(), botToolNames().begin(), botToolNames().end());
+        if (channel) std::erase_if(tools, [](const auto& tool) { return tool == "compact_conversation" || tool == "expand_context"; });
     }
+    if (web) tools.insert(tools.end(), botToolNames().begin(), botToolNames().end());
     if (botSetup && (message.principalSource == PrincipalSource::web || message.principalSource == PrincipalSource::trusted))
         tools.emplace_back(botSetupTool);
     if (message.botOrigin) std::erase_if(tools, [&](const auto& tool) { return !allowsTurnTool(message, tool); });
