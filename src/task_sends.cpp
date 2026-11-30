@@ -414,6 +414,8 @@ std::optional<CallOutcome> TaskSends::approve(Send& send) {
     };
     auto origin = policyApprovals.policyOrigin(message);
     origin.task = send.taskId;
+    // Each destination has its own approval; none is used until all of them allow the send.
+    std::vector<std::string> operations;
     for (std::size_t i = 0; i < send.targets.size(); ++i) {
         auto& target = send.targets[i];
         const auto& command = target.command;
@@ -428,15 +430,17 @@ std::optional<CallOutcome> TaskSends::approve(Send& send) {
             if (permissions.forbidden(message.bot, Action::environment_launch, command.environmentId))
                 return refuse(approvalError(ApprovalGate::denied));
         }
-        const auto operation = std::string(send.key) + (i ? "/" + std::to_string(i) : "");
+        auto operation = std::string(send.key) + (i ? "/" + std::to_string(i) : "");
         const Json payload{send.decision.tool, send.decision.args, command.authGeneration, runTargetJson(target.destination)};
-        const auto gate = policyApprovals.approveAction(origin, target.resource, operation, payload, policyApprovals.now());
+        const auto gate = policyApprovals.approveAction(origin, target.resource, operation, payload, policyApprovals.now(), false);
         if (gate == ApprovalGate::waiting) {
             transaction.commit();
             return waiting;
         }
         if (gate != ApprovalGate::allow) return refuse(approvalError(gate));
+        operations.push_back(std::move(operation));
     }
+    for (const auto& operation : operations) policyApprovals.consumePolicyApproval(operation);
     database.exec("UPDATE conversation_steps SET effect=? WHERE message_id=? AND step=? AND result IS NULL AND effect IS NULL",
                   {Json{{"kind", "task_send"}, {"sendState", "prepared"}}, message.id, send.step});
     if (!sqlite3_changes(database.db)) return stop;
