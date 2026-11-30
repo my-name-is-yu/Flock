@@ -71,9 +71,11 @@ void runtime::TaskTurn::decide(const TaskData& task) {
     const bool eventReady = !event.is_null() && event.at("consumed") != true && event.at("retryAt").get<Seconds>() <= clock();
     const bool launch = idle && eventReady && kind == "intake";
     const bool hasRun = RunReports::hasSettledRun(task);
-    const bool fresh = idle && task.freshContextRequested && hasRun && !task.pendingInstructions.empty() &&
-                       (event.is_null() || event.at("consumed") == true || (kind == "result" && !event.contains("userAnswer")));
     const bool answered = event.contains("userAnswer");
+    // A denied action waits for the Bot's decision instead of being queued again.
+    const bool denied = kind == "policy_outcome" && !answered;
+    const bool fresh = idle && task.freshContextRequested && hasRun && !task.pendingInstructions.empty() && !denied &&
+                       (event.is_null() || event.at("consumed") == true || (kind == "result" && !answered));
     const bool instruct = idle && eventReady && (kind != "policy_outcome" || answered) && (!task.pendingInstructions.empty() || answered);
     const bool newSession = launch || ((fresh || instruct) && (!hasRun || task.newSessionRequired));
     const bool useSavedSession = task.selectedSession && !task.newSessionRequired;

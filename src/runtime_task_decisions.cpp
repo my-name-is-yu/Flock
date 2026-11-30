@@ -53,6 +53,7 @@ bool runtime::TaskDecisions::continueFreshSession(const TaskData& task, const Js
         auto event = taskEvents.currentEvent(current);
         if (!event.is_null() && event.at("consumed") != true && (event.at("kind") != "result" || event.contains("userAnswer")))
             return false;
+        if (!event.is_null() && event.at("kind") == "policy_outcome" && !event.contains("userAnswer")) return false;
         if (event.is_null()) event = Json::object();
         const auto tool = current.newSessionRequired ? CommandTool::delegate : CommandTool::follow_up;
         const TaskDecision decision{
