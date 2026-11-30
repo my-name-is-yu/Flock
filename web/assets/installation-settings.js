@@ -126,12 +126,12 @@ function buildForm(fields, label, commit, actions = []) {
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Follows Flock to its new port once this one has stopped serving. If the new port could not be used, Flock comes back here.
-async function movedTo(port) {
+async function movedTo(port, startedAt) {
   let goneSince = 0;
   for (const deadline = Date.now() + 180000; Date.now() < deadline; await pause(300)) {
     try {
-      await fetch('/api/settings/installation', {signal: AbortSignal.timeout(1000)});
-      if (goneSince) return false;
+      const response = await fetch('/api/settings/installation', {signal: AbortSignal.timeout(1000)});
+      if (goneSince || (await response.json()).startedAt !== startedAt) return false;
     } catch {
       goneSince ||= Date.now();
       if (Date.now() - goneSince >= 3000) {
@@ -152,7 +152,7 @@ async function saveInstallation(section, payload, note = 'Saved.') {
   if (note) setSettingsStatus($('status'), note);
   // Flock applies the change right away and serves again on the saved port.
   const port = section === 'system' && 'port' in payload ? data.next?.port : null;
-  if (port && String(port) !== location.port && await movedTo(port)) return data;
+  if (port && String(port) !== location.port && await movedTo(port, installation.startedAt)) return data;
   for (let attempt = 0; ; ++attempt) {
     try {
       await loadInstallation();

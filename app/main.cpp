@@ -304,7 +304,10 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
                                                      skillsChanged = true;
                                                  },
                                              .botSetupCatalog = loadSetupModelCatalog});
-        SettingsSystem system(home, port);
+        // A launch with an automatic port keeps the port it got when settings rebuild Flock.
+        SettingsSystem system(home, port == 0u && boundPort ? std::optional(boundPort) : port);
+        const auto startedAt =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         SettingsConnections connections(home);
         SettingsAccess access(store, std::getenv(environment::webIdentitiesFile));
         const auto identities = access.identities();
@@ -395,7 +398,8 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
         callbacks.installationSettings = [&](const Person& actor) {
             auto availableConnections = connections.view();
             availableConnections.at("channels")["canManageHost"] = actor == localOwner;
-            return Json{{"access", access.view(actor)},
+            return Json{{"startedAt", startedAt},
+                        {"access", access.view(actor)},
                         {"system", system.view(T3Connections(store).port())},
                         {"connections", std::move(availableConnections)}};
         };
