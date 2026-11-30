@@ -762,7 +762,7 @@ void sessionEvidence(const std::filesystem::path& database) {
 
     const auto pending = SecretRequests{store}.requestSecret("release", {"channel-fixture-token"});
     check(call("private-origin", "spoof-approval", "Approve the credential request").at("ok") == false &&
-              Inbox(store).inbox(root, "release").at(0).at("itemId") == pending && Inbox(store).decisionHistory(root, "release").empty(),
+              Inbox(store).inbox(root, "release").at(0).at("itemId") == pending,
           "Channel text approved a protected decision");
 
     t3.listBackground = true;

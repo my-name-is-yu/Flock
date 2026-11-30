@@ -477,13 +477,13 @@ void conversationRequestApproval(const std::filesystem::path& path) {
     tick(runtime, 4);
     const auto approvals = browser.get("/api/inbox").at("items");
     check(TaskList(store).tasks().empty() && approvals.size() == 1 && approvals.at(0).at("itemKind") == "policy_approval" &&
-              approvals.at(0).at("canDecide") == true && approvals.at(0).at("canSaveRule") == false,
-          "the message sender could not approve once without access to Flock-wide rules");
+              approvals.at(0).at("canDecide") == true,
+          "the message sender could not decide the approval");
     browser.client.set_default_headers({{"Authorization", "Bearer administrator"}});
     const auto adminApprovals = browser.get("/api/inbox").at("items");
     check(adminApprovals.size() == 1 && adminApprovals.at(0).at("itemId") == approvals.at(0).at("itemId") &&
-              adminApprovals.at(0).at("canSaveRule") == true,
-          "the administrator could not save a rule from this approval");
+              adminApprovals.at(0).at("canDecide") == true,
+          "the administrator could not decide this approval");
     browser.client.set_default_headers({{"Authorization", "Bearer requester"}});
     check(t3.launches.empty(), "the Task launched before approval");
     const auto& item = approvals.at(0);
@@ -492,9 +492,9 @@ void conversationRequestApproval(const std::filesystem::path& path) {
                   {"itemId", item.at("itemId")},
                   {"taskId", item.at("taskId")},
                   {"decision", "always_allow"}};
-    browser.post("/api/inbox/decide", decision, 403);
+    browser.post("/api/inbox/decide", decision, 400);
     check(browser.get("/api/inbox").at("items") == approvals && rules.rules().empty(),
-          "a denied Flock-wide rule changed the request or policy");
+          "a removed rule-saving choice changed the request or policy");
     decision["decision"] = "allow_once";
     browser.post("/api/inbox/decide", decision);
     tick(runtime, 4);
@@ -962,9 +962,7 @@ void eventStream(const std::filesystem::path& path) {
                 runtime.runConversations();
             } else {
                 check(change == Json{{"list", true}, {"bot", "release"}}, "The Bot's PR reply did not invalidate its conversation");
-                check(browser.get("/api/inbox?bot=release").at("items").empty() &&
-                          browser.get("/api/inbox/history?bot=release").at("decisions").empty(),
-                      "Opening a PR appeared in Needs you or History");
+                check(browser.get("/api/inbox?bot=release").at("items").empty(), "Opening a PR appeared in Needs you");
                 const auto events = browser.get("/api/view?bot=release").at("events");
                 check(std::ranges::any_of(events,
                                           [](const auto& event) {

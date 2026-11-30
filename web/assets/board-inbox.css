@@ -83,7 +83,6 @@
 .decision-controls button svg { width: 1rem; height: 1rem; }
 .decision-controls button:disabled:hover { background: transparent; }
 
-.decision-history[aria-pressed="true"] { background: var(--selected); color: var(--text); }
 
 .decision-message { color: var(--text-2); font-size: var(--text-sm); }
 .decision-message:not(:empty) { margin-block: 0 .6rem; }
@@ -105,11 +104,6 @@
 .board-inbox-body { white-space: pre-wrap; font-size: var(--text-md); line-height: 1.62; color: var(--text); }
 .board-inbox-card .board-inbox-meta { color: var(--text-3); font-size: var(--text-xs); }
 /* History is a record to scan, so each entry is a compact title, what it was about, then who answered. */
-.board-inbox-card.history-card { gap: .2rem; }
-.history-card h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; font-size: var(--text-md); font-weight: 600; letter-spacing: -.005em; }
-.history-card h3 .board-inbox-target { color: var(--text-3); font-weight: 400; letter-spacing: 0; }
-.history-about { color: var(--text-2); font-size: var(--text-sm); }
-.history-card .board-inbox-meta { margin-top: .15rem; }
 
 .board-inbox-actions {
   display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;

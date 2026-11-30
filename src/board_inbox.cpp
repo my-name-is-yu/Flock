@@ -53,7 +53,7 @@ bool validDecision(InboxKind kind, std::string_view decision) {
     switch (kind) {
     case protected_input: return decision == "supply";
     case policy_approval:
-        return decision == "allow_once" || decision == "always_allow" || decision == "deny" || decision == "allow_next_time";
+        return decision == "allow_once" || decision == "deny";
     }
     return false;
 }
@@ -87,7 +87,7 @@ WITH RECURSIVE task_bots(bot) AS (
 )
 SELECT bot FROM task_bots WHERE bot IS NOT NULL UNION SELECT bot FROM message_bots WHERE bot IS NOT NULL
 UNION SELECT bot FROM bot_owners UNION SELECT bot FROM bot_members
-UNION SELECT bot FROM protected_inputs UNION SELECT bot FROM bot_creations UNION SELECT bot_id FROM inbox_decisions
+UNION SELECT bot FROM protected_inputs UNION SELECT bot FROM bot_creations
 )SQL")
             : database.query("SELECT bot FROM bot_owners WHERE person=?1 UNION SELECT bot FROM bot_members WHERE person=?1 ORDER BY bot",
                              {actor.id});
@@ -101,12 +101,12 @@ UNION SELECT bot FROM protected_inputs UNION SELECT bot FROM bot_creations UNION
 
 Json InboxStorage::inbox(const Person& actor, std::string_view bot) const {
     std::lock_guard lock(database.mutex);
-    policyApprovals.settlePolicyApprovals(policyApprovals.now());
+    policyApprovals.settlePolicyApprovals();
     Transaction snapshot(database.db, Transaction::Mode::read);
     const auto& policy = permissions;
     auto result = Json::array();
     const auto visible = visibleBoardBots(actor, bot);
-    auto approvalBots = database.query("SELECT DISTINCT bot FROM policy_approvals WHERE status IN ('pending','expired')"
+    auto approvalBots = database.query("SELECT DISTINCT bot FROM policy_approvals WHERE status='pending'"
                                        " AND (?='' OR bot=?) AND (requester=? OR ?)",
                                        {bot, bot, actor.id, actor.adminRoot});
     auto withCards = visible;
@@ -155,68 +155,9 @@ ORDER BY p.id DESC
     return result;
 }
 
-void InboxDecisions::record(const Person& actor, const InboxTarget& target, std::string_view decision) {
-    secretStorage.redactor(target.botId).requirePublic(actor.id);
-    const auto now = unixTime();
-    database.exec(R"SQL(
-INSERT INTO inbox_decisions(bot_id,item_kind,item_id,task_id,decided_by,decided_at,decision)
-VALUES(?,?,?,?,?,?,?)
-)SQL",
-                  {target.botId, inboxKindName(target.itemKind), target.itemId, target.taskId ? Json(target.taskId) : Json(nullptr),
-                   actor.id, now, decision});
-    if (target.taskId) {
-        auto entry = key(target);
-        entry.update(Json{{"decidedBy", actor.id}, {"decidedAt", now}, {"decision", decision}});
-        database.writeJournal(target.taskId, JournalKind::inbox_decision, entry);
-    }
-}
-
-Json InboxStorage::decisionHistory(const Person& actor, std::string_view bot) const {
-    std::lock_guard lock(database.mutex);
-    Transaction snapshot(database.db, Transaction::Mode::read);
-    auto result = Json::array();
-    for (const auto& id : visibleBoardBots(actor, bot)) {
-        // Join what was decided on, so History can say what each response was about.
-        auto rows = database.query(R"SQL(
-SELECT d.id,d.item_kind,d.item_id,coalesce(d.task_id,0),d.decided_by,d.decided_at,d.decision,
-       coalesce(nullif(t.request,''),m.text,''),
-       coalesce(a.action,''),coalesce(a.target,'')
-FROM inbox_decisions d
-LEFT JOIN tasks t ON t.id=d.task_id AND t.bot_id=d.bot_id
-LEFT JOIN policy_approvals a ON d.item_kind='policy_approval' AND a.id=d.item_id AND a.bot=d.bot_id
-LEFT JOIN protected_inputs p ON d.item_kind='protected_input' AND p.id=d.item_id AND p.bot=d.bot_id
-LEFT JOIN messages m ON m.bot_id=d.bot_id AND m.id=CASE d.item_kind
-    WHEN 'protected_input' THEN p.source_message_id
-    WHEN 'policy_approval' THEN a.anchor
-END AND (d.item_kind<>'policy_approval' OR NOT EXISTS (SELECT 1 FROM channel_messages c WHERE c.message_id=m.id))
-WHERE d.bot_id=? ORDER BY d.id DESC LIMIT 100
-)SQL",
-                                   {id});
-        const auto scrub = secretStorage.redactor(id);
-        while (rows.next()) {
-            auto row = key({id, parseInboxKind(rows.string(1)), rows.number(2), rows.number(3)});
-            const auto decidedBy = rows.string(4);
-            row.update(Json{{"id", rows.number(0)},
-                            {"decidedBy", scrub.text(decidedBy)},
-                            {"decidedByYou", decidedBy == actor.id},
-                            {"decidedAt", rows.number(5)},
-                            {"decision", rows.string(6)},
-                            {"botName", id},
-                            {"requestTitle", title(scrub.text(rows.string(7)))},
-                            {"action", rows.string(8)},
-                            {"target", scrub.text(rows.string(9))}});
-            result.push_back(std::move(row));
-        }
-    }
-    std::sort(result.begin(), result.end(), [](const Json& a, const Json& b) { return a.at("id") > b.at("id"); });
-    if (result.size() > 100) result.erase(result.begin() + 100, result.end());
-    snapshot.commit();
-    return result;
-}
-
 void InboxStorage::decideInbox(const Person& actor, const InboxTarget& item, std::string_view decision, const Json& data) {
     std::lock_guard lock(database.mutex);
-    policyApprovals.settlePolicyApprovals(policyApprovals.now());
+    policyApprovals.settlePolicyApprovals();
     Transaction transaction(database.db);
     auto& policy = permissions;
     if (item.itemId <= 0 || !data.is_object() || !validDecision(item.itemKind, decision))
@@ -232,7 +173,7 @@ void InboxStorage::decideInbox(const Person& actor, const InboxTarget& item, std
         policyApprovals.decidePolicyApproval(actor, item, decision);
     } else if (kind == protected_input) {
         if (item.taskId) throw RequestChanged{};
-        policy_storage::fulfillSecret(database, policy, secretStorage, inboxDecisions, actor, item.botId, item.itemId, textInput("value"));
+        policy_storage::fulfillSecret(database, policy, secretStorage, actor, item.botId, item.itemId, textInput("value"));
     } else {
         throw std::invalid_argument("Invalid inbox decision");
     }
@@ -241,10 +182,6 @@ void InboxStorage::decideInbox(const Person& actor, const InboxTarget& item, std
 
 Json Inbox::inbox(const Person& actor, std::string_view bot) const {
     return inbox_.inbox(actor, bot);
-}
-
-Json Inbox::decisionHistory(const Person& actor, std::string_view bot) const {
-    return inbox_.decisionHistory(actor, bot);
 }
 
 void Inbox::decideInbox(const Person& actor, const InboxTarget& item, std::string_view decision, const Json& data) {

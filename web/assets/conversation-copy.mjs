@@ -14,14 +14,11 @@ export const pendingKindLabels = {
 // What a person's response to a pending item did.
 export const decisionLabels = {
   deny: 'Denied', supply: 'Secret saved',
-  allow_once: 'Allowed once', always_allow: 'Allowed for this Flock',
-  allow_next_time: 'Allow rule saved for this Flock',
+  allow_once: 'Allowed',
 };
 // Confirms what the response will do, so the person isn't left with a bare "Done".
 export const decisionConfirmations = {
-  allow_once: () => 'Allowed once.',
-  always_allow: () => 'Allowed and saved as a rule for this Flock.',
-  allow_next_time: () => 'Allow rule saved for this Flock.',
+  allow_once: () => 'Allowed.',
   deny: () => 'Denied.',
   supply: () => 'Secret saved.',
 };

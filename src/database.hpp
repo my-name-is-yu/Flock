@@ -32,7 +32,6 @@ enum class JournalKind {
     bot_setup_updated,
     git_mutation,
     git_webhook,
-    inbox_decision,
     memory_remembered,
     policy_approval,
     policy_denied,

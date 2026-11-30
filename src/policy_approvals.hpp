@@ -29,16 +29,14 @@ struct Message;
 class BotLifecycleStorage;
 class ChannelConnectors;
 class ChannelNotices;
-class InboxDecisions;
 class PolicyApprovals {
 public:
     PolicyApprovals(Database& database, const SecretStorage& secretStorage, const WebIdentityState& webIdentity, TaskRecords& taskRecords,
                     Policy& permissions, ConversationMessages& conversationMessages,
-                    BotLifecycleStorage& botLifecycle, ChannelConnectors& channelConnectors, ChannelNotices& channelNotices,
-                    InboxDecisions& inboxDecisions)
+                    BotLifecycleStorage& botLifecycle, ChannelConnectors& channelConnectors, ChannelNotices& channelNotices)
         : database(database), secretStorage(secretStorage), webIdentity(webIdentity), taskRecords(taskRecords),
           permissions(permissions), conversationMessages(conversationMessages), botLifecycle(botLifecycle),
-          channelConnectors(channelConnectors), channelNotices(channelNotices), inboxDecisions(inboxDecisions) {}
+          channelConnectors(channelConnectors), channelNotices(channelNotices) {}
 
     Seconds now() const { return clock(); }
     void setClock(const std::function<Seconds()>& value) { clock = value; }
@@ -47,7 +45,7 @@ public:
     ApprovalGate approveAction(const PolicyOrigin&, const Resource&, std::string_view operation, const Json& payload, Seconds now,
                                bool claim = true, ApprovalWait = ApprovalWait::pause);
     void consumePolicyApproval(std::string_view operation);
-    void settlePolicyApprovals(std::optional<Seconds> now = {});
+    void settlePolicyApprovals();
     void decidePolicyApproval(const Person&, const InboxTarget&, std::string_view);
     Json policyApprovalCards(const Person&, std::string_view bot);
     void releasePolicyTurn(Id turn);
@@ -63,7 +61,6 @@ private:
     BotLifecycleStorage& botLifecycle;
     ChannelConnectors& channelConnectors;
     ChannelNotices& channelNotices;
-    InboxDecisions& inboxDecisions;
     std::function<Seconds()> clock = unixTime;
 };
 }

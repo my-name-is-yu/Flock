@@ -109,10 +109,6 @@ function menuPopover(bot) {
   list.setAttribute('aria-label', `${bot.name} menu`);
   const actions = [
     [pins.has(bot.id) ? 'Unpin' : 'Pin', sidebarIcons.pin, () => togglePin(bot.id)],
-    ['History', sidebarIcons.inbox, () => {
-      selectBot(bot.id);
-      void decisions.openHistory(sidebar.querySelector(`[data-focus="${CSS.escape(`menu:${bot.id}`)}"]`));
-    }],
     ['Bot settings', sidebarIcons.settings, () => openBotSettings(bot.id)],
   ];
   if (bot.canDelete) {

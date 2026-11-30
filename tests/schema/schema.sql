@@ -13,7 +13,6 @@ VALUES
     ('index', 'git_events_repo', 'git_webhook_events', 'CREATE INDEX git_events_repo ON git_webhook_events(host,repo)'),
     ('index', 'git_pr_history', 'git_pr_operations', 'CREATE INDEX git_pr_history ON git_pr_operations(task_id,host,base_repo,base_ref,head_repo,head_ref)'),
     ('index', 'git_pr_watches_by_task', 'git_pr_watches', 'CREATE INDEX git_pr_watches_by_task ON git_pr_watches(task_id)'),
-    ('index', 'inbox_decisions_by_bot', 'inbox_decisions', 'CREATE INDEX inbox_decisions_by_bot ON inbox_decisions(bot_id,id)'),
     ('index', 'journal_bot', 'journal', 'CREATE INDEX journal_bot ON journal(conversation_bot_id,id) WHERE conversation_bot_id IS NOT NULL'),
     ('index', 'journal_pr_followup', 'journal', 'CREATE INDEX journal_pr_followup ON journal(task_id,operation_id,git_event_id) WHERE kind=''git_pr_followup_requested'''),
     ('index', 'journal_report_result', 'journal', 'CREATE INDEX journal_report_result ON journal(task_id,run_environment_id,run_thread_id,result_run_id,id)
@@ -27,7 +26,6 @@ VALUES
       WHERE status IN (''pending'',''approved'')'),
     ('index', 'memory_revisions_document', 'memory_revisions', 'CREATE INDEX memory_revisions_document ON memory_revisions(doc_key,id DESC)'),
     ('index', 'pending_secret', 'protected_inputs', 'CREATE UNIQUE INDEX pending_secret ON protected_inputs(bot,name) WHERE status=''pending'''),
-    ('index', 'policy_denied', 'policy_approvals', 'CREATE INDEX policy_denied ON policy_approvals(bot,scope,action,target,status)'),
     ('index', 'policy_pending', 'policy_approvals', 'CREATE INDEX policy_pending ON policy_approvals(status,bot)'),
     ('index', 'runs_task', 'runs', 'CREATE INDEX runs_task ON runs(task_id,id)'),
     ('index', 'session_invitations_inviter', 'session_invitations', 'CREATE INDEX session_invitations_inviter ON session_invitations(inviter_participation_id)'),
@@ -68,7 +66,6 @@ VALUES
     ('index', 'sqlite_autoindex_git_webhook_deliveries_1', 'git_webhook_deliveries', NULL),
     ('index', 'sqlite_autoindex_git_webhook_events_1', 'git_webhook_events', NULL),
     ('index', 'sqlite_autoindex_git_webhook_events_2', 'git_webhook_events', NULL),
-    ('index', 'sqlite_autoindex_inbox_decisions_1', 'inbox_decisions', NULL),
     ('index', 'sqlite_autoindex_memory_documents_1', 'memory_documents', NULL),
     ('index', 'sqlite_autoindex_memory_revisions_1', 'memory_revisions', NULL),
     ('index', 'sqlite_autoindex_message_attachments_1', 'message_attachments', NULL),
@@ -202,11 +199,6 @@ VALUES
     ('table', 'git_webhook_events', 'git_webhook_events', 'CREATE TABLE git_webhook_events(
  id INTEGER PRIMARY KEY, host TEXT NOT NULL, event_id TEXT NOT NULL, repo TEXT NOT NULL,
  data TEXT NOT NULL, payload_digest TEXT, UNIQUE(host,event_id), UNIQUE(host,payload_digest))'),
-    ('table', 'inbox_decisions', 'inbox_decisions', 'CREATE TABLE inbox_decisions(
-    id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, item_kind TEXT NOT NULL, item_id INTEGER NOT NULL,
-    task_id INTEGER REFERENCES tasks(id),
-    decided_by TEXT NOT NULL, decided_at INTEGER NOT NULL, decision TEXT NOT NULL,
-    UNIQUE(bot_id,item_kind,item_id))'),
     ('table', 'journal', 'journal', 'CREATE TABLE journal(
   id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id),
   time INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, conversation_bot_id TEXT,
@@ -257,7 +249,7 @@ VALUES
  action TEXT NOT NULL,target TEXT NOT NULL,fingerprint TEXT NOT NULL,preview TEXT NOT NULL,
  scope TEXT NOT NULL, requester TEXT NOT NULL, anchor INTEGER NOT NULL, turn INTEGER NOT NULL,
  task INTEGER NOT NULL,
- created_at INTEGER NOT NULL,expires_at INTEGER,mode_revision INTEGER NOT NULL,
+ created_at INTEGER NOT NULL,mode_revision INTEGER NOT NULL,
  status TEXT NOT NULL DEFAULT ''pending''
 )'),
     ('table', 'policy_journal', 'policy_journal', 'CREATE TABLE policy_journal(id INTEGER PRIMARY KEY,time INTEGER,actor TEXT,bot TEXT,action TEXT,details TEXT)'),

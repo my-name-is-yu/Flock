@@ -62,7 +62,6 @@ import {
   composition,
   connection,
   conversationActions,
-  conversationActionsTrigger,
   detailNav,
   detailOrigin,
   dragDepth,
@@ -760,10 +759,6 @@ byId('conversation-bot-settings')?.addEventListener('click', openCurrentBotSetti
 byId('profile-heading')?.addEventListener('click', (event) => {
   if (botThread.isOpen()) botThread.dismiss();
   else if (byId('needs-you')?.hidden && !event.target.closest('button')) openCurrentBotSettings();
-});
-byId('conversation-recent-decisions').addEventListener('click', () => {
-  closeConversationActions();
-  void decisions.openHistory(conversationActionsTrigger);
 });
 elements.conversation.addEventListener('click', (event) => {
   if (window.getSelection?.()?.toString()) return;

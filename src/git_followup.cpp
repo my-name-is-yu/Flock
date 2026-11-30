@@ -110,7 +110,7 @@ SELECT coalesce(max(m.id),0) FROM messages m WHERE m.bot_id=? AND m.person_id=? 
             .next();
     using enum GitPrFollowup::Status;
     return GitPrFollowup{std::move(destination),
-                         {message.bot, "git-pr/" + operation, std::move(requester), anchor, message.id, taskId, true},
+                         {message.bot, "git-pr/" + operation, std::move(requester), anchor, message.id, taskId},
                          operation,
                          std::move(target),
                          alreadyRequested ? attempted : available};

@@ -29,7 +29,7 @@ function fixtures() {
   const approval = {
     botId: 'release', botName: 'Release', itemKind: 'policy_approval', itemId: 203, taskId: 23, action: 'repository.pr', target: 'team/guide',
     requestTitle: 'repository.pr · team/guide', prompt: JSON.stringify(['git_update_pr', { prNumber: 42 }]),
-    status: 'pending', canDecide: true, canSaveRule: false,
+    status: 'pending', canDecide: true,
   };
   window.__operationsCalls = [];
   window.fetch = async (path, options = {}) => {

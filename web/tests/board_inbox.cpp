@@ -43,7 +43,7 @@ void boardInboxEndpoints(const std::filesystem::path& path) {
     const auto inbox = browser.get("/api/inbox").at("items");
     check(inbox.size() == 1 && inbox.at(0).at("itemKind") == "protected_input" && inbox.at(0).at("itemId") == request &&
               inbox.at(0).at("botName") == "Release" && browser.get("/api/inbox?bot=release").at("items") == inbox &&
-              browser.get("/api/inbox?bot=triage").at("items").empty() && browser.get("/api/inbox/history").at("decisions").empty(),
+              browser.get("/api/inbox?bot=triage").at("items").empty(),
           "inbox GET did not list only the visible request");
     auto supply = inbox.at(0);
     supply["decision"] = "supply";
@@ -67,9 +67,6 @@ void boardInboxEndpoints(const std::filesystem::path& path) {
     browser.client.set_default_headers({{"Authorization", "Bearer reviewer"}});
     browser.post("/api/inbox/decide", supply);
     check(browser.post("/api/inbox/decide", supply, 409).at("error") == "already_closed", "the supplied request was still actionable");
-    const auto decisions = browser.get("/api/inbox/history").at("decisions");
-    check(browser.get("/api/inbox").at("items").empty() && decisions.size() == 1 && decisions.at(0).at("decidedBy") == "reviewer" &&
-              decisions.dump().find("release-secret-value") == std::string::npos,
-          "supplying the secret did not leave exactly one redacted decision");
+    check(browser.get("/api/inbox").at("items").empty(), "supplying the secret left the request pending");
 }
 }
