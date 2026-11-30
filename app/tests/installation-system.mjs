@@ -35,8 +35,12 @@ async function change(patch, status = 200, section = 'system') {
     body: JSON.stringify(patch),
     signal: AbortSignal.timeout(5000),
   });
-  assert.equal(response.status,status,await response.text());
+  const text = await response.text();
+  assert.equal(response.status,status,text);
+  return JSON.parse(text);
 }
+
+const startedAt = async () => (await (await fetch(`${daemon.origin}/api/settings/installation`,{ signal: AbortSignal.timeout(5000) })).json()).startedAt;
 
 try {
   occupied.listen(0,'127.0.0.1');
@@ -50,8 +54,12 @@ try {
 
   await change({ port: nextPort, remoteAddress: 'localhost' },409);
   assert.deepEqual(await read(),initial,'Invalid settings must not be applied in part');
-  const apply = (patch) => { console.error('apply', JSON.stringify(patch)); return daemon.reloadAfter(() => change(patch)); };
-  await apply({ port: nextPort });
+  const apply = (patch) => daemon.reloadAfter(() => change(patch));
+  const before = await startedAt();
+  let saved;
+  await daemon.reloadAfter(async () => { saved = await change({ port: nextPort }); });
+  assert.equal(saved.startedAt,before,'A save must name the instance that took it');
+  assert.notEqual(await startedAt(),before,'Flock did not reload after the save');
   assert.deepEqual(await read(),{
     active: initial.active,
     saved: { port: nextPort, remoteAddress: null },

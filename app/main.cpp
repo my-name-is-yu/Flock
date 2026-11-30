@@ -412,6 +412,7 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
             }
             auto result = section == "system" ? system.change(args, T3Connections(store).port()) : connections.change(section, args);
             if (unapplied(result)) reloadRequested = true;
+            if (result.is_object()) result["startedAt"] = startedAt;
             return result;
         };
         callbacks.botChannels = [&](std::string_view bot) { return connections.botChannels(bot); };

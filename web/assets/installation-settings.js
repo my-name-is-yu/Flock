@@ -152,7 +152,7 @@ async function saveInstallation(section, payload, note = 'Saved.') {
   if (note) setSettingsStatus($('status'), note);
   // Flock applies the change right away and serves again on the saved port.
   const port = section === 'system' && 'port' in payload ? data.next?.port : null;
-  if (port && String(port) !== location.port && await movedTo(port, installation.startedAt)) return data;
+  if (port && String(port) !== location.port && await movedTo(port, data.startedAt)) return data;
   for (let attempt = 0; ; ++attempt) {
     try {
       await loadInstallation();
