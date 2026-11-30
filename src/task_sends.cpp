@@ -239,6 +239,12 @@ void TaskSends::address(Send& send) {
         return "\n\nReferenced result " + std::to_string(sourceId) + " from task " + std::to_string(result.at("taskId").get<Id>()) +
                " (reference only):\n" + bounded(field(result, "text"), limits::session_prompt::maxQuoteTextBytes);
     };
+    // The Bot chooses a workspace for a new Session, such as its own worktree when other Sessions share the project's checkout.
+    std::optional<Json> workspace;
+    if (const auto chosen = args.find("workspace"); chosen != args.end()) {
+        if (args.contains("commit")) throw ToolError("A commit check already runs in its own worktree; omit workspace");
+        workspace = normalizeSessionSettings({{"workspaceStrategy", *chosen}}).at("workspaceStrategy");
+    }
     const auto commandFor = [&](const RunTarget& destination, CommandTool tool) {
         Command command;
         command.tool = tool;
@@ -324,6 +330,7 @@ void TaskSends::address(Send& send) {
                 target.command.config["session"]["workspaceStrategy"] = {{"type", "worktree"}, {"baseRef", *task.commit}, {"startFromOrigin", false}};
                 target.command.config["commitVerification"] = {{"expectedCommit", *task.commit}, {"projectId", target.command.projectId}};
             }
+            if (tool == CommandTool::delegate && workspace) target.command.config["session"]["workspaceStrategy"] = *workspace;
             if (tool == CommandTool::delegate && task.sessionModel) {
                 target.command.config["session"]["model"] = task.sessionModel->model;
                 target.command.config["session"]["providerInstanceId"] = task.sessionModel->providerInstanceId;
@@ -385,6 +392,7 @@ void TaskSends::address(Send& send) {
         auto destination = taskRouting.newSessionTarget(message, args, current, send.linked);
         auto& target = addTarget(std::move(destination), CommandTool::delegate);
         target.command.sessionOrigin = task.sessionOrigin;
+        if (workspace) target.command.config["session"]["workspaceStrategy"] = *workspace;
         if (task.commit) {
             target.command.config["session"]["workspaceStrategy"] = {{"type", "worktree"}, {"baseRef", *task.commit}, {"startFromOrigin", false}};
             target.command.config["commitVerification"] = {{"expectedCommit", *task.commit}, {"projectId", target.command.projectId}};

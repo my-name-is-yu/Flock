@@ -414,6 +414,19 @@ Json toolSchema(const std::string& name, const ModelInput&) {
         throw ModelError("Unknown Flock decision tool: " + name, false);
     }
     if (name == "start_task" || name == "send_to_task") {
+        fields["workspace"] = {
+            {"type", "object"},
+            {"properties",
+             {{"type", {{"type", "string"}, {"enum", {"root", "worktree", "existing_worktree"}}}},
+              {"baseRef", textParameter("For a new worktree: the branch or commit to start from, such as the default branch")},
+              {"branch", textParameter("Optional branch name for a new worktree")},
+              {"startFromOrigin", {{"type", "boolean"}, {"description", "Start the new worktree from the remote's copy of baseRef"}}},
+              {"worktreePath", textParameter("Path of an existing worktree")}}},
+            {"required", {"type"}},
+            {"additionalProperties", false},
+            {"description", "Where a new Session works. Omit to use this Bot's Session setting, which usually is the project's "
+                            "shared checkout. Choose a new worktree when another open task's Session may be editing the same "
+                            "project, so the two do not change the same files. Ignored for a message to an existing Session."}};
         fields["attachments"] = {
             {"type", "array"},
             {"maxItems", limits::messages::maxAttachments},
@@ -612,9 +625,9 @@ invitation note as context for your work there.
             " Use Git tools for repository work authorized by the user. Find repositories with git_find_repos."
             " When a Session reports a pushed branch and a PR is requested, use git_open_pr with exact base and head refs."
             " With an ambiguous result, use the same refs to link a verified candidate by prNumber or check the host again. "
-            " If the user requested monitoring and the task has a trusted task-to-PR link, use git_open_pr with associateExisting, "
-            "the exact prNumber and branches, and the owning taskId. An unbound T3-created PR cannot be linked by refs or a Session report; "
-            "if the result is unassociated, tell the user monitoring is unavailable and do not retry with another candidate. "
+            " When the task's Session opened a PR itself and the person wants it followed, use git_open_pr with associateExisting, "
+            "the exact prNumber and branches from the Session's report, and the owning taskId. Watch only the PR the task produced, "
+            "never a PR that a report merely links to. "
             "Keep the task open while it waits for a PR event. "
             "When reporting an opened PR in conversation, include its URL. Use newIntent only for an explicitly requested replacement."
             " Use exact comment IDs for edits."
