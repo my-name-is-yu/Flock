@@ -221,6 +221,8 @@ ORDER BY (task_id=?6 AND invocation=?7) DESC,status IN ('pending','ambiguous') D
     return scrub.record(result, SecretRedactor::Fields::external);
 }
 
+// Watches an existing open PR the Bot chose for the task, such as one its Session opened in T3. The policy gate for
+// repository.pr already ran; the PR must be open on exactly the named branches and not belong to another task.
 Json GitStorage::associateGitPr(GitHost& host, const GitContext& context, const GitPrTarget& target, Id number, std::string_view reason) {
     if (context.run.threadId.empty()) throw Conflict("Select the task whose T3 Session created the PR");
     const auto& base = target.base;
@@ -247,19 +249,6 @@ Json GitStorage::associateGitPr(GitHost& host, const GitContext& context, const 
             transaction.commit();
             return {{"ok", true}, {"status", "associated"}, {"prNumber", number}, {"url", url}, {"reused", true}};
         }
-        auto operation = database.query(R"SQL(
-SELECT 1 FROM git_pr_operations WHERE host=? AND base_repo=? AND base_ref=? AND head_repo=? AND head_ref=?
- AND task_id=? AND bot_id=? AND pr_number=? AND status='created' LIMIT 1
-)SQL",
-                                        {base.host, base.repo, target.baseRef, head.repo, target.headRef, task.id, task.botId, number});
-        if (!operation.next()) {
-            transaction.commit();
-            return {{"ok", false},
-                    {"status", "unassociated"},
-                    {"prNumber", number},
-                    {"url", url},
-                    {"error", "No trusted task-to-PR link exists; this PR was left unassociated."}};
-        }
         cursor = latestGitWebhookId();
         transaction.commit();
     }
@@ -279,20 +268,6 @@ SELECT 1 FROM git_pr_operations WHERE host=? AND base_repo=? AND base_ref=? AND 
         throw Conflict("The task's Session changed before the PR could be associated");
     if (!task.open()) throw Conflict("The task already ended");
     if (gitPrWatchUnavailable(base, number, task.id)) throw Conflict("The PR already belongs to another task");
-    auto operation = database.query(R"SQL(
-SELECT 1 FROM git_pr_operations WHERE host=? AND base_repo=? AND base_ref=? AND head_repo=? AND head_ref=?
- AND task_id=? AND bot_id=? AND pr_number=? AND status='created' LIMIT 1
-)SQL",
-                                    {base.host, base.repo, target.baseRef, head.repo, target.headRef, task.id, task.botId, number});
-    if (!operation.next()) {
-        transaction.commit();
-        return {{"ok", false},
-                {"status", "unassociated"},
-                {"prNumber", number},
-                {"url", url},
-                {"error", "No trusted task-to-PR link exists; this PR was left unassociated."}};
-    }
-
     const auto scrub = secretStorage.sharedRedactor();
     Json result{{"ok", true}, {"status", "associated"}, {"prNumber", number}, {"url", url}};
     if (!database.query("SELECT 1 FROM git_pr_watches WHERE (host,repo,pr_number)=(?,?,?)", {base.host, base.repo, number}).next()) {

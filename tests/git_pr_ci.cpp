@@ -260,14 +260,10 @@ void runner(bool associateExisting = false, bool updateCursorRace = false) {
         Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
         task = startTask(store, runtime, script, "ship");
         for (int i = 0; i < 8; ++i) runtime.tick();
-        if (associateExisting) {
-            check(Tasks(store).task(task).state == TaskState::completed,
-                  "An unbound T3-created PR did not leave the task unassociated");
-            check(script.results.at("session-pr").at("status") == "unassociated" && watchedPrCount(path) == 0 && host->createCalls == 0 &&
-                      host->prReadCalls == 0 && host->hostCalls == 0,
-                  "A matching unbound PR was attached or read from the host");
-            return;
-        }
+        if (associateExisting)
+            check(script.results.at("session-pr").at("status") == "associated" && watchedPrCount(path) == 1 && host->createCalls == 0 &&
+                      host->prReadCalls == 1 && host->hostCalls == 0,
+                  "The PR the Session opened in T3 was not watched for its task");
         check(Tasks(store).task(task).open(),
               "Session-to-PR flow did not wait: " + TaskHistory(store).history(task).dump());
         check(host->createCalls == (associateExisting ? 0 : 1) && host->hostCalls == 0, "Unexpected write to the Git host");
@@ -278,17 +274,25 @@ void runner(bool associateExisting = false, bool updateCursorRace = false) {
         association.update({{"taskId", task}, {"prNumber", 1}, {"associateExisting", true}});
         const auto reused = invoke(store, runtime, script, "reuse-trusted-pr", "git_open_pr", association);
         check(reused.value("ok", false) && reused.value("status", "") == "associated" && reused.value("reused", false),
-              "A trusted task-owned PR link was not reused");
-        const GitPrTarget matchingTarget{{hostName, repoName}, {hostName, repoName}, "main", "change"};
+              "The task's watched PR was not reused");
+        // A PR that a report only links to is on other branches than the ones the Bot names, so it is refused.
+        const GitPrTarget elsewhere{{hostName, repoName}, {hostName, repoName}, "main", "unrelated"};
         host->prs.push_back(
-            {{matchingTarget, 2, "https://" + std::string(repositoryTarget) + "/pull/2", "", sha}, "Unbound PR", FakeHost::State::open});
+            {{elsewhere, 2, "https://" + std::string(repositoryTarget) + "/pull/2", "", sha}, "Linked PR", FakeHost::State::open});
         association["prNumber"] = 2;
-        const auto rejected = invoke(store, runtime, script, "reject-unbound-pr", "git_open_pr", association);
-        check(!rejected.value("ok", false) && rejected.value("status", "") == "unassociated" && watchedPrCount(path) == 1 &&
-                  host->prReadCalls == 0,
-              "A matching unbound PR was associated with the task");
-        check(historyCount(store, task, "git_mutation") == 2, "PR operation history must include intent and result");
-        check(recordedMutationReason(TaskHistory(store).history(task), "git_open_pr"), "PR creation lost its rationale in task history");
+        const auto rejected = invoke(store, runtime, script, "reject-linked-pr", "git_open_pr", association);
+        check(!rejected.value("ok", false) && watchedPrCount(path) == 1, "A PR on other branches was associated with the task");
+        check(historyCount(store, task, "git_mutation") == (associateExisting ? 1 : 2),
+              "PR operation history must include intent and result");
+        const auto history = TaskHistory(store).history(task);
+        check(associateExisting ? std::ranges::any_of(history,
+                                                      [](const Json& event) {
+                                                          return event.at("kind") == "git_mutation" &&
+                                                                 event.at("data").at("result").value("status", "") == "associated" &&
+                                                                 event.at("data").at("result").value("reason", "") == fixtureReason;
+                                                      })
+                                : recordedMutationReason(history, "git_open_pr"),
+              "PR creation or association lost its rationale in task history");
         if (updateCursorRace) {
             const std::string newSha(40, 'b');
             host->onPrStateUpdate = [&](std::string_view) {
