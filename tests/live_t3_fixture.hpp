@@ -1,11 +1,9 @@
 #pragma once
 
 #include "flock/task_control.hpp"
-#include "flock/task_target.hpp"
 #include "flock/task_history.hpp"
 #include "flock/model_error.hpp"
 #include "flock/person.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/tasks.hpp"
 #include "flock/decision.hpp"
 #include "flock/json.hpp"

@@ -78,13 +78,12 @@ LEFT JOIN session_invitations i ON i.message_id=m.id WHERE m.id=?
 }
 
 void ModelCalls::recordBotTool(std::string_view scope, Id messageId) {
-    recordAttempt(scope, "bot_tool", messageId, 0, 0);
+    recordAttempt(scope, "bot_tool", messageId);
 }
 
-Id ModelCalls::recordAttempt(std::string_view scope, std::string_view purpose, Id messageId, Id taskId, Id eventId) {
-    database.exec("INSERT INTO model_attempts(budget_id,purpose,time,message_id,task_id,event_id) VALUES(?,?,?,?,?,?)",
-                  {scope, purpose, unixTime(), messageId ? Json(messageId) : Json(nullptr), taskId ? Json(taskId) : Json(nullptr),
-                   eventId ? Json(eventId) : Json(nullptr)});
+Id ModelCalls::recordAttempt(std::string_view scope, std::string_view purpose, Id messageId) {
+    database.exec("INSERT INTO model_attempts(budget_id,purpose,time,message_id) VALUES(?,?,?,?)",
+                  {scope, purpose, unixTime(), messageId ? Json(messageId) : Json(nullptr)});
     return database.last();
 }
 

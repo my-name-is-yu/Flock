@@ -1,7 +1,6 @@
 #include "flock/conversation_intake.hpp"
 #include "../tests/support.hpp"
 #include "flock/task_control.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/task_list.hpp"
 #include "internal.hpp"
 #include "flock/tasks.hpp"
@@ -21,8 +20,6 @@
 #include "flock/t3_mcp.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
-#include "flock/wait.hpp"
-#include "flock/task_target.hpp"
 
 #include <nlohmann/json.hpp>
 

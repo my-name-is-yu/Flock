@@ -3,7 +3,6 @@
 #include "flock/bot_memory.hpp"
 #include "flock/secret_ref.hpp"
 #include "flock/conversation_intake.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/task_list.hpp"
 #include "flock/web_conversation_intake.hpp"
 #include "flock/conversations.hpp"

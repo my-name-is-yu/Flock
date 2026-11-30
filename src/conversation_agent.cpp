@@ -967,7 +967,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                 if (checkpoint.attempt && !error.retryFrom && repairableModelOutput(error.code) &&
                     !database.query("SELECT 1 FROM conversation_model_failures WHERE message_id=? AND repair_attempt_id IS NOT NULL", {id})
                          .next()) {
-                    repair = modelCalls.recordAttempt(modelCalls.messageModelScope(id), "conversation_turn", id, 0, 0);
+                    repair = modelCalls.recordAttempt(modelCalls.messageModelScope(id), "conversation_turn", id);
                     database.exec("UPDATE conversation_turns SET reserved_attempt=? WHERE message_id=?", {repair, id});
                     database.exec("DELETE FROM conversation_retries WHERE message_id=?", {id});
                 }
@@ -1151,7 +1151,7 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                     }
                     auto& attempt = checkpoint.attempt;
                     attempt = modelCalls.takeReservedConversationCall(id);
-                    if (!attempt) attempt = modelCalls.recordAttempt(modelCalls.messageModelScope(id), "conversation_turn", id, 0, 0);
+                    if (!attempt) attempt = modelCalls.recordAttempt(modelCalls.messageModelScope(id), "conversation_turn", id);
                     database.exec("INSERT INTO conversation_steps(message_id,step,attempt_id) VALUES(?,?,?)"
                                   " ON CONFLICT(message_id,step) DO UPDATE SET attempt_id=excluded.attempt_id",
                                   {id, step, attempt});

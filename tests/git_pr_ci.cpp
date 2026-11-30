@@ -1,7 +1,6 @@
 #include "flock/bot_lifecycle.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/task_history.hpp"
-#include "flock/task_intake.hpp"
 #include "fake_git.hpp"
 #include "fake_git_sessions.hpp"
 #include "flock/secret_ref.hpp"

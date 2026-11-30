@@ -155,7 +155,7 @@ CREATE TABLE session_participations(
 CREATE TABLE session_asks(
  person_id TEXT NOT NULL, request_id TEXT NOT NULL,
  participation_id INTEGER NOT NULL REFERENCES session_participations(id),
- request_digest TEXT NOT NULL, message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
+ request_digest TEXT NOT NULL, task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
  PRIMARY KEY(person_id,request_id));
 CREATE TABLE session_invitations(
  source_message_id INTEGER NOT NULL, step INTEGER NOT NULL,
@@ -226,7 +226,7 @@ CREATE UNIQUE INDEX local_machine_open_request
 CREATE TABLE model_attempts(
   id INTEGER PRIMARY KEY, budget_id TEXT NOT NULL,
   purpose TEXT NOT NULL, time INTEGER NOT NULL,
-  message_id INTEGER REFERENCES messages(id), task_id INTEGER REFERENCES tasks(id), usage TEXT);
+  message_id INTEGER REFERENCES messages(id), usage TEXT);
 
 CREATE TABLE message_attachments(
  message_id INTEGER NOT NULL REFERENCES messages(id), attachment_id TEXT NOT NULL,
@@ -351,7 +351,7 @@ CREATE TABLE external_mcp_allowed_bots(
 );
 CREATE TABLE external_mcp_receipts(
  connection_id TEXT NOT NULL REFERENCES external_mcp_connections(id), request_id TEXT NOT NULL,
- request_digest TEXT NOT NULL, message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
+ request_digest TEXT NOT NULL, task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
  PRIMARY KEY(connection_id,request_id)
 );
 

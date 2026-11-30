@@ -1,9 +1,9 @@
 #include "flock/t3_connection.hpp"
 #include <sqlite3.h>
 #include "support.hpp"
+#include "task_fixture.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/task_history.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/task_list.hpp"
 #include "flock/identity.hpp"
 #include "flock/secret_ref.hpp"
@@ -93,7 +93,7 @@ struct SessionAdapter final : T3 {
     std::string authGeneration(const std::string&, const Json&) override { return "auth"; }
     Delivery send(const Command& command) override {
         ++launches;
-        const auto thread = command.tool == CommandTool::follow_up ? command.target.threadId : "thread-" + std::to_string(launches);
+        const auto thread = command.target.threadId.empty() ? "thread-" + std::to_string(launches) : command.target.threadId;
         return {Delivery::Kind::Accepted, {thread, "run-" + std::to_string(launches), ""}, {}};
     }
     Delivery reconcile(const Command&) override { return {}; }
@@ -189,16 +189,6 @@ Json event(std::string thread, std::string id, std::string text) {
 
 Decision reply(std::string text) {
     return {"reply", {{"text", text}, {"suggestions", {"Start here", "Show me more"}}}, {}};
-}
-
-Decision answerQuestion(const Json& task, std::string_view text) {
-    return {"answer_task_question",
-            {{"taskId", task.at("id")},
-             {"waitId", task.at("wait").at("id")},
-             {"revisionId", task.at("currentRevision")},
-             {"generation", task.at("generation")},
-             {"text", text}},
-            {}};
 }
 
 Observation finished() {
@@ -552,9 +542,10 @@ void taskUpdates(const std::filesystem::path& database) {
     policyRules.setMode(root, "full");
     model.decideNext = std::move(taskModel);
     const auto receipt = Channels(store).receiveChannel(channel, "fixture-auth", original, intake);
-    for (int i = 0; i < 4; ++i) runtime.tick();
-    const Id taskId = TaskList(store).activeTasks("release").at(0).task.id;
-    check(Tasks(store).task(taskId).task.activeRun.has_value(), "Channel task did not start a Session");
+    runtime.runConversations();
+    const Id taskId = TaskList(store).activeTasks("release").at(0).id;
+    check(!Tasks(store).task(taskId).sessions.empty() && !Tasks(store).task(taskId).sessions.at(0).runId.empty(),
+          "Channel task did not start a Session");
     t3.observeRun = [](const RunRef&) {
         Observation observed;
         observed.kind = Observation::Kind::Question;
@@ -566,66 +557,57 @@ void taskUpdates(const std::filesystem::path& database) {
         return observed;
     };
     model.decideNext = [](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake")) return {"no_reply", Json::object(), {}};
+        if (input.event.contains("sessionWake")) {
+            const auto& question = input.event.at("task").at("sessions").at(0).at("question");
+            check(input.event.at("sessionWake").at("reason") == "question" && question.dump().find("Which private target?") != std::string::npos,
+                  "The Session question did not reach the Bot");
+            return reply("Which private target: Preview or Production?");
+        }
         return reply("Unexpected turn");
     };
-    const auto target = channelPolicyTarget({channel, "workspace", "", ""});
-    policyRules.setMode(root, "supervised");
-    policyRules.changeRule(root, RuleKind::ask, Action::channel_post, target, true);
+    const auto beforeQuestion = transport->effects.size();
     for (int i = 0; i < 4; ++i) runtime.tick();
-    check(transport->effects.size() == 3, "Task question sent before Ask-first approval");
-    const auto items = Inbox(store).inbox(owner);
-    const auto card = std::ranges::find_if(items, [](const auto& item) { return item.at("itemKind") == "policy_approval"; });
-    check(card != items.end(), "Task question did not create an approval");
-    Inbox(store).decideInbox(owner, {card->at("botId"), InboxKind::policy_approval, card->at("itemId"), 0, 0, 0, 0}, "allow_once");
-    const auto allowed = Inbox(store).decisionHistory(owner).at(0);
-    check(allowed.at("action") == "channel.post" && allowed.at("target") == card->at("target") && allowed.at("decidedByYou") == true,
-          "History did not say which approval the person allowed");
-    policyRules.changeRule(root, RuleKind::ask, Action::channel_post, target, false);
-    runtime.tick();
-
-    check(transport->effects.size() == 4 && transport->effects.back().at("origin").at("threadRef") == "private-origin" &&
-              transport->effects.back().at("payload").at("suggestions") == Json::array({"Preview", "Production"}),
-          "Task question was not delivered to the originating thread");
-    policyRules.setMode(root, "full");
+    runtime.runConversations();
+    check(transport->effects.size() == beforeQuestion + 1 && transport->effects.back().at("origin").at("threadRef") == "private-origin" &&
+              transport->effects.back().at("payload").at("text") == "Which private target: Preview or Production?",
+          "The Bot's question was not delivered to the originating thread");
 
     model.decideNext = [&](const ModelInput& input) -> Decision {
         check(input.task.at("tasks").empty() && input.history.empty(), "Another thread received private task context");
         const auto& steps = input.event.at("turn");
-        if (steps.empty()) return {"cancel_task", {{"taskId", taskId}, {"generation", Tasks(store).task(taskId).task.generation}}, {}};
+        if (steps.empty()) return {"cancel_task", {{"taskId", taskId}, {"reason", "Not needed"}}, {}};
         check(steps.at(0).at("result").at("ok") == false, "Another thread could address a private task by ID");
         return reply("No task in this thread.");
     };
     Channels(store).receiveChannel(channel, "fixture-auth", event("other-thread", "ask", "What is the release target?"), intake);
     runtime.runConversations();
-    check(Tasks(store).task(taskId).task.state == TaskState::waiting, "Another thread cancelled a private task");
+    check(Tasks(store).task(taskId).state == TaskState::open, "Another thread cancelled a private task");
 
     model.decideNext = [&](const ModelInput& input) -> Decision {
         if (input.event.contains("sessionWake"))
-            return input.event.at("turn").empty() ? Decision{"complete", {{"report", input.event.at("task").at("report")}}, {}}
-                                                  : reply("Private release completed.");
+            return input.event.at("turn").empty()
+                       ? Decision{"complete_task", {{"taskId", taskId}, {"report", input.event.at("task").at("sessions").at(0).at("report").at("excerpt")}}, {}}
+                       : reply("Private release completed.");
         const auto& steps = input.event.at("turn");
-        if (steps.empty()) return answerQuestion(taskJson(Tasks(store).task(taskId)), "Preview");
+        if (steps.empty()) return {"answer_session_question", {{"taskId", taskId}, {"answers", {{"target", "preview"}}}}, {}};
         check(steps.at(0).at("result").at("ok") == true, "Originating thread could not answer its question");
         return reply("Answer received.");
     };
     const auto answer = event("private-origin", "answer", "Preview");
     Channels(store).receiveChannel(channel, "fixture-auth", answer, intake);
     runtime.runConversations();
-    check(Inbox(store).decisionHistory(root).at(0).at("decidedBy") == owner.id, "Channel decision lost the verified sender");
     t3.observeRun = [](const RunRef&) { return finished(); };
     for (int i = 0; i < 5; ++i) runtime.tick();
     runtime.runConversations();
-    check(Tasks(store).task(taskId).task.state == TaskState::completed && transport->effects.size() == 8 &&
-              transport->effects.at(6).at("origin").at("threadRef") == "private-origin" &&
-              transport->effects.at(6).at("payload").at("text") == "Session report" &&
+    const auto delivered = transport->effects.size();
+    check(Tasks(store).task(taskId).state == TaskState::completed && Tasks(store).task(taskId).report == "Session report" &&
               transport->effects.back().at("origin").at("threadRef") == "private-origin" &&
               transport->effects.back().at("payload").at("text") == "Private release completed.",
           "Task completion or the Bot's follow-up was not delivered to the originating thread");
     check(Channels(store).receiveChannel(channel, "fixture-auth", original, intake) == receipt, "Task-start event changed on replay");
     Channels(store).receiveChannel(channel, "fixture-auth", answer, intake);
     runtime.runConversations();
-    check(transport->effects.size() == 8, "Task replay repeated a channel update");
+    check(transport->effects.size() == delivered, "Task replay repeated a channel update");
 }
 
 void compactedContextIsWebScoped(const std::filesystem::path& database) {
@@ -793,95 +775,6 @@ void sessionEvidence(const std::filesystem::path& database) {
           "A Web search cursor crossed into a channel thread");
 }
 
-void taskQuestionChoices(const std::filesystem::path& database) {
-    Store store(database);
-    SessionAdapter t3;
-    Script model;
-    auto transport = std::make_shared<RecordedTransport>();
-    transport->loseNextSlackReply = false;
-    connect(store, transport);
-    shareBot(store, "release");
-    const auto channel = ChannelKind::slack;
-    Runtime runtime(store, model, t3, [](auto) { return std::string{}; });
-    t3.observeRun = [](const RunRef& run) {
-        Observation observed;
-        observed.kind = Observation::Kind::Question;
-        observed.question.requestId = "question-" + run.runId;
-        observed.question.fields = {
-            {.id = "continue", .prompt = "Continue?", .freeform = false, .options = {{"Yes", "yes"}, {"No", "no"}}}};
-        return observed;
-    };
-    model.decideNext = [](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake"))
-            return input.event.at("sessionWake").at("reason") == "question" ? Decision{"no_reply", Json::object(), {}} : reply("Noted.");
-        if (input.event.at("turn").empty()) return {"start_task", {{"request", input.event.at("text")}}, {}};
-        return reply("Task started.");
-    };
-    const auto start = [&](const std::string& project) {
-        Channels(store).receiveChannel(channel, "fixture-auth", event("choice-thread", project, project),
-                                       [&](std::string_view bot, std::string_view text) {
-                                           auto route = intake(bot, text);
-                                           route.projectId = project;
-                                           return route;
-                                       });
-        for (int i = 0; i < 8; ++i) runtime.tick();
-        const auto task = taskJson(Tasks(store).task(TaskList(store).activeTasks("release").at(0).task.id));
-        check(task.at("state") == "waiting" && transport->effects.back().at("payload").at("suggestions") == Json::array({"Yes", "No"}),
-              "The task question was not posted");
-        return std::pair{task, transport->effects.back().at("externalMessageId")};
-    };
-    const auto [first, firstPost] = start("first");
-    const auto [second, secondPost] = start("second");
-    check(first.at("id") != second.at("id") && firstPost != secondPost &&
-              Tasks(store).task(first.at("id")).task.state == TaskState::waiting,
-          "Both questions must be open at the same time");
-    auto answer = event("choice-thread", "answer-first", "Yes");
-    answer["replyToExternalMessageId"] = firstPost;
-    auto wrongThread = answer;
-    wrongThread["threadRef"] = "another-thread";
-    rejects([&] { Channels(store).receiveChannel(channel, "fixture-auth", wrongThread, intake); });
-
-    const auto recordedChoice = [&](const Json& task, const Json& receipt) {
-        return std::ranges::any_of(TaskHistory(store).history(task.at("id"), 0, 200), [&](const Json& event) {
-            const auto& data = event.at("data");
-            return event.at("kind") == "user_answer" && data.at("text") == "Yes" && data.at("messageId") == receipt.at("messageId") &&
-                   data.at("waitId") == task.at("wait").at("id");
-        });
-    };
-    model.decideNext = [&](const ModelInput& input) -> Decision {
-        if (input.event.at("turn").empty()) return answerQuestion(first, "Yes");
-        return reply("Done.");
-    };
-    const auto receipt = Channels(store).receiveChannel(channel, "fixture-auth", answer, intake);
-    runtime.runConversations();
-    check(recordedChoice(first, receipt) && taskJson(Tasks(store).task(second.at("id"))).at("wait") == second.at("wait"),
-          "Only the selected question should receive the exact choice");
-    check(Channels(store).receiveChannel(channel, "fixture-auth", answer, intake) == receipt, "Choice replay changed the receipt");
-    answer["replyToExternalMessageId"] = secondPost;
-    rejects([&] { Channels(store).receiveChannel(channel, "fixture-auth", answer, intake); });
-
-    auto clarification = event("choice-thread", "clarify-second", "What happens if I say yes?");
-    clarification["replyToExternalMessageId"] = secondPost;
-    model.decideNext = [](const ModelInput&) {
-        auto clarification = reply("The Session continues. Shall it proceed?");
-        clarification.args["continuesQuestion"] = true;
-        return clarification;
-    };
-    Channels(store).receiveChannel(channel, "fixture-auth", clarification, intake);
-    runtime.runConversations();
-    auto followup = event("choice-thread", "answer-clarification", "Yes");
-    followup["replyToExternalMessageId"] = transport->effects.back().at("externalMessageId");
-
-    model.decideNext = [&](const ModelInput& input) -> Decision {
-        if (input.event.at("turn").empty()) return answerQuestion(second, "Yes");
-        return reply("Done.");
-    };
-    const auto followed = Channels(store).receiveChannel(channel, "fixture-auth", followup, intake);
-    runtime.runConversations();
-    check(recordedChoice(second, followed) && taskJson(Tasks(store).task(second.at("id"))).at("wait").is_null(),
-          "Reply to a Bot clarification could not answer its original question");
-}
-
 void local(const std::filesystem::path& database, const std::string& path) {
     Store store(database);
     shareBot(store, "release");
@@ -895,12 +788,11 @@ void local(const std::filesystem::path& database, const std::string& path) {
     const auto session = [&](auto bot) {
         auto route = intake(bot, "Prepare");
         route.projectId += std::to_string(++project);
-        const auto task = TaskIntake(store).submit(route);
-        for (int i = 0; i < 3; ++i) runtime.tick();
-        auto run = Tasks(store).task(task).task.activeRun;
-        check(run.has_value(), "Fixture Session did not start");
-        sessionTasks[run->ref.threadId] = task;
-        return std::move(run->ref);
+        const auto suffix = std::to_string(project);
+        const RunRef run{"session-thread-" + suffix, "session-run-" + suffix, ""};
+        sessionTasks[run.threadId] =
+            flockv0::test::saveTask(store, bot, "Prepare", {flockv0::test::runningSession("env", run.threadId, run.runId, route.projectId)});
+        return run;
     };
     auto a = session("release");
     const auto b = session("release"), peer = session("peer");
@@ -938,20 +830,15 @@ void local(const std::filesystem::path& database, const std::string& path) {
     const auto sessionA = sessionTasks.at(originalRun.threadId);
     model.decideNext = [&](const ModelInput& input) {
         if (!input.event.at("turn").empty()) return reply("Queued");
-        return Decision{"send_to_task",
-                        {{"taskId", sessionA},
-                         {"generation", Tasks(store).task(sessionA).task.generation},
-                         {"instruction", "Continue in this Session"}},
-                        {}};
+        return Decision{"send_to_task", {{"taskId", sessionA}, {"instruction", "Continue in this Session"}}, {}};
     };
     ConversationIntake(store).receive(localOwner, intake("release", ""), std::to_string(++count), "Continue in this Session");
     runtime.runConversations();
     t3.observeRun = [&](const RunRef& run) { return run.runId == originalRun.runId ? finished() : Observation{}; };
     for (int i = 0; i < 5; ++i) runtime.tick();
-    for (const auto& row : TaskList(store).activeTasks("release")) {
-        const auto& active = row.task.activeRun;
-        if (active && active->ref.threadId == originalRun.threadId) a = active->ref;
-    }
+    for (const auto& row : TaskList(store).activeTasks("release"))
+        for (const auto& active : row.sessions)
+            if (active.threadId == originalRun.threadId) a = {active.threadId, active.runId, active.link};
     check(a.runId != originalRun.runId, "Fixture did not start a follow-up Run in Session A");
     LocalMachines(store).decideLocalConnection(owner, id, true);
     rejects([&] { operation(originalRun, "read_file", path); });
@@ -1001,7 +888,6 @@ int main() {
         compactedContextIsWebScoped(temp.path / "compacted-context-scope.db");
         sessionEvidence(temp.path / "session-evidence.db");
         managersUseBotToolsInChannels(temp.path / "managers-channel-tools.db");
-        taskQuestionChoices(temp.path / "task-question-choices.db");
         local(temp.path / "local.db", std::filesystem::canonical(path).string());
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

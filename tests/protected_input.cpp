@@ -1,6 +1,6 @@
 #include "flock/conversation_intake.hpp"
 #include "support.hpp"
-#include "flock/task_intake.hpp"
+#include "task_fixture.hpp"
 #include "flock/tasks.hpp"
 #include "flock/secret_ref.hpp"
 #include "flock/board_inbox.hpp"
@@ -97,19 +97,18 @@ struct RunningAdapter : Adapter {
 void runningSessions(const std::filesystem::path& path) {
     Store store(path);
     Policy policy{store};
-    WorkModel model;
     RunningAdapter adapter;
-    Runtime runtime(store, model, adapter, [](auto) { return std::string{}; });
-    TaskIntake(store).submit({"Ernest", "read repository", "env", "project"});
-    TaskIntake(store).submit({"Reviewer", "review repository", "env", "other-project"});
-    for (int i = 0; i < 30 && adapter.running.size() < 2; ++i) runtime.tick();
-    check(adapter.running.size() == 2, "two Bots' tasks did not launch under distinct owners");
+    for (const auto& [bot, project] : {std::pair{"Ernest", "project"}, {"Reviewer", "other-project"}}) {
+        adapter.running[bot] = {std::string("thread-") + bot, std::string("run-") + bot, {}};
+        flockv0::test::saveTask(store, bot, "read repository",
+                                {flockv0::test::runningSession("env", adapter.running[bot].threadId, adapter.running[bot].runId, project)});
+    }
     std::vector<std::string> completed;
     auto read = [&](const std::string& bot, bool upstream = true) {
         policy.executeSessionResource(
             "env", adapter.running.at(bot), readRepo, [&] { return upstream; },
             [&](Id task) {
-                check(Tasks(store).task(task).task.botId == bot, "execution callback received the wrong owner");
+                check(Tasks(store).task(task).botId == bot, "execution callback received the wrong owner");
                 completed.push_back(bot);
             });
     };
@@ -165,18 +164,6 @@ void policyRules(const std::filesystem::path& path) {
     denied([&] { botAccess.setMember(viewer, "Ernest", stranger.id, true); });
     botAccess.setMember(admin, "Ernest", viewer.id, false);
     check(!policy.allows(viewer, Action::bot_talk, "Ernest"), "removed member retained access");
-}
-
-void freshLaunch(const std::filesystem::path& path) {
-    Store store(path);
-    RunningAdapter adapter;
-    WorkModel model;
-    Runtime runtime(store, model, adapter, [](auto) { return std::string{}; });
-    auto task = TaskIntake(store).submit({"Fresh", "read repository", "env", "project"});
-    PolicyRules{store}.changeNeverRule(owner, Action::environment_launch, "env", true);
-    for (int i = 0; i < 6; ++i) runtime.tick();
-    check(adapter.running.empty() && taskJson(Tasks(store).task(task)).at("wait").at("reason") == "settings",
-          "pending launch permission reached T3");
 }
 
 void freshPendingSecretRequests(const std::filesystem::path& path) {
@@ -284,7 +271,8 @@ void exercise(const std::filesystem::path& dir) {
     BotAccess botAccess{store};
     SecretRequests secretRequests{store};
     Intake ernest{"Ernest", "read", "env", "project"}, reviewer{"Reviewer", "review", "env", "project"};
-    auto child = TaskIntake(store).submit(ernest), peerChild = TaskIntake(store).submit(reviewer);
+    auto child = flockv0::test::saveTask(store, ernest.botId, ernest.request),
+         peerChild = flockv0::test::saveTask(store, reviewer.botId, reviewer.request);
     ToolModel model;
     Adapter t3;
     std::vector<BotChange> applied;
@@ -386,7 +374,6 @@ int main() {
     try {
         const auto& directory = scratch.path;
         policyRules(directory / "race.db");
-        freshLaunch(directory / "fresh.db");
         runningSessions(directory / "peers.db");
         freshPendingSecretRequests(directory / "secret-requests" / "state.db");
         creationRecoversWithOriginalOwner(directory / "creation-recovery.db", true);

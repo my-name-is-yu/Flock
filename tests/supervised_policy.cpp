@@ -1,8 +1,8 @@
 #include "flock/conversations.hpp"
 #include "support.hpp"
+#include "task_fixture.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/task_control.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/identity.hpp"
 #include "flock/secret_ref.hpp"
 #include "flock/tasks.hpp"
@@ -29,7 +29,6 @@
 #include "flock/t3_command.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
-#include "flock/task_target.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -79,9 +78,14 @@ struct FixtureModel : Model {
         const auto& steps = in.event.at("turn");
         if (in.event.contains("task") && in.event.at("task").contains("denied"))
             return {{{"reply", {{"text", "Not done: " + in.event.at("task").at("denied").get<std::string>()}}, "Tell the person"}}};
-        if (in.event.contains("automation"))
-            return {{steps.empty() ? Decision{"start_task", {{"request", in.event.at("text")}}, {}}
-                                   : Decision{"no_reply", Json::object(), {}}}};
+        if (in.event.contains("automation")) {
+            if (steps.empty()) return {{{"start_task", {{"request", in.event.at("text")}}, {}}}};
+            // The Bot tells the person when Flock refused its work.
+            const auto& result = steps.back().at("result");
+            if (result.value("ok", true) == false)
+                return {{{"reply", {{"text", "Not done: " + result.value("error", std::string{})}}, "Tell the person"}}};
+            return {{{"no_reply", Json::object(), {}}}};
+        }
         if (steps.empty() || (retry && steps.size() == 1)) return {{action}};
         outcome = steps;
         return {{{"reply", {{"text", "Done"}}, "Reply"}}};
@@ -165,30 +169,35 @@ void reopen(const std::filesystem::path& path) {
     check(applied == 1, "Reopened turn could not consume approval");
 }
 
-void reopenDirectTask(const std::filesystem::path& path) {
-    Id task;
+void reopenStartTask(const std::filesystem::path& path) {
     {
         Store store(path);
         BotAccess{store}.setOwner(requester, "release");
         PolicyRules{store}.setMode(localOwner, "supervised");
         Memory(store).memory(requester, "release", "write_memory",
                              {{"baseVersion", 0}, {"summary", "Update memory"}, {"content", "Use the old signing process."}});
-        task = TaskIntake(store).submit({"release", "Build the release", "env", "project", Json::object()}, &requester);
+        FixtureModel model;
+        model.action = {"start_task", {{"request", "Build the release"}}, "Start"};
+        Adapter adapter;
+        Runtime runtime(store, model, adapter, [](auto) { return std::string{}; });
+        ConversationIntake(store).receive(requester, intake, "build", "Build the release");
+        runtime.runConversations();
+        check(adapter.sends == 0, "Supervised work reached T3 before approval");
     }
     Store reopened(path);
-    FixtureModel model;
-    Adapter adapter;
-    Runtime runtime(reopened, model, adapter, [](auto) { return std::string{}; });
-    for (int i = 0; i < 6; ++i) runtime.tick();
     const auto items = Inbox(reopened).inbox(requester);
-    check(items.size() == 1 && items.at(0).at("taskId") == task && items.at(0).at("expiresAt") == 0 && adapter.sends == 0,
-          "A saved direct request lost its approval for the original requester");
+    check(items.size() == 1 && items.at(0).at("itemKind") == "policy_approval" && items.at(0).at("expiresAt") == 0,
+          "A pending start lost its approval for the original requester");
     check(items.dump().find("Use the old signing process.") == std::string::npos, "The approval displayed the Bot's private memory");
     Memory(reopened).memory(requester, "release", "write_memory",
                             {{"baseVersion", 1}, {"summary", "Update memory"}, {"content", "Use the current signing process."}});
+    FixtureModel model;
+    model.action = {"start_task", {{"request", "Build the release"}}, "Start"};
+    Adapter adapter;
+    Runtime runtime(reopened, model, adapter, [](auto) { return std::string{}; });
     Inbox(reopened).decideInbox(requester, target(items.at(0)), "allow_once");
-    for (int i = 0; i < 6; ++i) runtime.tick();
-    check(adapter.sends == 1, "The saved direct request did not launch after approval");
+    runtime.runConversations();
+    check(adapter.sends == 1, "The approved start did not reach T3");
     check(adapter.instruction.find("Use the current signing process.") != std::string::npos &&
               adapter.instruction.find("Use the old signing process.") == std::string::npos,
           "The approved work did not use memory current at dispatch");
@@ -392,16 +401,6 @@ void scheduled(const std::filesystem::path& path) {
     const auto pump = [&] {
         for (int i = 0; i < 6; ++i) runtime.tick();
     };
-    const auto anonymous = TaskIntake(store).submit({"release", "No person originated this task", "env", "anonymous-project"});
-    pump();
-    check(adapter.sends == 0 &&
-              std::ranges::none_of(Inbox(store).inbox(requester),
-                                   [](const auto& item) { return item.at("itemKind") == "policy_approval"; }) &&
-              taskJson(Tasks(store).task(anonymous)).at("wait").at("text").get<std::string>().find("denied by policy") != std::string::npos,
-          "unanswerable task received a card or was silently denied");
-    TaskControl(store).operate(requester, TaskTarget::from(Tasks(store).task(anonymous).task, 0), "cancel");
-    pump();
-
     const auto schedule = [&] {
         Automations(store).createAutomation(
             requester, intake,
@@ -409,19 +408,6 @@ void scheduled(const std::filesystem::path& path) {
         ++now;
         pump();
     };
-    const auto staleTask = TaskIntake(store).submit({"release", "Cancel a pending launch", "env", "stale-project"}, &requester);
-    pump();
-    const auto staleItem = Inbox(store).inbox(requester).at(0);
-    check(staleItem.at("taskId") == staleTask && staleItem.at("prompt").dump().find("Cancel a pending launch") != std::string::npos,
-          "pending launch card did not bind the task and its prepared instruction");
-    auto stale = target(staleItem);
-    check(taskJson(Tasks(store).task(staleTask)).at("wait").at("reason") == "policy_approval", "task never entered its durable wait");
-    Inbox(store).decideInbox(requester, stale, "allow_once");
-    TaskControl(store).operate(requester, TaskTarget::from(Tasks(store).task(staleTask).task, 0), "cancel");
-    pump();
-    check(adapter.sends == 0, "an approved action ran after the task was cancelled");
-    rejected([&] { Inbox(store).decideInbox(requester, stale, "allow_once"); });
-
     schedule();
     auto items = Inbox(store).inbox(requester);
     check(items.size() == 1 && items.at(0).at("expiresAt") == now + 1800, "background approval has the wrong recipient or expiry");
@@ -443,8 +429,6 @@ void scheduled(const std::filesystem::path& path) {
     pump();
     check(adapter.sends == 0 && Conversations(store).conversation("release").dump().find("expired") != std::string::npos,
           "expired action ran or the person was never told");
-    TaskControl(store).operate(requester, TaskTarget::from(Tasks(store).task(item.at("taskId")).task, 0), "cancel");
-    pump();
     schedule();
     check(adapter.sends == 1 && Inbox(store).inbox(requester).empty(), "next-time rule did not admit only future work");
 }
@@ -519,80 +503,6 @@ void channel(const std::filesystem::path& path) {
     check(transport->reactions == 1 && Inbox(store).inbox(localOwner).empty(), "reacting in the asking conversation needed approval");
 }
 
-void stopRequesterDecidesCurrentStopApproval(const std::filesystem::path& path) {
-    Store store(path);
-    PolicyRules policyRules{store};
-    policyRules.setMode(localOwner, "supervised");
-    const Person stopRequester{"stop-requester"};
-    BotAccess{store}.setMember(localOwner, "release", stopRequester.id, true);
-    const auto taskId = TaskIntake(store).submit({"release", "Stop the assigned Run", "env", "project"}, &stopRequester);
-    const auto task = taskJson(Tasks(store).task(taskId));
-    const auto revision = task.value("currentRevision", Id{0});
-    const auto generation = task.value("generation", Id{0});
-    sqlite3* raw = nullptr;
-    check(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "could not open the isolated stop-approval fixture");
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-    sqlite3_stmt* statement = nullptr;
-    check(sqlite3_prepare_v2(db.get(), "UPDATE tasks SET state='running' WHERE id=?", -1, &statement, nullptr) == SQLITE_OK,
-          "could not prepare the current stop task");
-    sqlite3_bind_int64(statement, 1, taskId);
-    check(sqlite3_step(statement) == SQLITE_DONE, "could not activate the stop task");
-    sqlite3_finalize(statement);
-    const Json outbox = {{"target", nullptr},
-                         {"questionId", ""},
-                         {"answers", Json::object()},
-                         {"instructions", Json::array()},
-                         {"contextIds", Json::object()},
-                         {"sourceResultRefs", Json::array()},
-                         {"destinationAction", true}};
-    check(sqlite3_prepare_v2(db.get(),
-                             "INSERT INTO outbox(id,task_id,phase,tool,environment_id,project_id,instruction,stop_operation,data)"
-                             " VALUES('destination-action',?,'started','delegate','env','project','','stop-request-1',?)",
-                             -1, &statement, nullptr) == SQLITE_OK,
-          "could not prepare the started destination outbox");
-    sqlite3_bind_int64(statement, 1, taskId);
-    const auto outboxText = outbox.dump();
-    sqlite3_bind_text(statement, 2, outboxText.c_str(), -1, SQLITE_TRANSIENT);
-    check(sqlite3_step(statement) == SQLITE_DONE, "could not persist the started destination outbox");
-    sqlite3_finalize(statement);
-    check(sqlite3_prepare_v2(db.get(), "SELECT revision FROM policy_settings WHERE id=1", -1, &statement, nullptr) == SQLITE_OK &&
-              sqlite3_step(statement) == SQLITE_ROW,
-          "could not read the current policy revision");
-    const auto modeRevision = sqlite3_column_int64(statement, 0);
-    sqlite3_finalize(statement);
-    check(sqlite3_prepare_v2(db.get(), R"SQL(
-INSERT INTO policy_approvals(operation,bot,action,target,fingerprint,preview,scope,requester,anchor,turn,task,
- revision,generation,created_at,expires_at,mode_revision,status,wait_id,card_generation,resume_state)
-VALUES('run-stop/stop-request-1','release','t3_send','cloud:thread','fixture','Stop the assigned Run',?,?,?,?,?,?,?, ?,0,?,'pending',0,3,'')
-)SQL",
-                             -1, &statement, nullptr) == SQLITE_OK,
-          "could not prepare the stop-requester approval");
-    const auto scope = "task/" + std::to_string(taskId);
-    sqlite3_bind_text(statement, 1, scope.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 2, stopRequester.id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(statement, 3, 0);
-    sqlite3_bind_int64(statement, 4, 0);
-    sqlite3_bind_int64(statement, 5, taskId);
-    sqlite3_bind_int64(statement, 6, revision);
-    sqlite3_bind_int64(statement, 7, generation);
-    sqlite3_bind_int64(statement, 8, unixTime());
-    sqlite3_bind_int64(statement, 9, modeRevision);
-    check(sqlite3_step(statement) == SQLITE_DONE, "could not persist the stop-requester approval");
-    sqlite3_finalize(statement);
-
-    const auto cards = Inbox(store).inbox(stopRequester, "release");
-    check(cards.size() == 1 && cards.at(0).at("canDecide") == true && cards.at(0).at("canSaveRule") == false &&
-              cards.at(0).at("taskId") == taskId,
-          "the stop requester did not receive the current one-shot approval");
-    Inbox(store).decideInbox(stopRequester, target(cards.at(0)), "allow_once");
-    check(sqlite3_prepare_v2(db.get(), "SELECT status FROM policy_approvals WHERE operation='run-stop/stop-request-1'", -1, &statement,
-                             nullptr) == SQLITE_OK &&
-              sqlite3_step(statement) == SQLITE_ROW &&
-              std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0))) == "approved",
-          "Store::decideInbox did not accept the authorized stop requester");
-    sqlite3_finalize(statement);
-}
-
 void secrets(const std::filesystem::path& path) {
     Store store(path);
     SecretRequests secretRequests{store};
@@ -602,7 +512,7 @@ void secrets(const std::filesystem::path& path) {
     const auto request = secretRequests.requestSecret("release", secret);
     constexpr auto value = "SECRET_FIXTURE_VALUE";
     secretRequests.submitSecret(requester, "release", request, value);
-    auto task = TaskIntake(store).submit({"release", "Use the token", "env", "project"}, &requester);
+    auto task = flockv0::test::saveTask(store, TaskData{.botId = "release", .request = "Use the token", .requester = requester.id});
     unsigned uses = 0;
     const auto adapter = [&](std::string_view token) {
         check(token == value, "protected value did not reach the adapter");
@@ -627,11 +537,10 @@ int main() {
     try {
         rules(root / "rules.db");
         reopen(root / "reopen.db");
-        reopenDirectTask(root / "direct-request.db");
+        reopenStartTask(root / "start-request.db");
         turns(root / "turns.db");
         downstreamApproval(root / "one-shot.db");
         scheduled(root / "scheduled.db");
-        stopRequesterDecidesCurrentStopApproval(root / "stop-requester.db");
         secrets(root / "secrets.db");
         channel(root / "channel.db");
     } catch (const std::exception& error) {
