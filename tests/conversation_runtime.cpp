@@ -1440,6 +1440,29 @@ void informationOnlySessionMessageSkipsTheEndWake() {
         }
 }
 
+void sessionWakeKeepsEarlierQuietSends() {
+    Fixture f;
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    f.t3.sessions[{"desktop", "session-shared"}] = {"Existing Session",     "Project", "project", "running", "2026-11-25T00:00:00Z",
+                                                    "2026-11-25T00:00:00Z", {},        false};
+    f.t3.sessionWakeReason = "finished";
+    const auto send = [&](std::string text, bool wake) {
+        Json args{{"environmentId", "desktop"}, {"threadId", "session-shared"}, {"text", text}};
+        if (!wake) args["wakeOnFinish"] = false;
+        f.script(text, {[args](const ModelInput&) { return Decision{"message_session", args, "Tell the Session"}; },
+                        [](const ModelInput&) { return Decision{"reply", {{"text", "Sent."}}, "Report the send"}; }});
+        f.receive("send-" + text, text);
+        f.tick(4);
+    };
+    send("Quiet note about the schema", false);
+    send("Loud note about the release", true);
+    const auto wake = std::ranges::find_if(f.model.turnInputs, [](const ModelInput& input) { return input.event.contains("sessionWake"); });
+    check(wake != f.model.turnInputs.end(), "the second send did not wake the Bot");
+    const auto history = wake->history.dump();
+    check(history.find("Quiet note about the schema") != std::string::npos && history.find("Loud note about the release") != std::string::npos,
+          "a Session wake lost an earlier send to the same Session: " + history);
+}
+
 void usageReportSeparatesRequestsAndMarksMissingUsage() {
     Fixture f;
     f.script("First request", {say("First.")});
@@ -2231,6 +2254,7 @@ int main() {
         {"savedDestinationFollowupStopTargetsOnlyItsRun", [] { savedDestinationFollowupStopTargetsOnlyItsRun(); }},
         {"ordinarySessionApprovalKeepsItsPayload", [] { ordinarySessionApprovalKeepsItsPayload(); }},
         {"informationOnlySessionMessageSkipsTheEndWake", [] { informationOnlySessionMessageSkipsTheEndWake(); }},
+        {"sessionWakeKeepsEarlierQuietSends", [] { sessionWakeKeepsEarlierQuietSends(); }},
         {"usageReportSeparatesRequestsAndMarksMissingUsage", [] { usageReportSeparatesRequestsAndMarksMissingUsage(); }},
         {"usageReportKeepsRequestsWithAnExpectedWakeRunning", [] { usageReportKeepsRequestsWithAnExpectedWakeRunning(); }},
         {"turnsKeepOneToolCatalog", [] { turnsKeepOneToolCatalog(); }},

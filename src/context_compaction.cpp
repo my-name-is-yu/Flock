@@ -112,7 +112,9 @@ Json ConversationContextStorage::conversationHistory(const conversation::Message
     Json history = Json::array();
     Id boundary = 0;
     Json summary;
-    if (!summaries.empty()) {
+    // A wake sees only its own work, which the person conversation's summary does not cover, so it ignores that boundary.
+    const auto scope = historyScope(message);
+    if (!summaries.empty() && scope.kind == HistoryScope::Kind::conversation) {
         const auto& saved = summaries.front();
         boundary = saved.at("endMessageId");
         summary = {{"kind", "conversation_compaction"},
@@ -134,7 +136,6 @@ WHERE entry.bot_id=? AND entry.id>?
     Json filter{message.bot, boundary, message.id, message.channelScope, message.channelScope};
     // A wake sees only the history of the work that woke it; other turns see the conversation without Session reports,
     // which the Bot reads with read_result when it needs them. Concurrent work then cannot push the person's requests out.
-    const auto scope = historyScope(message);
     if (scope.kind == HistoryScope::Kind::task) {
         eligible += R"SQL(  AND (entry.task_id=? OR (entry.kind IN ('conversation_message','conversation_reply') AND (entry.source_message_id=?
     OR entry.source_message_id IN (SELECT id FROM messages WHERE bot_id=? AND json_extract(routing,'$.sessionWake.taskId')=?)
@@ -147,9 +148,10 @@ WHERE entry.bot_id=? AND entry.id>?
     SELECT id FROM messages WHERE bot_id=? AND json_extract(routing,'$.sessionWake.environmentId')=?
       AND json_extract(routing,'$.sessionWake.threadId')=?
     UNION SELECT json_extract(routing,'$.sessionWake.sourceMessageId') FROM messages WHERE bot_id=?
-      AND json_extract(routing,'$.sessionWake.environmentId')=? AND json_extract(routing,'$.sessionWake.threadId')=?)
+      AND json_extract(routing,'$.sessionWake.environmentId')=? AND json_extract(routing,'$.sessionWake.threadId')=?
+    UNION SELECT message_id FROM session_message_waits WHERE bot=? AND environment=? AND thread=?)
 )SQL";
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < 3; ++i)
             for (const Json& value : {Json(message.bot), Json(scope.environmentId), Json(scope.threadId)}) filter.push_back(value);
     } else {
         eligible += "  AND entry.kind<>'report' AND json_type(wm.routing,'$.sessionWake') IS NULL\n";

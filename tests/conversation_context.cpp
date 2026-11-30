@@ -592,6 +592,30 @@ void wakeKeepsSharedFollowUpAndCannotCompact() {
     require(compactResult.value("ok", true) == false, "a wake compacted the whole conversation: " + compactResult.dump());
 }
 
+void wakeIgnoresPersonCompaction() {
+    Fixture f;
+    const auto task = f.start("Compare option A");
+    f.bot.conversation = [&](const ModelInput& input) -> Decision {
+        if (input.event.contains("sessionWake")) return {"reply", {{"text", "Still working"}}, "Keep the task open"};
+        return {"reply", {{"text", "Noted"}}, "Tell the person"};
+    };
+    f.t3.finish("run-1", "First report about option A");
+    f.ticks(3);
+    f.runtime->runConversations();
+    f.bot.conversation = {};
+    f.turn("Another note");
+    const auto summary = f.call("compact_conversation", {{"endMessageId", f.bot.history.back().at("messageId")}, {"summary", "Earlier talk"}});
+    f.call("send_to_task", {{"taskId", task}, {"instruction", "Check once more"}});
+    f.t3.finish(f.t3.runs.at(f.t3.commands.back().actionId).runId, "Second report about option A");
+    f.ticks(3);
+    f.runtime->runConversations();
+    const auto wake = f.bot.history.dump();
+    require(summary.value("ok", false) && wake.find("First report about option A") != std::string::npos &&
+                wake.find("Second report about option A") != std::string::npos &&
+                wake.find("Earlier talk") == std::string::npos,
+            "a person compaction hid a task's own history from its wake: " + wake);
+}
+
 int main() {
     try {
         taskLaunchHonorsNeverAndProtectedText();
@@ -606,6 +630,7 @@ int main() {
         wakeHistoryStaysOnItsTask();
         wakeRunsBesidePersonTurn();
         wakeKeepsSharedFollowUpAndCannotCompact();
+        wakeIgnoresPersonCompaction();
         scopedCompactionPages();
         historyKeepsWholeEntriesWithinItsBudget();
         compactConversationAcrossRestart();
