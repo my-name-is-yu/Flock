@@ -517,10 +517,15 @@ void recover(Scenario& fixture) {
     check(Scenario::status(task, fixture.local) == "running" && Scenario::status(task, fixture.mini) == "unknown" &&
               fixture.model.startResult.value("delivery", "") == "unknown",
           "the Bot must learn that the Mini launch is unconfirmed after a restart: " + taskJson(task).dump());
+    // While the task is open, Flock asks T3 again and recovers the Mini launch without sending it twice.
+    fixture.advanceUntil([&](const TaskData& task) { return Scenario::status(task, fixture.mini) == "running"; },
+                         "the open task should recover the Mini launch T3 accepted");
     fixture.local.configure({{"multiStatus", "completed"}});
+    fixture.mini.configure({{"multiStatus", "completed"}});
     fixture.advanceUntil([](const TaskData& task) { return task.state == TaskState::completed; },
-                         "the Bot should close the task once the confirmed Run finishes");
+                         "the Bot should close the task once both Runs finish");
     fixture.checkSession(fixture.local, "finished");
+    fixture.checkSession(fixture.mini, "finished");
     fixture.checkLaunches();
 }
 }

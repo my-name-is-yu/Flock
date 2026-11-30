@@ -35,6 +35,7 @@ VALUES
     ('index', 'session_message_interrupts_due', 'session_message_waits', 'CREATE INDEX session_message_interrupts_due ON session_message_waits(interrupt_at) WHERE interrupt_at IS NOT NULL'),
     ('index', 'session_message_sends_by_message', 'session_message_sends', 'CREATE INDEX session_message_sends_by_message ON session_message_sends(message_id)'),
     ('index', 'session_message_sends_due', 'session_message_sends', 'CREATE INDEX session_message_sends_due ON session_message_sends(interrupt_at) WHERE interrupt_at IS NOT NULL'),
+    ('index', 'session_message_sends_retry', 'session_message_sends', 'CREATE INDEX session_message_sends_retry ON session_message_sends(retry_at) WHERE retry_at IS NOT NULL'),
     ('index', 'session_message_waits_participation', 'session_message_waits', 'CREATE INDEX session_message_waits_participation ON session_message_waits(bot,environment,thread)'),
     ('index', 'session_queue_cancellations_due', 'session_queue_cancellations', 'CREATE INDEX session_queue_cancellations_due ON session_queue_cancellations(retry_at) WHERE state=''pending'''),
     ('index', 'sqlite_autoindex_automation_firings_1', 'automation_firings', NULL),
@@ -300,7 +301,9 @@ VALUES
   tool TEXT NOT NULL DEFAULT ''message_session'', project TEXT NOT NULL DEFAULT '''',
   task_session_id INTEGER REFERENCES task_sessions(id),
   -- An answer''s Run, link, question ID and values, so an uncertain answer can be reconciled.
-  answer TEXT)'),
+  answer TEXT,
+  -- When an uncertain send of an open task is next checked with T3.
+  retry_at INTEGER)'),
     ('table', 'session_message_waits', 'session_message_waits', 'CREATE TABLE session_message_waits(
   message_id INTEGER NOT NULL REFERENCES messages(id),
   bot TEXT NOT NULL, environment TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, title TEXT NOT NULL,

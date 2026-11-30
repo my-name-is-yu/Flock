@@ -461,9 +461,10 @@ void lostReceiptIsReportedNotResent() {
     const auto started = f.start();
     f.pump(4);
     const auto task = f.task();
-    check(!started.value("ok", true) && started.value("delivery", "") == "unknown" && task.sessions.at(0).status == TaskSessionStatus::unknown &&
-              f.t3.launches == 1 && f.t3.reconciles == 0,
-          "a lost receipt was resent or hidden from the Bot: " + started.dump());
+    // The Bot hears that delivery is unconfirmed; Flock then asks T3 and recovers the Run without launching again.
+    check(!started.value("ok", true) && started.value("delivery", "") == "unknown" && f.t3.launches == 1 && f.t3.reconciles >= 1 &&
+              task.sessions.at(0).status == TaskSessionStatus::running && task.sessions.at(0).runId == "run-1",
+          "a lost receipt was resent, hidden from the Bot, or not recovered: " + started.dump() + " " + taskJson(task).dump());
 }
 
 void cancelStopsTheRun() {
@@ -570,7 +571,7 @@ int main() {
              {"a refused follow-up is left to the Bot", refusedFollowUpIsLeftToTheBot},
              {"Session question reaches the Bot", sessionQuestionReachesTheBot},
              {"T3 input wakes the Bot", t3InputWakesTheBot},
-             {"lost receipt is reported, not resent", lostReceiptIsReportedNotResent},
+             {"lost receipt is reported and recovered, not resent", lostReceiptIsReportedNotResent},
              {"cancel stops the Run", cancelStopsTheRun},
              {"cancel_task stops the Run", botCancelStopsTheRun},
              {"pause during preflight prevents a send", pauseDuringPreflightPreventsSend},

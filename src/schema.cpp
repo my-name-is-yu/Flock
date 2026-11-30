@@ -325,9 +325,12 @@ CREATE TABLE session_message_sends(
   tool TEXT NOT NULL DEFAULT 'message_session', project TEXT NOT NULL DEFAULT '',
   task_session_id INTEGER REFERENCES task_sessions(id),
   -- An answer's Run, link, question ID and values, so an uncertain answer can be reconciled.
-  answer TEXT);
+  answer TEXT,
+  -- When an uncertain send of an open task is next checked with T3.
+  retry_at INTEGER);
 CREATE INDEX session_message_sends_by_message ON session_message_sends(message_id);
 CREATE INDEX session_message_sends_due ON session_message_sends(interrupt_at) WHERE interrupt_at IS NOT NULL;
+CREATE INDEX session_message_sends_retry ON session_message_sends(retry_at) WHERE retry_at IS NOT NULL;
 CREATE TABLE bot_pauses(bot TEXT PRIMARY KEY);
 
 CREATE TRIGGER stop_terminal_pr_watches AFTER UPDATE OF state ON tasks

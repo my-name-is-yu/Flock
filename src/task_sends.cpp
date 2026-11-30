@@ -193,6 +193,9 @@ std::optional<CallOutcome> TaskSends::prepare(Send& send) {
                     session->detail = sendUnknown;
                     taskRecords.saveSession(task.id, *session);
                 }
+                if (pending)
+                    database.exec("UPDATE session_message_sends SET retry_at=coalesce(retry_at,?) WHERE action=? AND interrupt_at IS NULL",
+                                  {policyApprovals.now(), field(item, "requestId")});
                 unknown |= pending;
                 sessions.push_back(sendResult(*session, pending ? "unknown" : taskSessionStatusName(session->status)));
             }
@@ -698,6 +701,9 @@ VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?)
         if (fresh || answer) session->status = TaskSessionStatus::unknown;
         session->detail = detail.empty() ? "Could not confirm delivery to T3" : detail;
         taskRecords.saveSession(task.id, *session);
+        // While the task is open, ask T3 again later whether the send arrived.
+        database.exec("UPDATE session_message_sends SET retry_at=? WHERE action=? AND interrupt_at IS NULL",
+                      {policyApprovals.now() + 5, record.requestId});
     }
     if (kind != SessionSendOutcomeKind::unknown)
         database.exec("DELETE FROM session_message_sends WHERE action=?", {record.requestId});

@@ -2150,6 +2150,22 @@ void pausedUncertainAnswersReconcileWithTheirAnswer() {
           "a paused uncertain answer was reconciled without its answer");
 }
 
+void uncertainLaunchesRecoverWhileTheTaskIsOpen() {
+    Fixture f;
+    f.model.onWake = completeWhenSettled;
+    f.t3.loseNextSend = true;
+    f.script("Measure the build", {start()});
+    f.receive("lost-launch", "Measure the build");
+    const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
+    check(f.t3.sent.size() == 1 && f.task(id)["sessions"].at(0).at("status") == "unknown", "the lost launch was not left uncertain");
+    f.now += 10;
+    f.advanceUntil([&] { return f.task(id)["sessions"].at(0).value("runId", "") == "run-1"; },
+                   "the open task did not recover its uncertain launch");
+    f.t3.finish("run-1", "Build measured");
+    f.reach(id, "completed");
+    check(f.t3.sent.size() == 1, "recovering the launch sent the work again");
+}
+
 int main() {
     const std::pair<const char*, void (*)()> tests[]{
         {"queuedFollowupKeepsTheActiveRunAnswerable", [] { queuedFollowupKeepsTheActiveRunAnswerable(); }},
@@ -2157,6 +2173,7 @@ int main() {
         {"uncertainAnswerLeavesTheQuestionAnswerable", [] { uncertainAnswerLeavesTheQuestionAnswerable(); }},
         {"automatedTasksAnswerTheirOwnQuestions", [] { automatedTasksAnswerTheirOwnQuestions(); }},
         {"pausedUncertainAnswersReconcileWithTheirAnswer", [] { pausedUncertainAnswersReconcileWithTheirAnswer(); }},
+        {"uncertainLaunchesRecoverWhileTheTaskIsOpen", [] { uncertainLaunchesRecoverWhileTheTaskIsOpen(); }},
         {"commitTasksRequireTheCheckedCommit", [] { commitTasksRequireTheCheckedCommit(); }},
         {"externalClientsSeeTheBotsClarification", [] { externalClientsSeeTheBotsClarification(); }},
         {"pauseCancelsOpenWorkAcrossRestart", [] { pauseCancelsOpenWorkAcrossRestart(); }},

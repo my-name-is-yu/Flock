@@ -163,20 +163,20 @@ const runCheck = async (path) => {
   try {
     chrome = spawn(process.argv[2], ['--headless', '--disable-gpu', '--no-first-run',
       '--disable-background-networking', `--user-data-dir=${dataDir}`,
-      `http://127.0.0.1:${server.address().port}${path}`], { stdio: 'ignore' });
+      `http://127.0.0.1:${server.address().port}${path}`], { stdio: 'ignore', detached: true });
     const result = once(server, 'browserResult', { signal: AbortSignal.timeout(20_000) });
     const exited = once(chrome, 'exit').then(([code]) => { throw new Error(`Chrome exited before the report (${code})`); });
     const [failure] = await Promise.race([result, exited]);
     if (failure) throw new Error(failure);
   } finally {
-    if (chrome?.pid && chrome.exitCode === null && !chrome.signalCode) {
-      const closed = once(chrome, 'exit');
-      chrome.kill();
+    if (chrome?.pid) {
+      const closed = chrome.exitCode === null && !chrome.signalCode ? once(chrome, 'exit') : null;
+      // Stop Chrome's helper processes too, so none keeps writing to the profile.
+      try { process.kill(-chrome.pid, 'SIGKILL'); } catch {}
       await closed;
     }
     chrome = null;
-    // Chrome helper processes can still write to the profile briefly after the browser exits.
-    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 };
 try {

@@ -145,6 +145,7 @@ void SessionMessageStorage::reconcilePausedSessionSends(T3& t3, std::stop_token 
         Id message;
         Command command;
         TaskSendRecord task;
+        bool stopping;
     };
     std::vector<Pending> pending;
     {
@@ -152,11 +153,11 @@ void SessionMessageStorage::reconcilePausedSessionSends(T3& t3, std::stop_token 
         auto rows = database.query(R"SQL(
 SELECT s.message_id,m.bot_id,s.environment,s.thread,s.gateway_environment,s.action,s.instruction,
        coalesce(json_array_length(step.effect,'$.attachments'),0),s.tool,s.project,coalesce(s.task_session_id,0),
-       coalesce(ts.task_id,0),coalesce(s.step,-1),m.routing,coalesce(s.answer,'')
+       coalesce(ts.task_id,0),coalesce(s.step,-1),m.routing,coalesce(s.answer,''),s.interrupt_at IS NOT NULL
 FROM session_message_sends s JOIN messages m ON m.id=s.message_id
 LEFT JOIN conversation_steps step ON step.message_id=s.message_id AND step.step=s.step
 LEFT JOIN task_sessions ts ON ts.id=s.task_session_id
-WHERE s.interrupt_at<=? ORDER BY s.interrupt_at,s.rowid LIMIT 20
+WHERE s.interrupt_at<=?1 OR (s.interrupt_at IS NULL AND s.retry_at<=?1) ORDER BY coalesce(s.interrupt_at,s.retry_at),s.rowid LIMIT 20
 )SQL",
                                    {policyApprovals.now()});
         while (rows.next()) {
@@ -181,10 +182,10 @@ WHERE s.interrupt_at<=? ORDER BY s.interrupt_at,s.rowid LIMIT 20
             }
             TaskSendRecord task{command.actionId, command.ownerBotId, rows.number(0), rows.number(11), rows.number(10),
                                 static_cast<int>(rows.number(12)), command.attachmentCount > 0};
-            pending.push_back({rows.number(0), std::move(command), std::move(task)});
+            pending.push_back({rows.number(0), std::move(command), std::move(task), rows.number(15) != 0});
         }
     }
-    for (const auto& [message, command, task] : pending) {
+    for (const auto& [message, command, task, stopping] : pending) {
         if (shutdown.stop_requested()) return;
         Delivery delivery;
         try {
@@ -194,15 +195,20 @@ WHERE s.interrupt_at<=? ORDER BY s.interrupt_at,s.rowid LIMIT 20
         std::lock_guard lock(database.mutex);
         Transaction transaction(database.db);
         const auto now = policyApprovals.now();
-        if (!database.query("SELECT 1 FROM session_message_sends WHERE action=? AND message_id=? AND interrupt_at<=?",
+        if (!database.query(stopping ? "SELECT 1 FROM session_message_sends WHERE action=?1 AND message_id=?2 AND interrupt_at<=?3"
+                                     : "SELECT 1 FROM session_message_sends WHERE action=?1 AND message_id=?2 AND interrupt_at IS NULL "
+                                       "AND retry_at<=?3",
                             {command.actionId, message, now})
                  .next()) {
             transaction.commit();
             continue;
         }
-        database.exec("UPDATE session_message_sends SET interrupt_at=? WHERE action=?", {now + 5, command.actionId});
+        database.exec(stopping ? "UPDATE session_message_sends SET interrupt_at=? WHERE action=?"
+                               : "UPDATE session_message_sends SET retry_at=? WHERE action=?",
+                      {now + 5, command.actionId});
         if (task.sessionId) {
-            taskSends.settle(task, command, std::move(delivery), now);
+            // An open task's recovered Run is watched; a stopped one is interrupted.
+            taskSends.settle(task, command, std::move(delivery), stopping ? std::optional<Seconds>(now) : std::nullopt);
             transaction.commit();
             continue;
         }
