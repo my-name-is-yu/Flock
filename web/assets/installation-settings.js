@@ -131,7 +131,8 @@ async function movedTo(port, startedAt) {
   for (const deadline = Date.now() + 180000; Date.now() < deadline; await pause(300)) {
     try {
       const response = await fetch('/api/settings/installation', {signal: AbortSignal.timeout(1000)});
-      if (goneSince || (await response.json()).startedAt !== startedAt) return false;
+      if ((await response.json()).startedAt !== startedAt) return false;
+      goneSince = 0;
     } catch {
       goneSince ||= Date.now();
       if (Date.now() - goneSince >= 3000) {
