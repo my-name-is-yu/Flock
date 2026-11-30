@@ -4783,6 +4783,35 @@ void scheduledWorkUsesCurrentStandingContext() {
           "scheduled work missed the Role or memory current at dispatch");
 }
 
+void remindersReachTheBotFirst() {
+    Fixture f;
+    const auto remind = [&](std::string request) {
+        Automations(*f.store).createAutomation(
+            localOwner, f.routing(),
+            {{"kind", "reminder"}, {"fireAt", f.now + 60}, {"timezone", "Etc/UTC"}, {"label", "Break"}, {"request", request}}, f.now);
+        f.now += 60;
+        Automations(*f.store).fireDueAutomations(f.now);
+        f.runtime->runConversations();
+    };
+    Json fired;
+    f.script("Tell me to stretch", {[&](const ModelInput& input) {
+                 fired = input.event.value("automation", Json());
+                 return Decision{"reply", {{"text", "Time to stretch."}}, {}};
+             }});
+    remind("Tell me to stretch");
+    bool replied = false;
+    for (const auto& event : Conversations(*f.store).conversation("alpha"))
+        replied |= event.at("kind") == "conversation_reply" && event.at("data").value("text", "") == "Time to stretch.";
+    check(fired.value("triggerKind", "") == "reminder" && fired.value("label", "") == "Break" && replied && f.t3.sent.empty() &&
+              TaskList(*f.store).tasks("alpha").empty(),
+          "a reminder with no work did not reach the person through the Bot alone");
+    f.script("Check the release", {start()});
+    remind("Check the release");
+    const auto tasks = TaskList(*f.store).tasks("alpha");
+    check(tasks.size() == 1, "a reminder that asks for work did not start it");
+    f.reach(tasks.front().task.id, "running");
+}
+
 void clearedStandingContextSupersedesPriorDelivery() {
     Fixture f([](std::string_view) { return "Use the April results."; });
     f.role = "Use the integration runner.";
@@ -4947,6 +4976,7 @@ int main(int argc, char** argv) {
         preStartCancellationDoesNotDeliverStandingContext();
         standingContextFollowsTheLastDelivery();
         scheduledWorkUsesCurrentStandingContext();
+        remindersReachTheBotFirst();
         clearedStandingContextSupersedesPriorDelivery();
         protectedStandingContextBlocksDispatch();
         linkedResultStartsANewSession();
