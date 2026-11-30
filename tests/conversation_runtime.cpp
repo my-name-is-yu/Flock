@@ -398,14 +398,17 @@ struct Fixture {
     int sessionQuestions = 0;
     // Questions come from the Session, so the fixture's running Run asks one.
     void askInSession(Id id, std::string prompt, std::vector<std::string> choices = {}) {
+        QuestionField field{.id = "answer", .prompt = std::move(prompt)};
+        for (auto& choice : choices) field.options.push_back({choice, choice});
+        askInSession(id, std::vector{std::move(field)});
+    }
+    void askInSession(Id id, std::vector<QuestionField> fields) {
         reach(id, "running");
         std::lock_guard lock(t3.stateMutex);
         const auto run = task(id).at("activeRun").at("runId").get<std::string>();
         auto& observed = t3.observations.at(run);
         observed.kind = Observation::Kind::Question;
-        QuestionField field{.id = "answer", .prompt = std::move(prompt)};
-        for (auto& choice : choices) field.options.push_back({choice, choice});
-        observed.question = {"question-" + run + "-" + std::to_string(++sessionQuestions), {std::move(field)}};
+        observed.question = {"question-" + run + "-" + std::to_string(++sessionQuestions), std::move(fields)};
     }
     void tick(int times = 1) {
         for (int i = 0; i < times; ++i) runtime->tick();
@@ -685,6 +688,74 @@ void sessionQuestionsReachTheBotFirst() {
     f.advanceUntil([&] { return f.t3.sent.size() == 4; }, "the person's answer did not reach the Session");
     check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == Json{{"answer", "west"}},
           "the Session did not receive the person's answer");
+}
+
+void multiFieldSessionQuestionsAreAnsweredInConversation() {
+    Fixture f;
+    f.script("Measure the build", {start()});
+    f.receive("measure", "Measure the build");
+    const Id id = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.askInSession(id, {{.id = "account", .prompt = "Which account?"}, {.id = "region", .prompt = "Which region?"}});
+    f.model.onWake = [&](const ModelInput& input) {
+        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
+        return Decision{"reply", {{"text", "Which account and region should I use?"}}, {}};
+    };
+    f.reach(id, "waiting");
+    const auto wait = f.task(id).at("wait");
+    check(wait.at("reason") == "user_question" && wait.at("text") == "Which account and region should I use?",
+          "the Bot could not pass a several-part Session question to the person");
+    const auto answers = Json{{"account", "beta"}, {"region", "west"}};
+    f.script("beta in west",
+             {[&](const ModelInput&) { return Decision{"answer_session_question", {{"taskId", id}, {"answers", answers}}, {}}; }});
+    f.receive("both", "beta in west", wait.at("messageId").get<Id>());
+    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the person's answers did not reach the Session");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == answers &&
+              f.task(id).at("wait").is_null(),
+          "the Session did not receive every answer from the conversation");
+
+    f.askInSession(id, {{.id = "account", .prompt = "Which account?"},
+                        {.id = "region", .prompt = "Which region?", .options = {{"east", "east"}, {"west", "west"}}}});
+    Json relayed;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
+        if (!input.event.at("task").contains("userAnswer")) return Decision{"no_reply", Json::object(), {}};
+        relayed = input.event.at("task").at("userAnswer");
+        return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"account", "alpha"}, {"region", "east"}}}}, {}};
+    };
+    f.reach(id, "waiting");
+    const auto shown = f.task(id).at("wait");
+    check(shown.at("reason") == "user_question" && shown.at("text") == "Which account?\nWhich region? Options: east, west",
+          "the Session's several-part question was not shown to the person");
+    f.script("alpha in east", {answer(id)});
+    f.receive("again", "alpha in east", shown.at("messageId").get<Id>());
+    f.advanceUntil([&] { return f.t3.sent.size() == 3; }, "the person's answer did not come back to the Bot");
+    check(relayed.dump().find("alpha in east") != std::string::npos &&
+              f.t3.sent.back().answers == Json{{"account", "alpha"}, {"region", "east"}},
+          "the Bot did not turn the person's answer into the Session's fields");
+}
+
+void blockedSessionAnswersWakeTheBot() {
+    Fixture f;
+    f.script("Measure the build", {start()});
+    f.receive("measure", "Measure the build");
+    const Id id = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
+    std::vector<Json> wakes;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
+        wakes.push_back(input.event.at("task"));
+        if (wakes.size() == 1) {
+            PolicyRules{*f.store}.changeRule(localOwner, RuleKind::never, Action::t3_send,
+                                             Resource::sessionRead("desktop", "session-1").target, true);
+            return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, {}};
+        }
+        return Decision{"reply", {{"text", "I could not send the account to the Session."}}, {}};
+    };
+    f.advanceUntil([&] { return wakes.size() == 2; }, "a blocked Session answer did not wake the Bot");
+    const auto wait = f.task(id).at("wait");
+    check(!wakes[1].value("rejection", "").empty() && f.t3.sent.size() == 1 &&
+              (wait.is_null() || (wait.at("reason") != "t3_input" && wait.at("reason") != "settings")),
+          "the Bot was not told why its Session answer was blocked");
 }
 
 void questionWakeSurvivesAConnectionDrop() {
@@ -4713,6 +4784,35 @@ void scheduledWorkUsesCurrentStandingContext() {
           "scheduled work missed the Role or memory current at dispatch");
 }
 
+void remindersReachTheBotFirst() {
+    Fixture f;
+    const auto remind = [&](std::string request) {
+        Automations(*f.store).createAutomation(
+            localOwner, f.routing(),
+            {{"kind", "reminder"}, {"fireAt", f.now + 60}, {"timezone", "Etc/UTC"}, {"label", "Break"}, {"request", request}}, f.now);
+        f.now += 60;
+        Automations(*f.store).fireDueAutomations(f.now);
+        f.runtime->runConversations();
+    };
+    Json fired;
+    f.script("Tell me to stretch", {[&](const ModelInput& input) {
+                 fired = input.event.value("automation", Json());
+                 return Decision{"reply", {{"text", "Time to stretch."}}, {}};
+             }});
+    remind("Tell me to stretch");
+    bool replied = false;
+    for (const auto& event : Conversations(*f.store).conversation("alpha"))
+        replied |= event.at("kind") == "conversation_reply" && event.at("data").value("text", "") == "Time to stretch.";
+    check(fired.value("triggerKind", "") == "reminder" && fired.value("label", "") == "Break" && replied && f.t3.sent.empty() &&
+              TaskList(*f.store).tasks("alpha").empty(),
+          "a reminder with no work did not reach the person through the Bot alone");
+    f.script("Check the release", {start()});
+    remind("Check the release");
+    const auto tasks = TaskList(*f.store).tasks("alpha");
+    check(tasks.size() == 1, "a reminder that asks for work did not start it");
+    f.reach(tasks.front().task.id, "running");
+}
+
 void clearedStandingContextSupersedesPriorDelivery() {
     Fixture f([](std::string_view) { return "Use the April results."; });
     f.role = "Use the integration runner.";
@@ -4877,6 +4977,7 @@ int main(int argc, char** argv) {
         preStartCancellationDoesNotDeliverStandingContext();
         standingContextFollowsTheLastDelivery();
         scheduledWorkUsesCurrentStandingContext();
+        remindersReachTheBotFirst();
         clearedStandingContextSupersedesPriorDelivery();
         protectedStandingContextBlocksDispatch();
         linkedResultStartsANewSession();
@@ -4884,6 +4985,8 @@ int main(int argc, char** argv) {
         followUpCarriesTheReferencedReport();
         questionAnswerReachesTheBotBeforeContinuingWork();
         sessionQuestionsReachTheBotFirst();
+        multiFieldSessionQuestionsAreAnsweredInConversation();
+        blockedSessionAnswersWakeTheBot();
         questionWakeSurvivesAConnectionDrop();
         answersStayOnTheirQuestion();
         personCanCloseAWaitingTask();
