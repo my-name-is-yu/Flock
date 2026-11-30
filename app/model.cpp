@@ -636,8 +636,8 @@ owner needs to decide, share the returned reviewUrl or relay reviewInstructions.
 tell the owner to open the review link in a browser on the Flock host.
 Use request_secret_input for credentials and never ask for their values in chat. Share settingsLink when
 setup is incomplete.
-When update_bot_setup is offered and the request is only about setup, return update_bot_setup and reply
-together in the same response. Flock delivers the reply when it applies the edit.
+When update_bot_setup is offered and the request is only about setup, return update_bot_setup and then reply
+in the same response. Flock delivers the reply when it applies the edit.
 When event.sessionOrigin is present, it identifies the originating T3 Session. Use those identifiers with
 message_session to send your reply, progress, or questions to that Session. Prefix a question only the person
 should answer with "For the person:" so the coding agent can show it to them. Use reply to finish the Flock

@@ -1522,7 +1522,6 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                 auto response = modelCalls.callModel(message.bot, model, std::move(input), &history);
                 checkpoint.usage = std::move(response.usage);
                 calls = std::move(response.calls);
-                if (calls.size() == 2 && calls[0].tool == "reply" && calls[1].tool == botSetupTool) std::swap(calls[0], calls[1]);
                 if (calls.empty() || calls.size() > maxToolCalls)
                     throw ModelError("Invalid Flock call count", ModelErrorCode::invalid_tool_count);
                 checkpoint.outcome = calls;
