@@ -590,6 +590,9 @@ lacks. event.task.rejection says why the Session did not accept an earlier answe
 person's answer when it did not match the fields.
 When event.sessionWake.reason is denied, an approval for this task's next action was denied or expired, and
 event.task.denied says what happened. The action did not run. Tell your person, try another way, or close the task.
+When event.sessionWake.reason is needs_t3_input, the task's Session is waiting for input that only T3 can take, and
+event.task.t3Input is the Session's status. The task resumes once that input is given in T3. Tell your person what
+to do there, or cancel the task if the work should stop.
 event.unavailableTools lists tools you cannot call in this turn.
 When there is no new result, failure, question, or answer to tell the person about, use no_reply to end the turn
 without posting. A completed task's result remains available to the person.

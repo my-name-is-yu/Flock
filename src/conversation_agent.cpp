@@ -747,6 +747,15 @@ WHERE j.id=?1 AND j.id<?2 AND (j.conversation_bot_id=?3 OR t.bot_id=?3)
         for (const auto* key : {"userAnswer", "rejection"})
             if (const auto value = field(source, key); !value.empty()) view[key] = bounded(scrub.text(value), 8000);
         event["task"] = std::move(view);
+    } else if (const auto wake = message.routing.find("sessionWake");
+               wake != message.routing.end() && field(*wake, "reason") == "needs_t3_input" && wake->contains("taskId")) {
+        const auto paused = taskRecords.load(wake->at("taskId").get<Id>());
+        const auto wait = waitStorage.currentWait(paused.id);
+        if (paused.botId == message.bot && wait && wait->reason() == WaitReason::t3_input)
+            event["task"] = {{"taskId", paused.id},
+                             {"request", bounded(scrub.text(paused.intent), 4000)},
+                             {"doneWhen", bounded(scrub.text(effectiveDoneWhen(paused)), 1600)},
+                             {"t3Input", bounded(scrub.text(wait->text), 2048)}};
     }
     event.update(channel);
     if (web) event["attachments"] = attachments.attachmentViews(message.id);
