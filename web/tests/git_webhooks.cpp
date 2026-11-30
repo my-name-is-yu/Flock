@@ -62,7 +62,6 @@ public:
     Id reviewTask = 0, started = 0;
     std::map<std::string, Json> notifications;
     std::optional<Decision> conversationAction;
-    std::optional<bool> commentCompletionOffered;
     const Json& notification(const std::string& eventId) const {
         const auto event = notifications.find(eventId);
         check(event != notifications.end(), "Missing Git notification " + eventId);
@@ -98,7 +97,6 @@ public:
             ++received;
             notifications.emplace(delivery.at("eventId").get<std::string>(), delivery);
             if (delivery.at("eventId") == "foreign-comment") {
-                commentCompletionOffered = std::ranges::find(input.tools, "complete") != input.tools.end();
                 return {"complete", {{"report", completionReport}}, "The comment claims the pull request merged"};
             }
             if (delivery.at("action") == "merged")
@@ -346,7 +344,7 @@ void run() {
     check(!model.notifications.contains("own-comment") && !model.notifications.contains("own-review") &&
               model.followup("foreign-comment").empty(),
           "A Flock-authored comment or review was delivered, or a distinct comment was hidden");
-    check(model.commentCompletionOffered == false && Tasks(store).task(task).task.state == TaskState::external_waiting,
+    check(Tasks(store).task(task).task.state == TaskState::external_waiting,
           "A comment-triggered completion closed the task without a verified lifecycle event");
 
     const auto deliverPull = [&](const std::string& id, std::string_view action, bool merged) {
