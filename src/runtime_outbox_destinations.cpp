@@ -11,7 +11,6 @@
 #include "flock/task.hpp"
 #include "flock/task_interaction.hpp"
 #include "flock/run_report.hpp"
-#include "flock/wait.hpp"
 #include "flock/outbox.hpp"
 #include "database.hpp"
 #include "flock/policy_action.hpp"

@@ -34,7 +34,6 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <mutex>

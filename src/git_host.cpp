@@ -14,7 +14,6 @@
 #include "run_ref_storage.hpp"
 #include "flock/policy.hpp"
 #include "policy_approvals.hpp"
-#include "policy_origin.hpp"
 #include "bot_lifecycle_storage.hpp"
 #include "secret_storage.hpp"
 #include "task_records.hpp"
@@ -25,7 +24,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <optional>
 #include <set>
 #include <string>

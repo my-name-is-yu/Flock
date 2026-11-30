@@ -38,7 +38,6 @@
 #include "flock/task.hpp"
 #include "flock/types.hpp"
 #include "flock/usage_report.hpp"
-#include "flock/wait.hpp"
 #include "flock/web.hpp"
 #include "flock/task_target.hpp"
 

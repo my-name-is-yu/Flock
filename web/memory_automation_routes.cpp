@@ -3,7 +3,6 @@
 #include "views.hpp"
 #include "flock/automations.hpp"
 #include "flock/bot_memory.hpp"
-#include "flock/memory_automation.hpp"
 #include "flock/json.hpp"
 #include "flock/person.hpp"
 #include "flock/policy.hpp"

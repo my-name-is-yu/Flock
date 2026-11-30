@@ -13,7 +13,6 @@
 #include "session_read_storage.hpp"
 
 #include <algorithm>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>

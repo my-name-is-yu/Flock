@@ -14,7 +14,6 @@
 #include <future>
 #include <iostream>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <stop_token>
 #include <streambuf>

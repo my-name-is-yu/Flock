@@ -43,8 +43,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cstdlib>
-
 #include <httplib.h>
 #include <algorithm>
 #include <atomic>
@@ -56,7 +54,6 @@
 #include <iostream>
 #include <map>
 #include <ranges>
-#include <sqlite3.h>
 #include <cstddef>
 #include <memory>
 #include <optional>

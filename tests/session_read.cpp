@@ -28,7 +28,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cstdlib>
 #include <iostream>
 #include <sqlite3.h>
 #include <exception>

@@ -11,7 +11,6 @@
 #include "session_participation_storage.hpp"
 
 #include <algorithm>
-#include <iterator>
 #include <map>
 #include <mutex>
 #include <string>

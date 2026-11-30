@@ -41,21 +41,15 @@
 
 #include <algorithm>
 #include <atomic>
-#include <barrier>
 #include <chrono>
-#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <iostream>
-#include <iterator>
 #include <map>
-#include <mutex>
-#include <set>
 #include <thread>
 #include <utility>
 #include <sqlite3.h>
-#include <cstddef>
 #include <exception>
 #include <functional>
 #include <memory>

@@ -32,7 +32,6 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
-#include <sqlite3.h>
 
 namespace flockv0 {
 namespace {

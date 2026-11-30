@@ -10,7 +10,6 @@
 #include "session_participation_storage.hpp"
 
 #include <chrono>
-#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <map>

@@ -34,7 +34,6 @@
 #include <sqlite3.h>
 #include <exception>
 #include <filesystem>
-#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>

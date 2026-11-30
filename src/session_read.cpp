@@ -16,7 +16,6 @@
 #include "flock/secrets.hpp"
 #include "flock/policy.hpp"
 #include "policy_approvals.hpp"
-#include "policy_origin.hpp"
 #include "task_routing.hpp"
 #include "channel_connectors.hpp"
 #include "secret_storage.hpp"

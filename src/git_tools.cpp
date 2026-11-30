@@ -4,7 +4,6 @@
 #include "flock/decision.hpp"
 
 #include <algorithm>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>

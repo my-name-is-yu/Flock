@@ -3,7 +3,6 @@
 
 #include <array>
 #include <initializer_list>
-#include <stdexcept>
 #include <string>
 
 using namespace flockv0::message_attachments;

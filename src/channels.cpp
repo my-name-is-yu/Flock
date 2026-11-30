@@ -22,12 +22,10 @@
 #include "flock/decision.hpp"
 #include "flock/secrets.hpp"
 #include "policy_approvals.hpp"
-#include "policy_origin.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <cstddef>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <span>

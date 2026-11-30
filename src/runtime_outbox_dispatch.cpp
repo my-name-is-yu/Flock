@@ -7,7 +7,6 @@
 #include "flock/commit_check.hpp"
 #include "conversation_storage.hpp"
 #include "flock/bot_notes_error.hpp"
-#include "flock/limits.hpp"
 #include "flock/participation.hpp"
 #include "journal.hpp"
 #include "journal_task.hpp"
