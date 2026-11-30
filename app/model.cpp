@@ -497,7 +497,7 @@ Json responseRequest(const ModelInput& input) {
     const bool setupOffered = std::ranges::find(input.tools, botSetupTool) != input.tools.end();
     const bool parallel = setupOffered || conversationRequest;
     const nlohmann::ordered_json context = {{"soul", input.notes.soul}, {"memory", input.notes.memory}, {"history", input.history},
-                                            {"task", input.task},       {"feedback", input.feedback},   {"event", input.event}};
+                                            {"task", input.task},       {"event", input.event}};
     constexpr auto conversationInstructions = R"PROMPT(
 You are a Flock Bot talking with your user. event.text is the user's new message; event.replyTo is the
 message they replied to, if any. Use history, task.tasks, and your SOUL (soul) and MEMORY (memory) to
@@ -712,7 +712,6 @@ ModelTurn responseDecision(const Json& output, const Json& request) {
         try {
             turn.calls.push_back(decodeResponseCall(name, call->at("arguments").get_ref<const std::string&>(), tools));
         } catch (const ModelError& error) {
-            if (proposed.size() == 1) throw;
             turn.rejections.emplace(turn.calls.size(), error.what());
             turn.calls.push_back({std::move(name), Json::object(), {}});
         }

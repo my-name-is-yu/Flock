@@ -9,7 +9,7 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 34;
+constexpr Id schemaVersion = 35;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
@@ -100,7 +100,6 @@ CREATE TABLE messages(
 CREATE TABLE conversation_turns(
   message_id INTEGER PRIMARY KEY REFERENCES messages(id),
   status TEXT NOT NULL CHECK(status IN ('running','policy_waiting','done')),
-  reserved_attempt INTEGER,
   reply_id INTEGER UNIQUE REFERENCES journal(id),
   silent INTEGER NOT NULL DEFAULT 0 CHECK(silent IN (0,1)));
 CREATE INDEX conversation_turns_running ON conversation_turns(message_id) WHERE status='running';
@@ -136,9 +135,7 @@ CREATE TABLE conversation_model_failures(
   attempt_id INTEGER PRIMARY KEY REFERENCES model_attempts(id),
   message_id INTEGER NOT NULL REFERENCES conversation_turns(message_id),
   step INTEGER NOT NULL,
-  reason TEXT NOT NULL,
-  repair_attempt_id INTEGER UNIQUE REFERENCES model_attempts(id) ON DELETE SET NULL);
-CREATE UNIQUE INDEX conversation_model_repairs ON conversation_model_failures(message_id) WHERE repair_attempt_id IS NOT NULL;
+  reason TEXT NOT NULL);
 
 CREATE TABLE session_participations(
  id INTEGER PRIMARY KEY,

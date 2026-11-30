@@ -26,11 +26,6 @@
 
 namespace flockv0 {
 
-bool repairableModelOutput(ModelErrorCode code) {
-    return code == ModelErrorCode::invalid_tool_count || code == ModelErrorCode::invalid_tool_output ||
-           code == ModelErrorCode::unavailable_tool || code == ModelErrorCode::invalid_tool_arguments;
-}
-
 namespace {
 bool redactsProse(std::string_view tool, std::string_view key) {
     if (tool == "reply") return key == "text";
@@ -85,20 +80,6 @@ Id ModelCalls::recordAttempt(std::string_view scope, std::string_view purpose, I
     database.exec("INSERT INTO model_attempts(budget_id,purpose,time,message_id) VALUES(?,?,?,?)",
                   {scope, purpose, unixTime(), messageId ? Json(messageId) : Json(nullptr)});
     return database.last();
-}
-
-Id ModelCalls::takeReservedConversationCall(Id message) {
-    auto reserved = database.query("SELECT reserved_attempt FROM conversation_turns WHERE message_id=?"
-                                   " AND reserved_attempt IS NOT NULL",
-                                   {message});
-    if (!reserved.next()) return 0;
-    const auto id = reserved.number(0);
-    database.exec("UPDATE conversation_turns SET reserved_attempt=NULL WHERE message_id=?", {message});
-    return id;
-}
-
-void ModelCalls::releaseModelCall(Id attempt) {
-    if (attempt) database.exec("DELETE FROM model_attempts WHERE id=?", {attempt});
 }
 
 bool ModelCalls::usesSharedRedactor(std::string_view tool, const Json& args, bool gitNotification) {
@@ -164,7 +145,6 @@ CheckedModelTurn ModelCalls::callModel(std::string_view bot, Model& model, Model
         safe.config = scrub.record(std::move(safe.config), SecretRedactor::Fields::external);
         safe.notes.soul = scrub.text(safe.notes.soul);
         safe.notes.memory = scrub.text(safe.notes.memory);
-        safe.feedback = scrub.text(safe.feedback);
         if (scrub.containsProtectedText(safe.learningRunId)) safe.learningRunId.clear();
         if (conversation) conversation_storage::projectToolHistory(safe.event.at("turn"), revision, scrub, history);
         {

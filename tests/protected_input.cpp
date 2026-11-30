@@ -61,7 +61,7 @@ struct ToolModel : Model {
     Json result;
     ModelTurn decide(const ModelInput& input) override { return {{choose(input)}}; }
     Decision choose(const ModelInput& input) {
-        for (auto& data : {input.task, input.event, input.history, input.config, Json(input.notes.soul), Json(input.feedback)})
+        for (auto& data : {input.task, input.event, input.history, input.config, Json(input.notes.soul)})
             check(data.dump().find(credential) == std::string::npos, "value reached model");
         if (next.tool.empty()) {
             result = input.event;

@@ -542,7 +542,7 @@ void transientFailureResumesAfterTheLastFinishedStep() {
     check(fixture.count("SELECT count(*) FROM conversation_retries") == 0, "A completed turn kept stale retry metadata");
 }
 
-void concurrentWorkerRecoversFromWriterContention(bool repairResponse) {
+void concurrentWorkerRecoversFromWriterContention() {
     using namespace std::chrono_literals;
     Fixture fixture;
     Store store(fixture.database());
@@ -566,13 +566,6 @@ void concurrentWorkerRecoversFromWriterContention(bool repairResponse) {
                     entered.set_value();
                     resume.wait();
                 }
-                if (repairResponse) {
-                    if (input.feedback.empty()) {
-                        throw ModelError("Unexpected batch", false, execution.model.usage, ModelErrorCode::invalid_tool_count);
-                    }
-                    check(input.feedback.find("invalid_tool_count") != std::string::npos, "The contended repair lost its reason");
-                    return say("Done.");
-                }
                 return Decision{"fix_pull_request", {{"report", "This tool was not offered"}}, "Check the checkpoint"};
             }
             check(previous.front().at("result").at("error") == "Tool unavailable for this turn",
@@ -595,7 +588,7 @@ void concurrentWorkerRecoversFromWriterContention(bool repairResponse) {
         if (other && !reply(store, blocked).is_null() && !reply(store, other, "beta").is_null()) break;
         std::this_thread::sleep_for(5ms);
     }
-    check(reported && blockedCalls == (repairResponse ? 2 : 1) && reply(store, blocked)["text"] == "Done." &&
+    check(reported && blockedCalls == 1 && reply(store, blocked)["text"] == "Done." &&
               reply(store, other, "beta")["text"] == "Done." &&
               fixture.count("SELECT json_extract(usage,'$.input_tokens') FROM model_attempts WHERE message_id=" + std::to_string(blocked) +
                             " ORDER BY id LIMIT 1") == 7 &&
@@ -603,101 +596,25 @@ void concurrentWorkerRecoversFromWriterContention(bool repairResponse) {
                             std::to_string(blocked) + " ORDER BY id LIMIT 1") == 3 &&
               fixture.count("SELECT count(*) FROM model_attempts WHERE message_id=" + std::to_string(blocked)) == 2,
           "A contended worker stopped the Runtime or left a Bot without a reply");
-    if (repairResponse)
-        check(fixture.count("SELECT count(*) FROM conversation_model_failures WHERE message_id=" + std::to_string(blocked) +
-                            " AND reason='invalid_tool_count' AND repair_attempt_id IS NOT NULL") == 1,
-              "SQLite contention lost or duplicated the repair");
-    else
-        check(fixture.count("SELECT count(*) FROM conversation_steps WHERE message_id=" + std::to_string(blocked) +
-                            " AND step=1 AND json_extract(decision,'$[0].rejection')='Tool unavailable for this turn'") == 1,
-              "SQLite contention lost the saved rejection");
+    check(fixture.count("SELECT count(*) FROM conversation_steps WHERE message_id=" + std::to_string(blocked) +
+                        " AND step=1 AND json_extract(decision,'$[0].rejection')='Tool unavailable for this turn'") == 1,
+          "SQLite contention lost the saved rejection");
 }
 
-void repairSurvivesRestart(bool alreadyClaimed) {
+void invalidModelOutputEndsTheTurn() {
     Fixture fixture;
-    Id message;
-    {
-        Store store(fixture.database());
-        RuntimeFixture execution(store);
-        auto intake = Fixture::bot();
-        message = receive(store, "repair", "Write a release note", 0, intake);
-        execution.model.conversation = [&](const ModelInput& input) -> Decision {
-            if (turn(input).empty()) return {"start_task", {{"request", "Write a release note"}}, "Start the requested task"};
-            execution.runtime.requestStop();
-            throw ModelError("Unexpected batch", false, {{"output_tokens", 42}}, ModelErrorCode::invalid_tool_count);
-        };
-        execution.runtime.runConversations();
-        check(execution.model.turns.size() == 2 && reply(store, message).is_null() && TaskList(store).tasks("alpha").size() == 1 &&
-                  execution.t3.launches == 1,
-              "The rejected response dispatched an action or finished the turn");
-    }
-    check(fixture.count("SELECT count(*) FROM conversation_model_failures f JOIN model_attempts a ON a.id=f.attempt_id"
-                        " WHERE f.step=2 AND f.reason='invalid_tool_count' AND f.repair_attempt_id IS NOT NULL"
-                        " AND json_extract(a.usage,'$.output_tokens')=42") == 1,
-          "The repair reservation and rejection were not stored with the failed attempt's usage");
-    if (alreadyClaimed) {
-        // Simulate a worker that committed its reservation claim and exited before saving the model outcome.
-        fixture.sql("BEGIN;"
-                    "UPDATE conversation_steps SET attempt_id=(SELECT repair_attempt_id FROM conversation_model_failures)"
-                    " WHERE step=2;"
-                    "UPDATE conversation_turns SET reserved_attempt=NULL;"
-                    "COMMIT;");
-    }
-
-    Store reopened(fixture.database());
-    RuntimeFixture execution(reopened);
-    execution.model.conversation = [&](const ModelInput& input) {
-        check(turn(input).size() == 1 && turn(input).at(0).at("tool") == "start_task" &&
-                  input.feedback.find("invalid_tool_count") != std::string::npos,
-              "The repair lost the completed step or the reason for rejection");
-        return say("The task is queued.");
-    };
-    execution.runtime.runConversations();
-    check(execution.model.turns.size() == (alreadyClaimed ? 0 : 1) && TaskList(reopened).tasks("alpha").size() == 1 &&
-              reply(reopened, message).at("route") == (alreadyClaimed ? "error" : "reply") &&
-              fixture.count("SELECT count(*) FROM model_attempts") == 3,
-          "Restart duplicated an operation or charged another repair attempt");
-    if (alreadyClaimed)
-        check(fixture.count("SELECT count(*) FROM conversation_model_failures WHERE reason='repair_interrupted'") == 1,
-              "The interrupted repair lost its diagnostic");
-}
-
-void transientFailureDuringRepairResumesTheTurn() {
-    Fixture fixture;
-    Id message;
-    {
-        Store store(fixture.database());
-        RuntimeFixture execution(store);
-        execution.model.conversation = [&](const ModelInput& input) -> Decision {
-            if (turn(input).empty()) return {"start_task", {{"request", "Write a release note"}}, "Start the requested task"};
-            if (input.feedback.empty()) throw ModelError("Invalid model response", ModelErrorCode::invalid_tool_count);
-            throw ModelError("The model connection dropped during correction", true);
-        };
-        message = receive(store, "transient-repair", "Write a release note");
-        execution.runtime.runConversations();
-        check(execution.model.turns.size() == 3 && reply(store, message).is_null() && TaskList(store).tasks("alpha").size() == 1,
-              "A transient repair error ended the conversation or repeated a finished action");
-    }
     Store store(fixture.database());
     RuntimeFixture execution(store);
+    const auto message = receive(store, "invalid", "Write a release note");
     execution.model.conversation = [&](const ModelInput& input) -> Decision {
-        check(turn(input).size() == 1 && input.feedback.find("invalid_tool_count") != std::string::npos,
-              "Restart lost the repair feedback or the result of the finished action");
-        if (execution.model.turns.size() == 1) throw ModelError("The model is still offline", true);
-        return say("The task is queued.");
+        if (turn(input).empty()) return {"start_task", {{"request", "Write a release note"}}, "Start the requested task"};
+        throw ModelError("Unexpected batch", false, {{"output_tokens", 42}}, ModelErrorCode::invalid_tool_count);
     };
     execution.runtime.runConversations();
-    check(execution.model.turns.empty(), "Restart skipped the repair backoff");
-    ++execution.now;
-    execution.runtime.runConversations();
-    ++execution.now;
-    execution.runtime.runConversations();
-    check(execution.model.turns.size() == 1 && reply(store, message).is_null(), "The second failure did not back off");
-    ++execution.now;
-    execution.runtime.runConversations();
-    check(execution.model.turns.size() == 2 && TaskList(store).tasks("alpha").size() == 1 &&
-              reply(store, message).at("text") == "The task is queued.",
-          "The original conversation turn did not finish automatically after recovery");
+    check(execution.model.turns.size() == 2 && TaskList(store).tasks("alpha").size() == 1 && reply(store, message).at("route") == "error" &&
+              fixture.count("SELECT count(*) FROM conversation_model_failures f JOIN model_attempts a ON a.id=f.attempt_id"
+                            " WHERE f.step=2 AND f.reason='invalid_tool_count' AND json_extract(a.usage,'$.output_tokens')=42") == 1,
+          "Invalid model output did not end the turn with its usage recorded");
 }
 
 void shutdownLeavesAnUnsentRunReadyForRestart() {
@@ -1008,11 +925,8 @@ int main() {
         transientFailureResumesAfterTheLastFinishedStep();
         sessionNoteIsNotResentAfterARestart(true);
         sessionNoteIsNotResentAfterARestart(false);
-        concurrentWorkerRecoversFromWriterContention(false);
-        concurrentWorkerRecoversFromWriterContention(true);
-        repairSurvivesRestart(false);
-        repairSurvivesRestart(true);
-        transientFailureDuringRepairResumesTheTurn();
+        concurrentWorkerRecoversFromWriterContention();
+        invalidModelOutputEndsTheTurn();
         concurrentWorkerSurfacesStructuralStorageFailure();
         shutdownLeavesAnUnsentRunReadyForRestart();
         modelFailureReportsWhatWasAlreadyDone();
