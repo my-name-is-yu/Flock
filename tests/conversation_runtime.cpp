@@ -2583,10 +2583,14 @@ void sessionOriginStartsWorkAcrossEnvironments() {
     f.runtime->runConversations();
     check(f.lastTurn().front().at("result").value("ok", false), "a Session could not start work across environments");
     const auto id = TaskList(*f.store).tasks("alpha").front().task.id;
-    f.advanceUntil([&] { return f.task(id).contains("runResults"); }, "the Session's work was not routed");
-    const auto task = f.task(id);
-    check(task.at("runResults").size() == 2 && task.at("sessionOrigin").at("threadId") == "origin",
-          "the Session's work did not keep both destinations and its origin");
+    const auto reached = [&](std::string_view environment) {
+        return std::ranges::any_of(f.t3.sent, [&](const Command& command) {
+            return command.tool == CommandTool::delegate && command.environmentId == environment &&
+                   command.gatewayEnvironmentId == "desktop";
+        });
+    };
+    f.advanceUntil([&] { return reached("cloud") && reached("other"); }, "the Session's work did not reach both destinations");
+    check(f.task(id).at("sessionOrigin").at("threadId") == "origin", "the Session's work lost its origin");
 }
 
 void twoLinkedDestinationsKeepTheirRoutesWithRequestedSessionModel() {

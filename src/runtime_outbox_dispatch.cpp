@@ -479,7 +479,9 @@ void runtime::OutboxDispatch::deliver(const TaskData& task, Outbox action) {
             const auto source = conversationMessages.load(current.sourceMessageId.value());
             const auto actor = conversationMessages.actor(source);
             const auto& parent = origin->target;
-            if (!sessionParticipations.activeOrigin(cmd.ownerBotId, actor.id, parent, cmd.environmentId, source.id) ||
+            // A linked destination is reached through its gateway, which is the connection that must be live.
+            const auto& reached = cmd.gatewayEnvironmentId.empty() ? cmd.environmentId : cmd.gatewayEnvironmentId;
+            if (!sessionParticipations.activeOrigin(cmd.ownerBotId, actor.id, parent, reached, source.id) ||
                 !policy.allows(actor, Action::bot_decide, cmd.ownerBotId) ||
                 !policy.allows(cmd.ownerBotId, Action::environment_inspect, parent.environmentId))
                 return false;

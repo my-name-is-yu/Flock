@@ -1461,6 +1461,14 @@ void conversationBotSetup(const std::filesystem::path& directory) {
     const auto avatarChange = updates().back();
     undo(avatarChange);
     check(bot().at("avatar").at("kind") != "upload", "The attached-image avatar change could not be undone");
+
+    const auto config = directory / "bots" / "reviewer" / "config.json";
+    auto saved = Json::parse(std::ifstream(config));
+    saved.erase("avatar");
+    std::ofstream(config) << saved.dump();
+    send("first-avatar", {{"avatar", {{"kind", "icon"}, {"icon", "compass"}}}});
+    undo(updates().back());
+    check(!Json::parse(std::ifstream(config)).contains("avatar"), "The first avatar of a Bot without one could not be undone");
 }
 
 constexpr auto blockers = "Summarize the release blockers.";

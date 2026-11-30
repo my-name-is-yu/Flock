@@ -813,7 +813,7 @@ Json Bots::saveSetup(Store* store, std::string_view id, const BotSetupEdit& edit
                     wroteConfig = true;
                 }
                 // The stored image name is chosen while saving, so the record shows the avatar as saved.
-                if (changed.contains("avatar")) changed["avatar"] = config.at("avatar");
+                if (changed.contains("avatar")) changed["avatar"] = config.value("avatar", Json(nullptr));
                 if (edit.record && !changed.empty()) {
                     auto dependencies = Json::object();
                     for (const auto& [first, second] : {std::pair{"model", "reasoningEffort"}, {"environmentId", "projectId"}}) {
