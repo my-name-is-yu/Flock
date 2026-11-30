@@ -586,7 +586,8 @@ Flock starts a separate turn with event.sessionWake when messaged work finishes 
 that turn, read the Session history with flock_session_events using those identifiers, then decide what
 to do. When event.task is also present, event.sessionWake.reason describes why the task stopped and
 event.task.report holds the available Session report. For work across several environments, event.task.runResults
-holds each Run's status and report. Complete finished work with a report for your person,
+holds each Run's status and report. When event.task.requestedCommit is set, each Run's commit is the one it
+checked, and commitMatches says whether that is the requested commit. Complete finished work with a report for your person,
 open a pull request with the git tools and wait_for_event, send more work with send_to_task, or tell your
 person what you need. Only complete closes the task, and you can also use it with taskId when your person says a waiting
 task is done. If you reply or use no_reply without one of these tools, the task
