@@ -749,6 +749,35 @@ void resumeSkipsOccurrencesWhileWaitingForDispatch() {
           "Resume replayed a reminder that became due while dispatch held the lock");
 }
 
+void t3InputWakesTheBot() {
+    Fixture f;
+    ConversationIntake(*f.store).receive(localOwner, {"alpha", "", "e", "p"}, "work", "Check the release");
+    Json woken;
+    f.model.script = [&](const ModelInput& input) -> Decision {
+        if (!input.event.contains("sessionWake")) return converse(input, "start_task", 0, {});
+        woken = input.event;
+        return {"reply", {{"text", "Approve the command in T3 to continue."}}, "Tell the person"};
+    };
+    f.runtime->runConversations();
+    const auto id = TaskList(*f.store).tasks("alpha").at(0).task.id;
+    f.reach(id, "running");
+    f.t3.external("run-1");
+    f.wait(id, "t3_input");
+    f.runtime->runConversations();
+    check(woken.at("sessionWake").at("reason") == "needs_t3_input" && woken.at("task").at("taskId") == id &&
+              woken.at("task").at("t3Input") == "Approval is waiting in T3",
+          "the Bot was not woken with the Session's T3 status");
+    check(f.task(id).at("wait").at("reason") == "t3_input" &&
+              Conversations(*f.store).conversation("alpha").dump().find("Approve the command in T3") != std::string::npos,
+          "the T3 input wait was lost or the Bot's reply was not posted");
+    woken = nullptr;
+    f.runtime->tick();
+    f.runtime->runConversations();
+    check(woken.is_null(), "the same T3 input woke the Bot twice");
+    f.t3.runs.at("run-1") = {};
+    f.reach(id, "running");
+}
+
 void longRunApprovalAndCancel() {
     Fixture f;
     const auto id = f.submit();
@@ -1458,6 +1487,7 @@ int main() {
              {"exclusive Runtime database lock", runtimeDatabaseLockIsExclusive},
              {"failed preflight", failedPreflightIsUnsent},
              {"project discovery recovers automatically", projectDiscoveryResumesWhenT3Responds},
+             {"T3 input wakes the Bot", t3InputWakesTheBot},
              {"long Run, approval and cancel", longRunApprovalAndCancel},
              {"stale waits", waitsExpireWithReality},
              {"recover live question across auth and settings waits", connectionRecoveryRestoresSessionQuestion},

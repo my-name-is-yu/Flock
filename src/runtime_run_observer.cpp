@@ -1,5 +1,7 @@
 #include "runtime_run_observer.hpp"
 #include "outbox_storage.hpp"
+#include "conversation_turns.hpp"
+#include "journal_conversation.hpp"
 #include "journal.hpp"
 #include "runtime_run_reports.hpp"
 #include "runtime_task_questions.hpp"
@@ -166,7 +168,11 @@ bool runtime::RunObserver::ingest(const TaskData& snapshot, const Observation& o
             if (reason == WaitReason::t3_input) return false;
             waitStorage.unlockQuestion(task, "requires_t3");
             updates.consumeEvent(task);
-            waitStorage.wait(task, SimpleWaitReason::t3_input, bounded(observed.status, 2048));
+            const auto waitId = waitStorage.wait(task, SimpleWaitReason::t3_input, bounded(observed.status, 2048));
+            if (task.sourceMessageId)
+                conversationTurns.enqueueTaskWake(*task.sourceMessageId,
+                                                  {task.activeRun->environmentId, run.threadId, "", "needs_t3_input", 0, task.id},
+                                                  "t3-input-wake:" + std::to_string(waitId));
             return true;
         }
         if (observed.kind == Observation::Kind::Unavailable) {

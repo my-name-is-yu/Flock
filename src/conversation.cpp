@@ -191,11 +191,16 @@ std::string ConversationTurns::taskWakeClientId(Id taskId, Id eventId) {
 }
 
 Id ConversationTurns::enqueueTaskWake(Id sourceMessage, ConversationWakeEntry wake, Id eventId) {
+    const auto clientId = taskWakeClientId(wake.taskId, eventId);
+    return enqueueTaskWake(sourceMessage, std::move(wake), clientId);
+}
+
+Id ConversationTurns::enqueueTaskWake(Id sourceMessage, ConversationWakeEntry wake, std::string_view clientId) {
     const auto source = conversationMessages.load(sourceMessage);
     auto routing = source.routing;
     routing.erase("sessionInvitation");
     wake.sourceMessageId = source.id;
-    return enqueueWake(source, std::move(routing), wake, taskWakeClientId(wake.taskId, eventId));
+    return enqueueWake(source, std::move(routing), wake, clientId);
 }
 
 std::vector<std::pair<std::string, Id>> ConversationTurns::pendingConversations(unsigned limit, Seconds now) const {
