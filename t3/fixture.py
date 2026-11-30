@@ -372,7 +372,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return {"threadId": child["threadId"], "runId": child["followupRunId"], "delivery": "queued"}
             if state.get("sessionWakeFixture"):
                 assert args["threadId"] == "thread" and args["mode"] == "queue"
-                assert args["clientRequestId"].startswith("flock-task-")
+                assert args["clientRequestId"].startswith("flock-turn-")
                 state["sessionSendInput"] = args["message"]
                 state["botRun"] = "bot-run-" + str(len(state["effects"]["t3_thread_send"]))
                 if "stopRuns" in state:
