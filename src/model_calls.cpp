@@ -128,13 +128,7 @@ ModelCall ModelCalls::checkModelCall(std::string_view bot, Decision call, const 
         if (call.args.is_object()) {
             if (call.tool == "complete") {
                 const auto learnings = call.args.find("learnings");
-                if (learnings != call.args.end()) {
-                    auto safe = safeTaskLearnings(*learnings, scrub);
-                    if (safe.empty())
-                        call.args.erase(learnings);
-                    else
-                        *learnings = std::move(safe);
-                }
+                if (learnings != call.args.end()) *learnings = safeTaskLearnings(*learnings, scrub);
             }
             for (auto& [key, value] : call.args.items())
                 if (value.is_string() && redactsProse(call.tool, key)) value = scrub.text(value.get_ref<const std::string&>());

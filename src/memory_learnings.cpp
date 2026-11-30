@@ -75,23 +75,38 @@ std::string writeSection(const LearnedSection& section, const std::vector<std::s
 }
 
 Json safeTaskLearnings(const Json& proposed, const SecretRedactor& scrub) {
+    if (!proposed.is_array() || proposed.size() > limits::memory::maxLearnings)
+        return Json::array(
+            {{{"notSaved", "Provide learnings as an array of at most " + std::to_string(limits::memory::maxLearnings) + " items"}}});
     auto safe = Json::array();
-    if (!proposed.is_array() || proposed.size() > limits::memory::maxLearnings) return safe;
+    // An unsafe learning keeps its place with only the reason, so its text is never stored.
     for (const auto& item : proposed) {
-        if (!item.is_object() || item.size() != (item.contains("replaces") ? 3 : 2)) continue;
-        const auto text = field(item, "text");
-        const auto run = field(item, "runId");
-        if (run.empty() || scrub.containsProtected(item) || !safeLearningText(text, scrub)) continue;
-        if (item.contains("replaces") && !safeLearningText(field(item, "replaces"), scrub)) continue;
-        safe.push_back(item);
+        if (item.is_object() && item.size() == 1 && item.contains("notSaved") && item.at("notSaved").is_string() &&
+            !scrub.containsProtected(item))
+            safe.push_back(item);
+        else if (!item.is_object() || item.size() != (item.contains("replaces") ? 3 : 2) || field(item, "runId").empty())
+            safe.push_back({{"notSaved", "Each learning needs text, runId and an optional replaces"}});
+        else if (scrub.containsProtected(item) || !safeLearningText(field(item, "text"), scrub) ||
+                 (item.contains("replaces") && !safeLearningText(field(item, "replaces"), scrub)))
+            safe.push_back({{"notSaved", "Use one line of up to " + std::to_string(limits::memory::maxLearningBytes) +
+                                             " bytes without secrets or control characters"}});
+        else
+            safe.push_back(item);
     }
     return safe;
 }
 
 LearnedMemory mergeTaskLearnings(std::string_view memory, const Json& proposed, std::string_view runId, const SecretRedactor& scrub) {
     LearnedMemory result{std::string(memory), {}, {}};
-    auto learnings = safeTaskLearnings(proposed, scrub);
-    std::stable_partition(learnings.begin(), learnings.end(), [](const Json& fact) { return fact.contains("replaces"); });
+    const auto learnings = safeTaskLearnings(proposed, scrub);
+    std::vector<std::size_t> order(learnings.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::ranges::stable_partition(order, [&](std::size_t i) { return learnings[i].contains("replaces"); });
+    const auto skip = [&](std::size_t index, std::string reason) {
+        Json entry{{"index", index}, {"reason", std::move(reason)}};
+        if (learnings[index].contains("text")) entry["text"] = learnings[index].at("text");
+        result.notSaved.push_back(std::move(entry));
+    };
     const auto section = learnedSection(memory);
     std::multiset<std::string> known;
     auto rest = memory;
@@ -101,29 +116,45 @@ LearnedMemory mergeTaskLearnings(std::string_view memory, const Json& proposed, 
         known.insert(normalized(line));
     }
 
-    for (const auto& item : learnings) {
-        if (item.at("runId") != runId) continue;
+    for (const auto index : order) {
+        const auto& item = learnings[index];
+        if (item.contains("notSaved")) {
+            skip(index, item.at("notSaved"));
+            continue;
+        }
+        if (item.at("runId") != runId) {
+            skip(index, "runId must be this task's Run");
+            continue;
+        }
         const auto& text = item.at("text").get_ref<const std::string&>();
         const auto replaces = field(item, "replaces");
         if (!replaces.empty() && (text == replaces || std::ranges::count(section.facts, replaces) != 1 ||
-                                  std::ranges::find(result.removed, replaces) != result.removed.end()))
+                                  std::ranges::find(result.removed, replaces) != result.removed.end())) {
+            skip(index, "replaces must match one other fact under \"" + std::string(heading) + "\" exactly");
             continue;
+        }
         auto key = normalized(text);
         const auto replaced = replaces.empty() ? known.end() : known.find(normalized(replaces));
         const auto allowedMatches = replaced != known.end() && *replaced == key ? 1u : 0u;
-        if (known.count(key) > allowedMatches) continue;
+        if (known.count(key) > allowedMatches) {
+            skip(index, "Memory already has this fact");
+            continue;
+        }
         result.added.push_back(text);
         if (!replaces.empty()) result.removed.push_back(replaces);
         auto next = writeSection(section, result.added, result.removed);
         if (next.size() > limits::memory::maxDocumentBytes) {
             result.added.pop_back();
             if (!replaces.empty()) result.removed.pop_back();
+            skip(index, "Memory is full. Replace an older fact or reorganize memory with write_memory");
             continue;
         }
         result.content = std::move(next);
         if (replaced != known.end()) known.erase(replaced);
         known.insert(std::move(key));
     }
+    std::sort(result.notSaved.begin(), result.notSaved.end(),
+              [](const Json& a, const Json& b) { return a.at("index").get<std::size_t>() < b.at("index").get<std::size_t>(); });
     return result;
 }
 }

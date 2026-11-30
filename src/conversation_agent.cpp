@@ -294,6 +294,7 @@ std::optional<TurnRunner::WorkLearningSource> TurnRunner::wokenLearningSource(co
 Json TurnRunner::applyWokenTaskDecision(const Message& message, const Decision& decision, Seconds now) {
     auto args = decision.args;
     std::optional<TaskData> task;
+    auto notSaved = Json::array();
     if (args.contains("taskId")) {
         if (message.botOrigin) throw ToolError("This action needs a message from the person");
         task = conversationTurns.ownTask(identifier(args, "taskId", true), message);
@@ -330,13 +331,17 @@ Json TurnRunner::applyWokenTaskDecision(const Message& message, const Decision& 
         const auto learnings = args.find("learnings");
         if (args.size() != (learnings == args.end() ? 1u : 2u)) throw ToolError("Provide a report and optional learnings");
         const auto source = learnings == args.end() ? std::nullopt : wokenLearningSource(*task);
-        if (learnings != args.end() && !source) throw ToolError("This task's Session report cannot be learned from");
+        if (learnings != args.end() && !source)
+            for (std::size_t i = 0; i < learnings->size(); ++i)
+                notSaved.push_back({{"index", i}, {"reason", "This task's Session report cannot be learned from"}});
         clearWait();
         const auto completion = taskRecords.completeWithReport(
             *task, text(args, "report", limits::session_prompt::maxDecisionTextBytes, true), decision.reason);
-        if (source) memoryStorage.learnFromWork(*task, completion, source->report, source->runId, *learnings, now);
+        if (source) notSaved = memoryStorage.learnFromWork(*task, completion, source->report, source->runId, *learnings, now);
     }
-    return {{"ok", true}, {"taskId", task->id}, {"effect", taskStateName(task->state)}};
+    Json result{{"ok", true}, {"taskId", task->id}, {"effect", taskStateName(task->state)}};
+    if (!notSaved.empty()) result["learningsNotSaved"] = std::move(notSaved);
+    return result;
 }
 
 Json ConversationTurns::taskState(const TaskData& task, const Message& message, bool fullContract) const {

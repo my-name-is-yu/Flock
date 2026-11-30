@@ -368,16 +368,23 @@ bool MemoryStorage::canLearnFrom(const TaskData& task) {
     return message.bot == task.botId && canEditFrom(message);
 }
 
-void MemoryStorage::learnFromWork(const TaskData& task, Id completion, Id report, std::string_view runId, const Json& args, Seconds now) {
+Json MemoryStorage::learnFromWork(const TaskData& task, Id completion, Id report, std::string_view runId, const Json& args, Seconds now) {
     const auto scrub = secretStorage_.redactor(task.botId);
     const auto key = privateKey(task.botId);
     const auto author = "bot:" + task.botId;
-    if (scrub.containsProtectedText(key) || scrub.containsProtectedText(author)) return;
+    const auto unavailable = [&] {
+        auto all = Json::array();
+        for (std::size_t i = 0; i < (args.is_array() ? args.size() : 1); ++i)
+            all.push_back({{"index", i}, {"reason", "This Bot's memory cannot take learnings now"}});
+        return all;
+    };
+    if (scrub.containsProtectedText(key) || scrub.containsProtectedText(author)) return unavailable();
     auto doc = findMemory(database_.db, key);
     if (!doc) doc = MemoryDocument{seedPrivateMemory(key, task.botId, scrub, now), 0, now};
-    if (scrub.containsProtectedText(doc->content)) return;
+    if (scrub.containsProtectedText(doc->content)) return unavailable();
     auto learned = mergeTaskLearnings(doc->content, args, runId, scrub);
-    if (learned.added.empty() || scrub.containsProtectedText(learned.content)) return;
+    if (learned.added.empty()) return std::move(learned.notSaved);
+    if (scrub.containsProtectedText(learned.content)) return unavailable();
     const Json source{{"taskId", task.id}, {"runId", runId}};
     auto notice = writeMemoryRevision(database_, key, *doc, learned.content, author, now, 0, source);
     notice.erase("docKey");
@@ -390,6 +397,7 @@ void MemoryStorage::learnFromWork(const TaskData& task, Id completion, Id report
     notice["added"] = std::move(learned.added);
     notice["removed"] = std::move(learned.removed);
     database_.writeJournal(task.id, JournalKind::memory_learned, notice, {}, task.botId);
+    return std::move(learned.notSaved);
 }
 
 void MemoryStorage::projectMemoryNotice(std::string_view bot, Json& data, const Person* viewer) const {
