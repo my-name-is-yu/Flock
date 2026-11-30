@@ -29,8 +29,8 @@ struct Tool {
     const char* description;
     std::string_view operation;
     std::vector<Param> params;
-    const char* notificationArgument = nullptr;
-    const char* notificationField = nullptr;
+    // Offered on Git notification turns, for the watched repositories of the task.
+    bool notification = false;
 };
 
 const std::vector<std::pair<std::string_view, Tool>>& specs() {
@@ -65,15 +65,15 @@ const std::vector<std::pair<std::string_view, Tool>>& specs() {
            {"baseRef", "string", "New base branch.", false},
            {"state", "string", "New PR state.", false, {{"open"}, {"closed"}}}}}},
         {"git_pr_status",
-         {"Read PR state and head commit using repository:read.", "read", {{"prNumber", "integer", "Exact PR number."}}, "prNumber"}},
+         {"Read PR state and head commit using repository:read.", "read", {{"prNumber", "integer", "Exact PR number."}}, true}},
         {"git_commit_status",
-         {"Read commit statuses and checks using repository:read.", "read", {{"sha", "string", "Full commit SHA."}}, "sha", "headSha"}},
+         {"Read commit statuses and checks using repository:read.", "read", {{"sha", "string", "Full commit SHA."}}, true}},
         {"git_read_ci_logs",
          {"Read a bounded CI job log using repository:read. Check truncated before drawing conclusions.",
           "read",
           {{"jobId", "integer", "Exact CI job ID, for example from a webhook."},
            {"maxBytes", "integer", "Byte limit, 1 to 16384. Defaults to 8192.", false}},
-          "jobId"}},
+          true}},
         {"git_request_review",
          {"Request reviewers on the task's PR using repository:pr.",
           "pr",
@@ -122,13 +122,6 @@ bool supportsRead(const Tool& spec) {
            });
 }
 
-const Json* notificationTarget(const Tool& spec, const Json& event) {
-    if (spec.operation != "read" || !spec.notificationArgument) return nullptr;
-    const auto target = event.find(spec.notificationField ? spec.notificationField : spec.notificationArgument);
-    if (target == event.end()) return nullptr;
-    if (target->is_string() ? *target == "" : !target->is_number_integer() || *target <= 0) return nullptr;
-    return &*target;
-}
 }
 
 const std::vector<std::string>& gitTools() {
@@ -162,17 +155,14 @@ void appendReadOnlyGitTools(std::vector<std::string>& tools) {
         if (supportsRead(spec)) tools.emplace_back(name);
 }
 
-void appendGitNotificationTools(const Json& event, std::vector<std::string>& tools) {
+void appendGitNotificationTools(std::vector<std::string>& tools) {
     for (const auto& [name, spec] : specs())
-        if (notificationTarget(spec, event)) tools.emplace_back(name);
+        if (spec.notification) tools.emplace_back(name);
 }
 
-bool gitNotificationToolAllowed(const Decision& call, const Json& event) {
-    const auto* spec = findSpec(call.tool);
-    const auto* target = spec ? notificationTarget(*spec, event) : nullptr;
-    if (!target) return false;
-    const auto argument = call.args.find(spec->notificationArgument);
-    return argument != call.args.end() && *argument == *target;
+bool gitNotificationTool(std::string_view name) {
+    const auto* spec = findSpec(name);
+    return spec && spec->notification;
 }
 
 Json gitToolSchema(std::string_view name, bool readOnly) {

@@ -60,6 +60,8 @@ public:
     bool allowAmbiguousOpen = false;
     bool checkOriginatingSession = false;
     std::function<void()> onNotification;
+    Id readJob = 81;
+    std::string readRepo;
     std::function<void()> beforeTaskWait;
     std::function<Decision(const ModelInput&)> rawNotification;
 
@@ -110,19 +112,22 @@ private:
                       "Notification did not receive the owning task's context");
                 if (checkOriginatingSession)
                     check(gitEvent.at("run").at("threadId") == "thread-project", "Webhook lost its originating Session");
-                std::vector<std::string> expected{"reply", "read_tool_result", "git_pr_status"};
-                if (gitEvent.at("headSha") != "") expected.push_back("git_commit_status");
-                if (gitEvent.at("jobId") != 0) expected.push_back("git_read_ci_logs");
-                expected.insert(expected.end(), {"no_reply", "complete", "wait_for_event", "fix_pull_request"});
+                const std::vector<std::string> expected{"reply",           "read_tool_result", "git_pr_status", "git_commit_status",
+                                                        "git_read_ci_logs", "no_reply",         "complete",      "wait_for_event",
+                                                        "fix_pull_request"};
                 check(input.tools == expected, "Webhook supplied unexpected tools or changed their order");
                 if (gitEvent.at("jobId") == 81)
-                    return {
-                        "git_read_ci_logs",
-                        {{"host", gitEvent.at("host")}, {"repo", gitEvent.at("repo")}, {"jobId", gitEvent.at("jobId")}, {"maxBytes", 32}},
-                        {}};
+                    return {"git_read_ci_logs",
+                            {{"host", gitEvent.at("host")},
+                             {"repo", readRepo.empty() ? gitEvent.at("repo") : Json(readRepo)},
+                             {"jobId", readJob},
+                             {"maxBytes", 32}},
+                            {}};
                 return {"reply", {{"text", "Git notification received."}}, {}};
             }
             results["log"] = steps.at(0).at("result");
+            if (results.at("log").value("ok", true) == false)
+                return {"reply", {{"text", "Refused: " + results.at("log").value("error", std::string{})}}, {}};
             const auto& log = results.at("log").at("data");
             check(log.at("truncated") == true && log.at("text").get<std::string>().size() == 32, "CI excerpt is not explicitly bounded");
             return {"reply", {{"text", "CI failed. " + log.at("text").get<std::string>()}}, {}};
@@ -1110,6 +1115,9 @@ void notificationEvidenceAndRevocation() {
     Script script;
     Sessions sessions;
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
+    // The notified job passed; the Bot reads another job of the same pull request.
+    script.readJob = 82;
+    host->jobLogs.emplace(82, host->log);
     const auto task = TaskIntake(store).submit(intake());
     auto args = openArgs();
     args["taskId"] = task;
@@ -1124,17 +1132,26 @@ void notificationEvidenceAndRevocation() {
           "The Git delivery lost its job, head, or pull request");
     check(history.dump().find("CI failed. linker: missing symbol") != std::string::npos, "The reporting turn lost its CI log evidence");
 
+    script.readRepo = "org/other";
+    check(GitEvents(store).receiveGitWebhook({hostName, "failed-job-again", repoName, "ci", "completed", {1}, sha, "A job failed", 81}),
+          "Could not enqueue second job");
+    runtime.runConversations();
+    check(TaskHistory(store).history(task).dump().find("Refused: Git notification tools must use a watched repository") !=
+              std::string::npos,
+          "A notification turn read a repository the task does not watch");
+    script.readRepo.clear();
+
     script.onNotification = [&] { PolicyRules{store}.changeNeverRule(localOwner, Action::repository_read, repositoryTarget, true); };
     const auto replies = historyCount(store, task, "conversation_reply");
     check(GitEvents(store).receiveGitWebhook({hostName, "revoked-turn", repoName, "comment", "created", {1}, sha, "An update", 0}),
           "Could not enqueue new event");
     runtime.runConversations();
-    check(script.notifications == 2 && historyCount(store, task, "conversation_reply") == replies,
+    check(script.notifications == 3 && historyCount(store, task, "conversation_reply") == replies,
           "A queued notification posted a reply after adding a Never rule");
     check(GitEvents(store).receiveGitWebhook({hostName, "revoked-event", repoName, "comment", "created", {1}, sha, "Another update", 0}),
           "Could not enqueue event after revocation");
     runtime.runConversations();
-    check(historyCount(store, task, "git_webhook") == 2, "A blocked repository received another task event");
+    check(historyCount(store, task, "git_webhook") == 3, "A blocked repository received another task event");
 }
 
 void schemas() {
