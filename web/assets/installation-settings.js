@@ -127,23 +127,20 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Follows Flock to its new port once this one has stopped serving. If the new port could not be used, Flock comes back here.
 async function movedTo(port) {
-  const moved = new URL(location.href);
-  moved.port = String(port);
   let goneSince = 0;
   for (const deadline = Date.now() + 180000; Date.now() < deadline; await pause(300)) {
     try {
       await fetch('/api/settings/installation', {signal: AbortSignal.timeout(1000)});
       if (goneSince) return false;
-      continue;
     } catch {
       goneSince ||= Date.now();
+      if (Date.now() - goneSince >= 3000) {
+        const moved = new URL(location.href);
+        moved.port = String(port);
+        location.assign(moved.href);
+        return true;
+      }
     }
-    if (Date.now() - goneSince < 1000) continue;
-    try {
-      await fetch(new URL('/', moved), {mode: 'no-cors', signal: AbortSignal.timeout(1000)});
-      location.assign(moved.href);
-      return true;
-    } catch {}
   }
   return false;
 }
