@@ -4,6 +4,8 @@
 #include "conversation_storage.hpp"
 #include "journal_storage.hpp"
 #include <sqlite3.h>
+#include <algorithm>
+#include <limits>
 #include "task_events.hpp"
 #include "database.hpp"
 #include "wait_storage.hpp"
@@ -27,6 +29,7 @@
 #include "run_ref_storage.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <optional>
 #include <span>
@@ -721,12 +724,14 @@ void waitForExternalEvent(TaskData& task, const Json& args, Seconds now) {
     if (note.size() > 240 || !conversation_storage::hasText(note) || note.find_first_of("\r\n") != std::string::npos)
         throw Conflict("Provide a one-line waiting note of up to 240 bytes");
     const auto delay = args.find("checkAgainAfterMinutes");
-    if (delay == args.end() || !delay->is_number_integer() || *delay < minExternalCheckMinutes || *delay > maxExternalCheckMinutes)
-        throw Conflict("Choose a re-check time between 5 and 1440 minutes");
+    if (delay == args.end() || !delay->is_number_integer() || *delay < minExternalCheckMinutes ||
+        (delay->is_number_unsigned() && delay->get<std::uint64_t>() > std::uint64_t(std::numeric_limits<std::int64_t>::max())) ||
+        delay->get<std::int64_t>() > (std::numeric_limits<Seconds>::max() - std::max<Seconds>(now, 0)) / 60)
+        throw Conflict("Choose a re-check time of at least 5 minutes");
     task.pendingInstructions.clear();
     task.state = TaskState::external_waiting;
     task.waitingNote = std::move(note);
-    task.externalCheckAt = now + 60 * delay->get<int>();
+    task.externalCheckAt = now + 60 * delay->get<Seconds>();
 }
 
 namespace {

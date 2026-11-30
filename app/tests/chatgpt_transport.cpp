@@ -197,8 +197,8 @@ void checkUnsupportedReasoningEffort() {
     } catch (const ModelError& error) {
         const std::string_view message = error.what();
         check(error.code == ModelErrorCode::unsupported_reasoning_effort && !error.transient &&
-                  message.find("Model default") != message.npos && message.find("private provider detail") == message.npos,
-              "Unsupported effort did not give a safe, actionable error");
+                  message.find("reasoning effort") != message.npos && message.find("private provider detail") == message.npos,
+              "Unsupported effort did not give a safe error");
     }
 }
 

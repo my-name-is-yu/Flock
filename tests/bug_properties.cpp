@@ -97,7 +97,7 @@ void externalWaitFollowsTheGivenClock() {
         TaskData task;
         task.pendingInstructions.push_back({.messageId = 1, .step = 1, .text = "leftover"});
         const auto now = gen.range(-4'000'000'000LL, 9'000'000'000LL);
-        const auto minutes = gen.range(minExternalCheckMinutes - 10, maxExternalCheckMinutes + 10);
+        const auto minutes = gen.chance(0.1) ? gen.range(100'000, 100'000'000) : gen.range(minExternalCheckMinutes - 10, 2000);
         std::string note;
         switch (gen.range(0, 4)) {
         case 0: note = ""; break;
@@ -112,8 +112,7 @@ void externalWaitFollowsTheGivenClock() {
         gen.note("now", std::to_string(now));
         const bool validNote =
             note.size() <= 240 && note.find_first_not_of(" \t") != std::string::npos && note.find('\n') == std::string::npos;
-        const bool validDelay = args.at("checkAgainAfterMinutes").is_number_integer() && minutes >= minExternalCheckMinutes &&
-                                minutes <= maxExternalCheckMinutes;
+        const bool validDelay = args.at("checkAgainAfterMinutes").is_number_integer() && minutes >= minExternalCheckMinutes;
         bool refused = false;
         try {
             waitForExternalEvent(task, args, now);

@@ -58,7 +58,6 @@ Json toolSchema(const std::string& name, const ModelInput&) {
             {
                 fields["learnings"] = {
                     {"type", "array"},
-                    {"maxItems", limits::memory::maxLearnings},
                     {"description",
                      "Save durable facts verified by the cited Session report about repository commands, locations, "
                      "environment, working constraints, or failure causes. Write short descriptive statements in your own words. "
@@ -85,7 +84,6 @@ Json toolSchema(const std::string& name, const ModelInput&) {
             text("note", "One line in your own words describing what you are waiting for. Up to 240 UTF-8 bytes.");
             integer("checkAgainAfterMinutes", "Minutes until Flock should check again if no event arrives first.", true);
             fields["checkAgainAfterMinutes"]["minimum"] = minExternalCheckMinutes;
-            fields["checkAgainAfterMinutes"]["maximum"] = maxExternalCheckMinutes;
         }
     } else if (name == "compact_conversation") {
         description = "Replace older model history with an inspectable cumulative summary that advances the previous boundary.";
