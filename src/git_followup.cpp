@@ -19,7 +19,6 @@
 #include "flock/secrets.hpp"
 #include "flock/policy.hpp"
 #include "policy_approvals.hpp"
-#include "policy_origin.hpp"
 #include "secret_storage.hpp"
 #include "session_participation_storage.hpp"
 #include "journal_storage.hpp"

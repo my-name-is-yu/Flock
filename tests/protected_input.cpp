@@ -27,7 +27,6 @@
 #include <nlohmann/json.hpp>
 
 #include <barrier>
-#include <cstdlib>
 #include <sqlite3.h>
 #include <filesystem>
 #include <fstream>

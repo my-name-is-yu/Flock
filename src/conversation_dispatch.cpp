@@ -33,7 +33,6 @@
 #include "database.hpp"
 #include "flock/secrets.hpp"
 #include "flock/policy.hpp"
-#include "policy_origin.hpp"
 #include "workspace_internal.hpp"
 #include "flock/git_host.hpp"
 

@@ -48,7 +48,6 @@
 #include "flock/secrets.hpp"
 #include "run_ref_storage.hpp"
 #include "flock/policy.hpp"
-#include "policy_origin.hpp"
 #include "task_interaction_storage.hpp"
 #include "workspace_internal.hpp"
 #include <sqlite3.h>
@@ -60,7 +59,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>

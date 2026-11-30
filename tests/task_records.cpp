@@ -20,7 +20,6 @@
 #include <sqlite3.h>
 
 #include <array>
-#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iostream>

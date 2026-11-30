@@ -6,7 +6,6 @@
 #include "flock/command.hpp"
 #include "flock/json.hpp"
 #include "flock/model.hpp"
-#include "flock/person.hpp"
 #include "flock/runtime.hpp"
 #include "flock/store.hpp"
 #include "flock/t3.hpp"

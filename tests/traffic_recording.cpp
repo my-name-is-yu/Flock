@@ -4,7 +4,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>

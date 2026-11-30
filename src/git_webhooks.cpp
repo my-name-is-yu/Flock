@@ -5,7 +5,6 @@
 #include "flock/git_host.hpp"
 #include "flock/types.hpp"
 #include "flock/json.hpp"
-#include "flock/task.hpp"
 #include "t3_credentials.hpp"
 #include "database.hpp"
 #include "flock/secrets.hpp"
@@ -15,7 +14,6 @@
 #include <sqlite3.h>
 
 #include <algorithm>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>

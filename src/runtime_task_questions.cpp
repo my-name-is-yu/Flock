@@ -7,7 +7,6 @@
 #include "task_events.hpp"
 #include "flock/types.hpp"
 #include "flock/task.hpp"
-#include "flock/task_interaction.hpp"
 #include "flock/wait.hpp"
 
 #include <optional>

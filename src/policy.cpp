@@ -9,7 +9,6 @@
 #include "flock/secret_ref.hpp"
 #include "flock/secret_requests.hpp"
 #include "flock/secrets.hpp"
-#include "flock/task.hpp"
 #include "policy_internal.hpp"
 #include "store_access.hpp"
 

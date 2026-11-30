@@ -1,7 +1,6 @@
 #include "journal_storage.hpp"
 #include "journal_git.hpp"
 #include "flock/types.hpp"
-#include "flock/json.hpp"
 #include "database.hpp"
 
 #include <nlohmann/json.hpp>

@@ -20,7 +20,6 @@
 #include "flock/json.hpp"
 #include "flock/model.hpp"
 #include "flock/model_error.hpp"
-#include "flock/person.hpp"
 #include "flock/secret_requests.hpp"
 #include "flock/run_ref.hpp"
 #include "flock/runtime.hpp"
@@ -40,7 +39,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <barrier>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>

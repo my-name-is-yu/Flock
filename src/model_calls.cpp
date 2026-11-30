@@ -17,7 +17,6 @@
 #include "flock/workspace_tools.hpp"
 
 #include <algorithm>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>

@@ -10,7 +10,6 @@
 #include "flock/intake.hpp"
 #include "flock/json.hpp"
 #include "flock/model.hpp"
-#include "flock/person.hpp"
 #include "flock/bot_access.hpp"
 #include "flock/policy_action.hpp"
 #include "flock/policy_rules.hpp"

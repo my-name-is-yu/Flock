@@ -11,8 +11,6 @@
 #include "flock/task.hpp"
 #include "flock/wait.hpp"
 
-#include <cstdint>
-#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>

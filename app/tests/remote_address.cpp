@@ -2,8 +2,6 @@
 #include "../../tests/property.hpp"
 #include "flock/types.hpp"
 
-#include <nlohmann/json.hpp>
-
 #include <array>
 #include <cstdint>
 #include <exception>

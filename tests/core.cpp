@@ -6,7 +6,6 @@
 #include "flock/task_intake.hpp"
 #include "flock/tasks.hpp"
 #include "flock/command.hpp"
-#include "flock/decision.hpp"
 #include "flock/json.hpp"
 #include "flock/model.hpp"
 #include "flock/run_ref.hpp"
@@ -22,7 +21,6 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
