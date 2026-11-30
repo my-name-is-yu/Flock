@@ -538,6 +538,9 @@ void SessionMessageStorage::addressSessionSend(SessionSend& send) {
     std::string expectedCommit;
     Json source = nullptr;
     if (send.fixesPullRequest()) {
+        if (message.principalSource != conversation::PrincipalSource::gitWebhook || !send.ctx.gitHost ||
+            !gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent")))
+            throw ToolError(followupUnavailable);
         send.followup = gitStorage.gitPrFollowup(message, send.ctx.intake);
         if (!send.followup || send.followup->status != GitStorage::GitPrFollowup::Status::available) throw ToolError(followupUnavailable);
         command.environmentId = send.followup->session.environmentId;

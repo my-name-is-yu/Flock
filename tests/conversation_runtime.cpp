@@ -3333,6 +3333,8 @@ void turnsKeepOneToolCatalog() {
                   "event.unavailableTools did not name exactly the tools the turn cannot call");
         }
     }
+    check(sorted(inputs.front().tools) == catalog && sorted(inputs.back().tools) == catalog,
+          "a person's turn could not call every tool in the catalog");
     check(std::ranges::find(inputs.front().tools, "complete") != inputs.front().tools.end() &&
               std::ranges::find(wake->tools, "complete") != wake->tools.end(),
           "complete was not offered on the person's turn and the wake");

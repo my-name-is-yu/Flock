@@ -168,7 +168,7 @@ void memoryFlow(const std::filesystem::path& db) {
     ConversationIntake(store).receive(member, alpha, "member-mutation", "Change memory and schedules");
     runtime.runConversations();
     bot.checkOffered = true;
-    check(lastResult(bot.inputs.at(memberStep + 1)).at("error") == "Tool unavailable for this turn" &&
+    check(lastResult(bot.inputs.at(memberStep + 1)).at("error") == "Memory access denied" &&
               lastResult(bot.inputs.at(memberStep + 2)).at("error") == "Automation change denied",
           "Member chat bypassed owner-only mutations");
 

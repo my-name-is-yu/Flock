@@ -1183,9 +1183,11 @@ void botStartedTaskKeepsItsBotOrigin(const std::filesystem::path& path, std::str
                   "the task wake lost the Bot that asked for the work");
             for (const auto* tool : {"request_bot_change", "update_bot_setup", "write_memory", "create_schedule", "request_secret_input"})
                 check(std::ranges::find(input.tools, tool) == input.tools.end(), "a Bot-started task woke with the person's authority");
-            const bool silentAvailable = std::ranges::find(input.tools, "no_reply") != input.tools.end();
             if (failHandoff && handoffAttempted) {
-                check(!silentAvailable, "A failed Bot handoff still allowed the task wake to finish silently");
+                const auto& last = input.event.at("turn").back();
+                if (last.at("tool") != "no_reply") return {"no_reply", Json::object(), {}};
+                check(last.at("result").at("error") == "This turn requires a reply",
+                      "A failed Bot handoff still allowed the task wake to finish silently");
                 return {"reply", {{"text", "The report could not be delivered to the requesting Bot."}}, "Report the failed handoff"};
             }
             if (!canFinishSilently) return {"reply", {{"text", replyText}}, {}};
@@ -2082,9 +2084,8 @@ void demoUsesSeparateTasksForImplementationAndVerification(const std::filesystem
     const auto& actions = reply.at("actions");
     check(actions.size() == 2 && actions[0].at("tool") == "start_task" && actions[1].at("tool") == "start_task",
           "The Demo did not start two ordinary tasks in one conversation");
-    // The catalog also carries no_reply, complete and wait_for_event when this turn cannot call them, so every turn sends
-    // the same definitions; event.unavailableTools names the ones the turn cannot call.
-    check(model.definitions == 50, "The default Web conversation provider catalog changed");
+    // Every turn of a conversation surface offers the same tools, so the definitions sent stay the same.
+    check(model.definitions == 51, "The default Web conversation provider catalog changed");
 
     const Id implementation = actions[0].at("taskId"), verification = actions[1].at("taskId");
     tick(runtime, 3);

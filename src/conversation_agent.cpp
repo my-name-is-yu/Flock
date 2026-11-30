@@ -1268,62 +1268,32 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
     if (web) tools.insert(tools.end(), botToolNames().begin(), botToolNames().end());
     if (botSetup && (message.principalSource == PrincipalSource::web || message.principalSource == PrincipalSource::trusted))
         tools.emplace_back(botSetupTool);
-    if (message.botOrigin) std::erase_if(tools, [&](const auto& tool) { return !allowsTurnTool(message, tool); });
     if (!message.channelScope.empty()) tools.insert(tools.end(), channelTools.begin(), channelTools.end());
-    bool canFollowUp = false;
-    if (gitHost && notification) {
-        std::lock_guard lock(database.mutex);
-        canFollowUp = gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"));
+    // One list per conversation surface, so the tools sent stay the same from turn to turn.
+    // Each tool checks at execution whether it applies to this turn.
+    if (notification)
+        tools.insert(tools.end(), {"no_reply", "complete", "wait_for_event", "fix_pull_request"});
+    else {
+        tools.insert(tools.end(),
+                     {"no_reply", "complete", "wait_for_event", "answer_session_question", "write_memory", "revert_memory_edit"});
+        if (localMachineStorage.hasMachines()) tools.emplace_back("request_local_machine_connection");
     }
+    const auto catalog = tools;
+    // Messages from other Bots or Sessions cannot use the tools that act for the person.
+    auto permitted = tools;
+    if (message.botOrigin) std::erase_if(permitted, [&](const auto& tool) { return !allowsTurnTool(message, tool); });
     const auto available = [&] {
-        auto offered = tools;
-        if (conversationTurns.allowsSilentFinish(message)) offered.emplace_back("no_reply");
-        if (!notification && memoryStorage.canEditFrom(message)) {
-            offered.push_back("write_memory");
-            offered.push_back("revert_memory_edit");
-        }
-        auto machines = Json::array();
+        auto machines = notification ? Json::array() : localMachineStorage.availableMachines(message.bot);
         std::string_view followupStatus;
         if (notification) {
-            const auto& event = message.routing.at("gitEvent");
-            const auto task = taskRecords.load(event.at("taskId").get<Id>());
-            if (task.actionId.empty() && !task.activeRun && task.pendingInstructions.empty() && taskRecords.externalWaitingNote(task)) {
-                offered.push_back("wait_for_event");
-                if (gitStorage.gitNotificationCanComplete(message)) offered.push_back("complete");
-            }
-            if (const auto followup = gitHost ? gitStorage.gitPrFollowup(message, intake) : std::nullopt) {
-                switch (followup->status) {
-                case GitStorage::GitPrFollowup::Status::available:
-                    if (canFollowUp) offered.push_back("fix_pull_request");
-                    break;
-                case GitStorage::GitPrFollowup::Status::attempted: followupStatus = "already_requested"; break;
-                }
-            }
-        } else {
-            if (!message.botOrigin || conversationTurns.wokenTask(message)) {
-                offered.push_back("complete");
-                offered.push_back("wait_for_event");
-            }
-            if (conversationTurns.questionWakeTask(message)) offered.push_back("answer_session_question");
-            machines = localMachineStorage.availableMachines(message.bot);
-            if (!machines.empty()) offered.push_back("request_local_machine_connection");
+            const auto followup = gitHost ? gitStorage.gitPrFollowup(message, intake) : std::nullopt;
+            followupStatus = !followup                                                                      ? "unavailable"
+                             : followup->status == GitStorage::GitPrFollowup::Status::attempted             ? "already_requested"
+                             : gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent")) ? "available"
+                                                                                                            : "unavailable";
         }
-        return std::tuple{std::move(offered), std::move(machines), followupStatus};
+        return std::tuple{permitted, std::move(machines), followupStatus};
     };
-    // Every tool this path can ever offer, so the definitions sent stay the same from turn to turn.
-    auto catalog = tools;
-    {
-        std::vector<std::string> extras{"no_reply", "complete", "wait_for_event"};
-        if (notification)
-            extras.emplace_back("fix_pull_request");
-        else {
-            extras.insert(extras.end(), {"write_memory", "revert_memory_edit"});
-            if (localMachineStorage.hasMachines()) extras.emplace_back("request_local_machine_connection");
-        }
-        for (auto& tool : extras)
-            if (conversation::allowsTurnTool(message, tool) && std::ranges::find(catalog, tool) == catalog.end())
-                catalog.push_back(std::move(tool));
-    }
     const bool ja = japanese(message.text);
     const auto finishError = [&](std::string text) {
         std::lock_guard lock(database.mutex);
@@ -1508,13 +1478,10 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                     }
                     if (!bots.empty()) context["task"]["bots"] = std::move(bots);
                 }
-                if (std::ranges::find(offered, "write_memory") != offered.end()) context["event"]["memoryVersion"] = botNotes.memoryVersion;
+                if (!notification && memoryStorage.canEditFrom(message)) context["event"]["memoryVersion"] = botNotes.memoryVersion;
                 if (!learningRunId.empty() && context["event"].contains("task")) context["event"]["task"]["resultRunId"] = learningRunId;
-                auto sent = catalog;
-                for (const auto& tool : offered)
-                    if (std::ranges::find(sent, tool) == sent.end()) sent.push_back(tool);
                 std::vector<std::string> unavailable;
-                for (const auto& tool : sent)
+                for (const auto& tool : catalog)
                     if (std::ranges::find(offered, tool) == offered.end()) unavailable.push_back(tool);
                 std::ranges::sort(unavailable);
                 if (!unavailable.empty()) context["event"]["unavailableTools"] = unavailable;
@@ -1529,7 +1496,7 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                          .learningRunId = learningRunId,
                          .cacheScope = Json::array({"conversation", message.bot, message.channelScope}).dump(),
                          .gitReadOnly = message.botOrigin,
-                         .catalog = std::move(sent)};
+                         .catalog = catalog};
                 transaction.commit();
             }
             ConversationModelCheckpoint checkpoint{0, step, Json::object(), ConversationModelFailure{{}, ModelErrorCode::inference_failed}};
@@ -1555,7 +1522,6 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                 auto response = modelCalls.callModel(message.bot, model, std::move(input), &history);
                 checkpoint.usage = std::move(response.usage);
                 calls = std::move(response.calls);
-                if (calls.size() == 2 && calls[0].tool == "reply" && calls[1].tool == botSetupTool) std::swap(calls[0], calls[1]);
                 if (calls.empty() || calls.size() > maxToolCalls)
                     throw ModelError("Invalid Flock call count", ModelErrorCode::invalid_tool_count);
                 checkpoint.outcome = calls;

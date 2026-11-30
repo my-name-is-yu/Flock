@@ -91,7 +91,7 @@ private:
             }
             return {"reply", {{"text", "Received your request."}}, {}};
         }
-        if (steps.empty()) canFix = std::ranges::find(input.tools, "fix_pull_request") != input.tools.end();
+        if (steps.empty()) canFix = event.value("gitFollowupStatus", "") == "available";
         if (!steps.empty() && steps.back().at("tool") == "fix_pull_request") {
             fixAcknowledged = steps.back().at("result").value("ok", false);
             return {

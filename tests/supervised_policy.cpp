@@ -374,7 +374,7 @@ void downstreamApproval(const std::filesystem::path& path) {
     ConversationIntake(store).receive(member, intake, "member-edit", "Remember to use Markdown");
     runtime.runConversations();
     check(Inbox(store).inbox(localOwner).empty(), "An ineligible private memory edit requested approval");
-    check(model.outcome.at(0).at("result") == Json{{"ok", false}, {"error", "Tool unavailable for this turn"}},
+    check(model.outcome.at(0).at("result") == Json{{"ok", false}, {"error", "Memory access denied"}},
           "The shared member's private memory edit was not denied");
 }
 
