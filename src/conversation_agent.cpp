@@ -41,6 +41,7 @@
 #include "journal_conversation.hpp"
 #include "outbox_storage.hpp"
 #include "record_decode.hpp"
+#include "task_context_storage.hpp"
 #include "task_storage.hpp"
 #include "flock/types.hpp"
 #include "flock/intake.hpp"
@@ -722,6 +723,8 @@ WHERE j.id=?1 AND j.id<?2 AND (j.conversation_bot_id=?3 OR t.bot_id=?3)
     if (message.routing.contains("sessionOrigin")) event["sessionOrigin"] = message.routing.at("sessionOrigin");
     for (const auto* key : {"sessionWake", "sessionInvitation", "botMessage"})
         if (message.routing.contains(key)) event[key] = message.routing.at(key);
+    if (message.routing.contains("automation") && !message.routing.contains("sessionWake"))
+        event["automation"] = scrub.record(message.routing.at("automation"));
     if (const auto woken = conversationTurns.wokenTask(message)) {
         event["task"] = {{"taskId", woken->id},
                          {"request", bounded(scrub.text(woken->intent), 4000)},
@@ -863,6 +866,12 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
         if (requestedSessionModel) {
             auto task = taskRecords.load(id);
             task.requestedSessionModel = std::move(requestedSessionModel);
+            taskRecords.save(task);
+        }
+        if (const auto fired = message.routing.find("automation");
+            fired != message.routing.end() && !message.routing.contains("sessionWake")) {
+            auto task = taskRecords.load(id);
+            task.trigger = RecordDecoder("messages", std::to_string(message.id)).decodeClosed(*fired, decodeTaskTrigger);
             taskRecords.save(task);
         }
         Json receipt{{"ok", true}, {"effect", "started"}, {"taskId", id}};
@@ -1187,6 +1196,7 @@ bool ConversationTurns::authorizeTurn(const Message& message) {
         finishTurn(message, "The T3 Session participation has ended.", nullptr, ConversationReplyRoute::session_access);
         return false;
     }
+    if (message.principalSource == PrincipalSource::automation) return true;
     if (message.principalSource == PrincipalSource::channel) {
         if (!message.channelScope.empty() && channelConnectors.messageAuthorized(message.id, message.bot)) return true;
     } else if (permissions.allows(conversationMessages.actor(message), Action::bot_talk, message.bot))
@@ -1224,7 +1234,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
     const bool notification = message.principalSource == PrincipalSource::gitWebhook;
     const bool channel = !message.channelScope.empty();
     // A channel message from someone who manages the Bot gets the Bot-wide tools that work in a channel thread.
-    const bool manages = !notification && (!channel || [&] {
+    const bool manages = !notification && message.principalSource != PrincipalSource::automation && (!channel || [&] {
         std::lock_guard lock(database.mutex);
         return permissions.allows(conversationMessages.actor(message), Action::bot_settings, message.bot);
     }());

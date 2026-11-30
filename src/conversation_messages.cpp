@@ -52,6 +52,7 @@ WHERE target.id=? AND q.id<=target.id AND q.kind='waiting' AND q.wait_reason='us
 }
 
 bool ConversationMessages::botOrigin(const Message& message) const {
+    if (message.principalSource == PrincipalSource::automation) return true;
     const auto* routing = &message.routing;
     Json parentRouting;
     auto id = message.id;
@@ -76,7 +77,8 @@ Person ConversationMessages::actor(const Message& message) const {
     switch (message.principalSource) {
     case PrincipalSource::trusted: return admitted;
     case PrincipalSource::channel: return {admitted.id, false};
-    case PrincipalSource::gitWebhook: return {};
+    case PrincipalSource::gitWebhook:
+    case PrincipalSource::automation: return {};
     case PrincipalSource::session: {
         try {
             return sessionActor(admitted.id);

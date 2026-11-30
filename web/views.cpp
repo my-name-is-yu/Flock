@@ -44,9 +44,9 @@ void copyFields(Json& output, const Json& source, std::initializer_list<const ch
 }
 
 void copyTrigger(Json& output, const Json& source) {
-    const auto trigger = source.find("trigger");
+    const auto trigger = source.find("automation");
     if (trigger == source.end() || !trigger->is_object()) return;
-    copyFields(output["trigger"] = Json::object(), *trigger,
+    copyFields(output["automation"] = Json::object(), *trigger,
                {"triggerKind", "triggerId", "targetTime", "coveredFrom", "coveredTo", "occurrenceCount", "firedAt", "timezone", "label",
                 "source"});
 }
@@ -149,7 +149,6 @@ Json eventView(const Json& event, const markdown::SensitiveText& sensitive, Stor
         details = data;
     else if (kind == "request") {
         copyFields(details, data, {"text", "source", "messageId"});
-        copyTrigger(details, data);
     } else if (kind == "wait_closed")
         copyFields(details, data, {"waitId", "resolution"});
     else if (kind == "cancelled")
@@ -214,6 +213,7 @@ Json eventView(const Json& event, const markdown::SensitiveText& sensitive, Stor
                 copyFields(details["sessionWake"] = Json::object(), *wake, {"threadId", "title", "reason", "sourceMessageId"});
             if (const auto invitation = data.find("sessionInvitation"); invitation != data.end() && invitation->is_object())
                 copyFields(details["sessionInvitation"] = Json::object(), *invitation, {"threadId", "title", "inviterName", "note"});
+            copyTrigger(details, data);
             if (const auto bot = data.find("botMessage"); bot != data.end() && bot->is_object()) {
                 copyFields(details["botMessage"] = Json::object(), *bot, {"fromBotId", "fromName"});
                 if (const auto forwarded = bot->find("forwarded"); forwarded != bot->end() && forwarded->is_object())

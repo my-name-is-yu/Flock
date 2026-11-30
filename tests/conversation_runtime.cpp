@@ -4636,7 +4636,9 @@ void scheduledWorkUsesCurrentStandingContext() {
                             {{"baseVersion", 0}, {"summary", "Update memory"}, {"content", "Use the new signing process."}});
 
     f.now = schedule.at("nextRunAt");
+    f.script("Check the release", {start()});
     Automations(*f.store).fireDueAutomations(f.now);
+    f.runtime->runConversations();
     const auto id = TaskList(*f.store).tasks("alpha").at(0).task.id;
     f.reach(id, "running");
     const auto& prompt = f.t3.sent.front().instruction;

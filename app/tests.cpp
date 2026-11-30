@@ -82,6 +82,12 @@ public:
     std::optional<Id> editTask;
     ModelTurn decide(const ModelInput& input) override { return {{choose(input)}}; }
     Decision choose(const ModelInput& input) {
+        if (input.event.contains("automation"))
+            return input.event.at("turn").empty() ? Decision{"start_task", {{"request", input.event.at("text")}}, "Run the schedule"}
+                                                  : Decision{"no_reply", Json::object(), "Started"};
+        if (input.event.contains("sessionWake"))
+            return input.event.at("turn").empty() ? Decision{"complete", {{"report", "Checked"}}, "The scheduled work finished"}
+                                                  : Decision{"no_reply", Json::object(), "Closed"};
         if (editTask && input.event.contains("turn")) {
             if (!input.event.at("turn").empty()) return {"reply", {{"text", "Saved."}}, "Confirm the edit"};
             for (const auto& task : input.task.at("tasks")) {
@@ -142,11 +148,7 @@ void unavailableAutomationNotesDoNotOwnTheProject(NotesRecovery recovery, NotesF
         std::filesystem::rename(folder / "release", folder / "release.saved");
         std::filesystem::create_symlink("release", folder / "release");
     };
-    if (failure != NotesFailurePoint::Dispatch) makeNotesUnreadable();
     Automations(store).fireDueAutomations(due);
-
-    const Id release = TaskList(store).tasks("release").at(0).task.id;
-    const Id triage = TaskList(store).tasks("triage").at(0).task.id;
     NotesModel model;
     NotesT3 t3;
     RuntimeOptions options;
@@ -154,6 +156,10 @@ void unavailableAutomationNotesDoNotOwnTheProject(NotesRecovery recovery, NotesF
     const bool profileDefaultsFail = failure == NotesFailurePoint::ProfileDefaults;
     if (profileDefaultsFail) options.intake = [&](std::string_view bot, std::string_view request) { return bots.get(bot).intake(request); };
     Runtime runtime(store, model, t3, [&](std::string_view bot) { return bots.soul(bot); }, options);
+    runtime.runConversations();
+    const Id release = TaskList(store).tasks("release").at(0).task.id;
+    const Id triage = TaskList(store).tasks("triage").at(0).task.id;
+    if (failure != NotesFailurePoint::Dispatch) makeNotesUnreadable();
     std::string savedAction;
     if (failure == NotesFailurePoint::Dispatch) {
         for (int i = 0; i < 8 && Tasks(store).task(release).task.state != TaskState::sending; ++i) runtime.tick();

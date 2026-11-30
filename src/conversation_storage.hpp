@@ -19,7 +19,7 @@
 #include <nlohmann/json.hpp>
 
 namespace flockv0::conversation {
-enum class PrincipalSource { gitWebhook = 0, trusted = 1, web = 2, channel = 3, session = 4 };
+enum class PrincipalSource { gitWebhook = 0, trusted = 1, web = 2, channel = 3, session = 4, automation = 5 };
 
 struct QuestionAnchor {
     Id messageId, taskId;

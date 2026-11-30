@@ -147,7 +147,7 @@ void memoryAutomationRoutes(httplib::Server& server, Store& store, const WebCall
             auto result =
                 Automations(store).receiveWebhook(person(callbacks, req), req.matches[1].str(),
                                                   args.at("externalEventId").get<std::string>(), args.at("event"), callbacks.clock());
-            if (result.contains("skippedBots") && result.at("tasks").empty()) {
+            if (result.contains("skippedBots") && result.at("messages").empty()) {
                 result["error"] = "bot_paused";
                 return reply(res, 409, result);
             }

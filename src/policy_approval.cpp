@@ -59,8 +59,13 @@ std::string_view approvalError(ApprovalGate result) {
 }
 
 PolicyOrigin PolicyApprovals::policyOrigin(const conversation::Message& message) {
-    const bool background = message.routing.contains("gitEvent");
+    const bool automation = message.principalSource == conversation::PrincipalSource::automation;
+    const bool background = automation || message.routing.contains("gitEvent");
     PolicyOrigin origin{message.bot, message.channelScope, {}, message.id, message.id, 0, 0, 0, background};
+    if (automation) {
+        auto owner = database.query("SELECT person FROM bot_owners WHERE bot=?", {origin.bot});
+        origin.requester = owner.next() ? owner.string(0) : localOwner.id;
+    }
     if (background) return origin;
     if (message.principalSource != conversation::PrincipalSource::channel) {
         origin.requester = conversationMessages.actor(message).id;

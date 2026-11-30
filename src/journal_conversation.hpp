@@ -2,6 +2,7 @@
 
 #include "flock/types.hpp"
 #include "flock/json.hpp"
+#include "flock/task_context.hpp"
 
 #include <optional>
 #include <string>
@@ -34,8 +35,15 @@ struct ConversationBotMessageEntry {
     std::optional<ConversationForwardedMessage> forwarded;
 };
 
+// A schedule, reminder or webhook trigger that fired and handed its request to the Bot.
+struct ConversationAutomationEntry {
+    TaskTrigger trigger;
+};
+
 struct ConversationMessageEntry {
-    std::variant<std::monostate, ConversationInvitationEntry, ConversationWakeEntry, ConversationBotMessageEntry> detail;
+    std::variant<std::monostate, ConversationInvitationEntry, ConversationWakeEntry, ConversationBotMessageEntry,
+                 ConversationAutomationEntry>
+        detail;
 };
 
 enum class ConversationReplyRoute { reply, error, bot_paused, session_access, session_left, channel_access, access };
@@ -53,6 +61,7 @@ struct ConversationReplyEntry {
 Json encodeConversationInvitation(const ConversationInvitationEntry&);
 Json encodeConversationWake(const ConversationWakeEntry&);
 Json encodeConversationBotMessage(const ConversationBotMessageEntry&);
+Json encodeConversationAutomation(const ConversationAutomationEntry&);
 ConversationMessageEntry decodeConversationMessage(Id, const Json&);
 ConversationReplyEntry decodeConversationReply(Id, const Json&);
 }

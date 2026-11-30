@@ -35,6 +35,7 @@ std::string sourceName(Id principal, bool botMessage) {
     case 0: return "git_notification";
     case 3: return "channel";
     case 4: return "session";
+    case 5: return "automation";
     default: return "conversation";
     }
 }

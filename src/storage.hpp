@@ -124,7 +124,7 @@ struct Store::Impl {
     SecretStorage secretStorage{database, path.parent_path()};
     MemoryStorage memoryStorage{database, secretStorage, permissions, conversationMessages, std::move(options.memorySeed)};
     BotLifecycleStorage botLifecycle{database};
-    AutomationStorage automationStorage{database, secretStorage, botLifecycle, permissions, taskOperations};
+    AutomationStorage automationStorage{database, secretStorage, botLifecycle, permissions};
     AttachmentStorage attachments{database};
     ConversationContextStorage conversationContextStorage{database, secretStorage, attachments};
     WebIdentityState webIdentity;

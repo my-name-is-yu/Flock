@@ -1,5 +1,6 @@
 #include "flock/conversation_intake.hpp"
 #include "support.hpp"
+#include "automation_firings.hpp"
 #include "flock/task_control.hpp"
 #include "flock/task_history.hpp"
 #include "flock/task_intake.hpp"
@@ -65,6 +66,7 @@ using flockv0::test::lastTaskEvent;
 
 namespace {
 using flockv0::test::check;
+using flockv0::test::firings;
 
 struct Fixture {
     flockv0::test::TemporaryDirectory scratch;
@@ -298,14 +300,14 @@ void dueAutomationWakesAfterIdle(bool externalWrite, bool duringTick) {
     if (!externalWrite) createReminder(now.load());
     runtime.tickConcurrent();
     runtime.tickConcurrent();
-    check(TaskList(store).tasks("beta").empty(), "A reminder ran before it was due");
+    check(firings(fixture.database(), "beta").empty(), "A reminder ran before it was due");
 
     if (duringTick)
         dueReminder = DueReminder::AfterApprovalClockRead;
     else
         makeDue();
     runtime.tickConcurrent();
-    check(TaskList(store).tasks("beta").size() == 1, "An idle check missed a newly due reminder");
+    check(firings(fixture.database(), "beta").size() == 1, "An idle check missed a newly due reminder");
 }
 
 void failedAutomationDoesNotInvalidateOtherMaintenance() {

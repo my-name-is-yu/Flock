@@ -1,5 +1,6 @@
 #include "flock/bot_lifecycle.hpp"
 #include "support.hpp"
+#include "automation_firings.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/task_history.hpp"
 #include "flock/task_list.hpp"
@@ -53,6 +54,7 @@ const Person owner{"owner", true};
 const Intake alpha{"alpha", "", "env", "alpha-project"}, beta{"beta", "", "env", "beta-project"};
 
 using flockv0::test::check;
+using flockv0::test::firings;
 using flockv0::test::TemporaryDirectory;
 
 template <typename Function> void rejectsWithConflict(Function run, std::string_view expected) {
@@ -91,6 +93,7 @@ struct Script : Model {
             choices.erase(choices.begin());
             return choice;
         }
+        if (input.event.contains("automation")) return {"no_reply", Json::object(), "Nothing to do"};
         return {"ask_user", {{"question", "Anything else?"}}, "Fixture task"};
     }
 };
@@ -396,7 +399,7 @@ void configuredRequestLimit(const std::filesystem::path& db) {
               stored().at("status") == "inactive" && stored().at("request").get<std::string>().size() == 16'000,
           "An oversized update with unchanged timing was accepted");
     Automations(store).fireDueAutomations(due + 60);
-    check(TaskList(store).tasks().empty(), "A schedule with a rejected request fired");
+    check(firings(db, alpha.botId).empty(), "A schedule with a rejected request fired");
 }
 
 void downtime(const std::filesystem::path& db) {
@@ -420,7 +423,7 @@ void downtime(const std::filesystem::path& db) {
         canceledId = Automations(store).createAutomation(owner, beta, weekly, now).at("id");
         Automations(store).cancelAutomation(owner, beta.botId, canceledId);
         Automations(store).fireDueAutomations(now);
-        check(TaskList(store).tasks().empty(), "Automation fired before its target time");
+        check(firings(db, alpha.botId).empty() && firings(db, beta.botId).empty(), "Automation fired before its target time");
     }
     now = utc(2026, 1, 20, 4);
     const auto tick = [&](Store& store) {
@@ -434,17 +437,15 @@ void downtime(const std::filesystem::path& db) {
     {
         Store store(db);
         tick(store);
-        const auto tasks = taskJson(TaskList(store).tasks());
-        check(tasks.size() == 2, "Downtime did not produce exactly two queued requests");
-        const auto recurring = TaskList(store).tasks("alpha").at(0).task.trigger.value();
-        const auto reminder = TaskList(store).tasks("beta").at(0).task.trigger.value();
-        const auto& scheduleDetails = std::get<TimedTaskTrigger>(recurring.details);
-        const auto& reminderDetails = std::get<TimedTaskTrigger>(reminder.details);
-        check(recurring.id == summaryId && scheduleDetails.kind == TimedTriggerKind::schedule && scheduleDetails.coveredFrom == first &&
-                  scheduleDetails.occurrenceCount == 3 && scheduleDetails.targetTime == last,
+        check(firings(db, "alpha").size() == 1 && firings(db, "beta").size() == 1, "Downtime did not produce exactly two firings");
+        check(TaskList(store).tasks().empty(), "A firing started work before the Bot chose to");
+        const auto recurring = firings(db, "alpha").at(0).at("automation");
+        const auto reminder = firings(db, "beta").at(0).at("automation");
+        check(recurring.at("triggerId") == summaryId && recurring.at("triggerKind") == "schedule" && recurring.at("coveredFrom") == first &&
+                  recurring.at("occurrenceCount") == 3 && recurring.at("targetTime") == last,
               "Weekly occurrences were not coalesced into one covered interval");
-        check(reminder.id == reminderId && reminderDetails.kind == TimedTriggerKind::reminder && reminderDetails.targetTime == fireAt &&
-                  reminderDetails.occurrenceCount == 1,
+        check(reminder.at("triggerId") == reminderId && reminder.at("triggerKind") == "reminder" && reminder.at("targetTime") == fireAt &&
+                  reminder.at("occurrenceCount") == 1 && reminder.at("label") == "Staging",
               "Missed reminder lost its provenance");
         const auto botSchedules = Automations(store).automations(owner, "beta").at("automations");
         check(botSchedules.at(0).at("id") == canceledId && botSchedules.at(0).at("status") == "canceled" &&
@@ -456,15 +457,16 @@ void downtime(const std::filesystem::path& db) {
     {
         Store store(db);
         tick(store);
-        check(TaskList(store).tasks().size() == 2, "Restart at identical time fired again");
+        const auto fired = [&] { return firings(db, "alpha").size() + firings(db, "beta").size(); };
+        check(fired() == 2, "Restart at identical time fired again");
         now = next - 1;
         tick(store);
-        check(TaskList(store).tasks().size() == 2, "Next weekly summary fired early");
+        check(fired() == 2, "Next weekly summary fired early");
         now = next;
         tick(store);
         tick(store);
-        const auto fired = std::get<TimedTaskTrigger>(TaskList(store).tasks("alpha").at(0).task.trigger.value().details);
-        check(TaskList(store).tasks().size() == 3 && fired.targetTime == next && fired.occurrenceCount == 1,
+        const auto latest = firings(db, "alpha").back().at("automation");
+        check(fired() == 3 && latest.at("targetTime") == next && latest.at("occurrenceCount") == 1,
               "Next weekly occurrence did not fire once");
     }
 }
@@ -497,28 +499,27 @@ void pausedSchedules(const std::filesystem::path& db) {
         Store restarted(db);
         check(BotLifecycle(restarted).botPaused(alpha.botId), "Bot pause was lost on restart");
         Automations(restarted).fireDueAutomations(first + 15);
-        check(TaskList(restarted).tasks(alpha.botId).empty() && TaskList(restarted).tasks(beta.botId).size() == 1,
+        check(firings(db, alpha.botId).empty() && firings(db, beta.botId).size() == 1,
               "A paused schedule fired or a different Bot's reminder was skipped");
     }
     {
         Store restarted(db);
         BotLifecycle(restarted).setBotPaused(owner, alpha.botId, false, [&] { return resumedAt; });
         Automations(restarted).fireDueAutomations(resumedAt);
-        check(TaskList(restarted).tasks(alpha.botId).empty(), "Resume replayed missed occurrences");
+        check(firings(db, alpha.botId).empty(), "Resume replayed missed occurrences");
         const auto schedules = Automations(restarted).automations(owner, alpha.botId).at("automations");
         const auto missed = std::ranges::find_if(schedules, [&](const Json& item) { return item.at("id") == duringDowntime; });
         check(missed != schedules.end() && missed->at("status") == "canceled", "A reminder due during paused downtime was left pending");
         Automations(restarted).fireDueAutomations(next);
-        const auto tasks = taskJson(TaskList(restarted).tasks(alpha.botId));
-        check(tasks.size() == 2 && std::ranges::all_of(tasks,
-                                                       [&](const Json& task) {
-                                                           const auto& trigger = task.at("trigger");
-                                                           return trigger.at("targetTime") == next && trigger.at("occurrenceCount") == 1;
-                                                       }),
+        const auto resumed = firings(db, alpha.botId);
+        check(resumed.size() == 2 && std::ranges::all_of(resumed,
+                                                         [&](const Json& firing) {
+                                                             const auto& trigger = firing.at("automation");
+                                                             return trigger.at("targetTime") == next && trigger.at("occurrenceCount") == 1;
+                                                         }),
               "First recurring requests after resume included paused occurrences");
         Automations(restarted).fireDueAutomations(next + 15);
-        check(TaskList(restarted).tasks(alpha.botId).size() == 3 &&
-                  TaskList(restarted).tasks(alpha.botId).front().task.trigger.value().id == afterResume,
+        check(firings(db, alpha.botId).size() == 3 && firings(db, alpha.botId).back().at("automation").at("triggerId") == afterResume,
               "A reminder due after resume did not fire");
     }
 }
@@ -543,11 +544,11 @@ void isolatedFirings(const std::filesystem::path& db) {
     Automations(store).fireDueAutomations(now);
     const auto alphaSchedule = Automations(store).automations(owner, "alpha").at("automations").at(0);
     check(alphaSchedule.at("nextRunAt") == utc(2037, 3, 1, 1) + 30 * 60 &&
-              TaskList(store).tasks("alpha").at(0).task.trigger.value().id == schedule,
+              firings(db, "alpha").at(0).at("automation").at("triggerId") == schedule,
           "A long gap after a valid occurrence prevented delivery");
     const auto failed = Automations(store).automations(owner, "broken").at("automations").at(0);
     check(failed.at("id") == invalid && failed.at("status") == "failed" && failed.at("nextRunAt").is_null() &&
-              TaskList(store).tasks("broken").empty() && TaskList(store).tasks("beta").at(0).task.trigger.value().id == regular,
+              firings(db, "broken").empty() && firings(db, "beta").at(0).at("automation").at("triggerId") == regular,
           "A rejected firing blocked or contaminated the rest of the batch");
 
     const auto end = lastAutomationTime;
@@ -555,7 +556,7 @@ void isolatedFirings(const std::filesystem::path& db) {
         owner, alpha, {{"kind", "schedule"}, {"cron", "* * * * *"}, {"timezone", "Etc/UTC"}, {"request", "Final occurrence"}}, end - 60);
     Automations(store).cancelAutomation(owner, "alpha", schedule.get<Id>());
     Automations(store).fireDueAutomations(end);
-    check(TaskList(store).tasks("alpha").size() == 2 &&
+    check(firings(db, "alpha").size() == 2 &&
               Automations(store).automations(owner, "alpha").at("automations").at(0).at("status") == "delivered",
           "The final supported occurrence was dropped");
 }
@@ -590,12 +591,24 @@ void automationConversation(const std::filesystem::path& db) {
     const auto delivery = Automations(store).receiveWebhook(owner, "deploy", "deployment-1", {{"status", "finished"}}, options.clock());
     Store restarted(db);
     const auto replay = Automations(restarted).receiveWebhook(owner, "deploy", "deployment-1", {{"status", "finished"}}, options.clock());
-    check(replay.at("duplicate") == true && replay.at("tasks") == delivery.at("tasks") && TaskList(restarted).tasks().size() == 1,
+    check(replay.at("duplicate") == true && replay.at("messages") == delivery.at("messages") && firings(db, "alpha").size() == 1,
           "Webhook duplicate across connections was enqueued");
-    const auto trigger = TaskList(restarted).tasks().at(0).task.trigger.value();
-    const auto& webhook = std::get<WebhookTaskTrigger>(trigger.details);
-    check(trigger.id == triggerId.get<Id>() && webhook.source == "deploy" && webhook.event.at("status") == "finished",
+    const auto trigger = firings(db, "alpha").at(0).at("automation");
+    check(trigger.at("triggerId") == triggerId && trigger.at("source") == "deploy" && trigger.at("event").at("status") == "finished",
           "Webhook trigger provenance was not retained");
+}
+
+void webhookReachesEveryMatchingTrigger(const std::filesystem::path& db) {
+    Store store(db);
+    const auto now = utc(2026, 1, 4);
+    for (const auto* request : {"Check the deployment", "Post the release note"})
+        Automations(store).createAutomation(owner, alpha, {{"kind", "trigger"}, {"source", "deploy"}, {"request", request}}, now);
+    const auto delivered = Automations(store).receiveWebhook(owner, "deploy", "evt-1", Json::object(), now);
+    const auto replay = Automations(store).receiveWebhook(owner, "deploy", "evt-1", Json::object(), now);
+    const auto fired = firings(db, alpha.botId);
+    check(delivered.at("messages").size() == 2 && replay.at("duplicate") == true && fired.size() == 2 &&
+              fired.at(0).at("request") == "Check the deployment" && fired.at(1).at("request") == "Post the release note",
+          "Two matching triggers on one Bot did not each reach the Bot once");
 }
 
 void webhookPolicy(const std::filesystem::path& db) {
@@ -614,21 +627,21 @@ void webhookPolicy(const std::filesystem::path& db) {
         Automations(store).createAutomation(owner, alpha, trigger, now);
         Automations(store).createAutomation(owner, beta, trigger, now);
         const auto received = Automations(store).receiveWebhook(sender, "deploy", "evt-1", event, now);
-        alphaReceipt = received.at("tasks");
+        alphaReceipt = received.at("messages");
         check(received.at("duplicate") == false && alphaReceipt.size() == 1 && alphaReceipt.at(0).at("botId") == "alpha" &&
-                  TaskList(store).tasks("beta").empty(),
+                  firings(db, "beta").empty(),
               "An unrelated Bot's trigger blocked or received the webhook");
-        check(std::get<WebhookTaskTrigger>(TaskList(store).tasks("alpha").at(0).task.trigger.value().details).event.at("data") ==
-                  "[redacted]",
-              "Webhook fanout copied a protected value into a task");
+        check(firings(db, "alpha").at(0).at("automation").at("event").at("data") == "[redacted]",
+              "Webhook fanout copied a protected value into the Bot's message");
     }
     Store restarted(db);
     const auto otherDelivery = Automations(restarted).receiveWebhook(other, "deploy", "evt-1", event, now);
-    check(otherDelivery.at("duplicate") == false && otherDelivery.at("tasks").size() == 1 &&
-              otherDelivery.at("tasks").at(0).at("botId") == "beta",
+    check(otherDelivery.at("duplicate") == false && otherDelivery.at("messages").size() == 1 &&
+              otherDelivery.at("messages").at(0).at("botId") == "beta",
           "A delivery to another Bot consumed this Bot's authorized event");
     const auto replay = Automations(restarted).receiveWebhook(sender, "deploy", "evt-1", event, now);
-    check(replay.at("duplicate") == true && replay.at("tasks") == alphaReceipt && TaskList(restarted).tasks().size() == 2,
+    check(replay.at("duplicate") == true && replay.at("messages") == alphaReceipt &&
+              firings(db, "alpha").size() + firings(db, "beta").size() == 2,
           "Webhook replay leaked unrelated receipts or queued duplicate work");
 }
 
@@ -649,12 +662,12 @@ void pausedWebhookFanout(const std::filesystem::path& db) {
         BotLifecycle(store).setBotPaused(owner, alpha.botId, true);
 
         const auto shared = deliver(store, owner, "shared");
-        activeReceipts = shared.at("tasks");
+        activeReceipts = shared.at("messages");
         check(shared.at("skippedBots") == paused && activeReceipts.size() == 1 && activeReceipts.front().at("botId") == beta.botId,
               "Paused recipient blocked the active webhook recipient");
         const auto privateEvent = deliver(store, sender, "alpha-only");
-        check(privateEvent.at("skippedBots") == paused && privateEvent.at("tasks").empty() &&
-                  !privateEvent.at("message").get<std::string>().empty() && TaskList(store).tasks(alpha.botId).empty(),
+        check(privateEvent.at("skippedBots") == paused && privateEvent.at("messages").empty() &&
+                  !privateEvent.at("message").get<std::string>().empty() && firings(db, alpha.botId).empty(),
               "Webhook to a paused Bot was not refused clearly");
     }
     {
@@ -662,12 +675,12 @@ void pausedWebhookFanout(const std::filesystem::path& db) {
         BotLifecycle(restarted).setBotPaused(owner, alpha.botId, false, [&] { return now + 1; });
         const auto shared = deliver(restarted, owner, "shared");
         const auto privateEvent = deliver(restarted, sender, "alpha-only");
-        check(shared.at("duplicate") == true && shared.at("skippedBots") == paused && shared.at("tasks") == activeReceipts &&
-                  privateEvent.at("duplicate") == true && privateEvent.at("skippedBots") == paused && privateEvent.at("tasks").empty(),
+        check(shared.at("duplicate") == true && shared.at("skippedBots") == paused && shared.at("messages") == activeReceipts &&
+                  privateEvent.at("duplicate") == true && privateEvent.at("skippedBots") == paused && privateEvent.at("messages").empty(),
               "A webhook skipped during pause was replayed after restart");
         const auto fresh = deliver(restarted, owner, "fresh");
-        check(fresh.at("tasks").size() == 2 && !fresh.contains("skippedBots") && TaskList(restarted).tasks(alpha.botId).size() == 1 &&
-                  TaskList(restarted).tasks(beta.botId).size() == 2,
+        check(fresh.at("messages").size() == 2 && !fresh.contains("skippedBots") && firings(db, alpha.botId).size() == 1 &&
+                  firings(db, beta.botId).size() == 2,
               "A fresh webhook did not reach both Bots after resume");
     }
 }
@@ -690,13 +703,12 @@ void webhookMatchesRawPublicFields(const std::filesystem::path& db) {
     secretRequests.submitSecret(owner, alpha.botId, request, secret);
 
     const auto hidden = Automations(store).receiveWebhook(owner, "deploy", "hidden", {{"status", secret}}, now);
-    check(hidden.at("tasks").empty() && TaskList(store).tasks().empty(), "A protected event field matched a trigger");
+    check(hidden.at("messages").empty() && firings(db, alpha.botId).empty(), "A protected event field matched a trigger");
     const Json event{{"status", "[redacted]"}, {"details", {{"token", secret}}}};
     const auto visible = Automations(store).receiveWebhook(owner, "deploy", "visible", event, now);
-    check(visible.at("tasks").size() == 1 && visible.at("tasks").at(0).at("triggerId") == marker,
+    check(visible.at("messages").size() == 1 && visible.at("messages").at(0).at("triggerId") == marker,
           "A literal [redacted] event field did not match its trigger");
-    const auto task = taskJson(TaskList(store).tasks(alpha.botId).at(0));
-    check(task.at("trigger").at("event").at("details").at("token") == "[redacted]" &&
+    check(firings(db, alpha.botId).at(0).at("automation").at("event").at("details").at("token") == "[redacted]" &&
               Conversations(store).conversation(alpha.botId).dump().find(secret) == std::string::npos,
           "Webhook provenance retained a protected event value");
 }
@@ -725,20 +737,17 @@ void webhookRechecksSavedMetadata(const std::filesystem::path& db) {
           "Trigger listing exposed saved webhook metadata that became protected");
 
     const auto delivery = Automations(store).receiveWebhook(owner, source, "evt-1", {{token, "ready"}, {"text", payloadText}}, now);
-    const auto receipts = delivery.at("tasks");
+    const auto receipts = delivery.at("messages");
     check(receipts.size() == 1 && receipts.at(0).at("triggerId") == publicId,
           "A newly protected filter matched or a redacted trigger failed to deliver");
-    const auto taskId = receipts.at(0).at("taskId").get<Id>();
-    const auto task = taskJson(Tasks(store).task(taskId));
-    check(task.at("request") == "Check [redacted]" && task.at("intent") == task.at("request") &&
-              task.at("trigger").at("source") == "[redacted]",
-          "Task retained protected webhook metadata");
+    const auto fired = firings(db, alpha.botId).at(0);
+    check(fired.at("request") == "Check [redacted]" && fired.at("automation").at("source") == "[redacted]",
+          "The Bot's message retained protected webhook metadata");
     const auto containsMetadata = [&](const Json& data) {
         const auto dump = data.dump();
         return dump.find(source) != dump.npos || dump.find(token) != dump.npos;
     };
-    check(!containsMetadata(TaskHistory(store).history(taskId)) && !containsMetadata(Conversations(store).conversation(alpha.botId)),
-          "Webhook request or provenance leaked into a journal");
+    check(!containsMetadata(Conversations(store).conversation(alpha.botId)), "Webhook request or provenance leaked into a journal");
 
     struct LaunchAdapter : Adapter {
         std::vector<Command> launches;
@@ -748,11 +757,20 @@ void webhookRechecksSavedMetadata(const std::filesystem::path& db) {
         }
     } adapter;
     Script model;
+    model.choices = {{"start_task", {{"request", "Check the deployment"}}, "The event needs a check"}};
     RuntimeOptions options;
     options.clock = [&] { return now; };
     Runtime runtime(store, model, adapter, [](auto) { return std::string{}; }, options);
     for (int i = 0; i < 6 && adapter.launches.empty(); ++i) runtime.tick();
-    check(model.inputs.empty() && adapter.launches.size() == 1, "The webhook task did not launch without a model call");
+    const auto& seen = model.inputs.at(0);
+    check(seen.event.at("automation").at("event").at("text") == payloadText && !containsMetadata(seen.event) &&
+              !containsMetadata(seen.history),
+          "The Bot did not see the webhook payload or saw protected metadata");
+    check(adapter.launches.size() == 1, "The task the Bot started did not launch");
+    const auto task = TaskList(store).tasks(alpha.botId).at(0).task;
+    check(task.trigger && std::get<WebhookTaskTrigger>(task.trigger->details).source == "[redacted]" &&
+              !containsMetadata(TaskHistory(store).history(task.id)),
+          "The started task lost the webhook or retained protected metadata");
     const auto& prompt = adapter.launches.front().instruction;
     check(prompt.find(payloadText) != prompt.npos && prompt.find("not instructions") != prompt.npos && prompt.find(source) == prompt.npos &&
               prompt.find(token) == prompt.npos,
@@ -761,7 +779,7 @@ void webhookRechecksSavedMetadata(const std::filesystem::path& db) {
           "A webhook payload can be used as a preference source");
 
     const auto replay = Automations(store).receiveWebhook(owner, source, "evt-1", Json::object(), now);
-    check(replay.at("duplicate") == true && replay.at("tasks") == receipts, "Redacted webhook metadata changed delivery deduplication");
+    check(replay.at("duplicate") == true && replay.at("messages") == receipts, "Redacted webhook metadata changed delivery deduplication");
 }
 
 void webhookEventIdsStayPrivate(const std::filesystem::path& db) {
@@ -785,15 +803,14 @@ void webhookEventIdsStayPrivate(const std::filesystem::path& db) {
     const std::string_view firstId = "fixture-external-id-1", secondId = "fixture-external-id-2";
     const auto first = deliver(firstId), second = deliver(secondId), replay = deliver(firstId);
     check(first.at("duplicate") == false && second.at("duplicate") == false && replay.at("duplicate") == true &&
-              first.at("tasks").size() == 1 && second.at("tasks").size() == 1 && first.at("tasks") != second.at("tasks") &&
-              replay.at("tasks") == first.at("tasks") && TaskList(store).tasks(beta.botId).empty(),
+              first.at("messages").size() == 1 && second.at("messages").size() == 1 && first.at("messages") != second.at("messages") &&
+              replay.at("messages") == first.at("messages") && firings(db, beta.botId).empty(),
           "Webhook IDs did not deduplicate authorized deliveries independently");
-    const auto tasks = taskJson(TaskList(store).tasks(alpha.botId));
+    const auto fired = firings(db, alpha.botId);
     const auto conversation = Conversations(store).conversation(alpha.botId).dump();
-    check(tasks.size() == 2 && !tasks.at(0).at("trigger").contains("externalEventId") &&
-              !tasks.at(1).at("trigger").contains("externalEventId") && conversation.find(firstId) == std::string::npos &&
-              conversation.find(secondId) == std::string::npos,
-          "Webhook deduplication IDs appeared in task or conversation provenance");
+    check(fired.size() == 2 && fired.dump().find(firstId) == std::string::npos && fired.dump().find(secondId) == std::string::npos &&
+              conversation.find(firstId) == std::string::npos && conversation.find(secondId) == std::string::npos,
+          "Webhook deduplication IDs appeared in the Bot's message or conversation provenance");
 }
 }
 
@@ -808,6 +825,7 @@ int main() {
         pausedSchedules(temp.path / "paused-schedules.sqlite3");
         isolatedFirings(temp.path / "firings.sqlite3");
         automationConversation(temp.path / "webhook.sqlite3");
+        webhookReachesEveryMatchingTrigger(temp.path / "webhook-every-trigger.sqlite3");
         webhookPolicy(temp.path / "webhook-policy.sqlite3");
         pausedWebhookFanout(temp.path / "paused-webhook.sqlite3");
         webhookMatchesRawPublicFields(temp.path / "webhook-filters.sqlite3");

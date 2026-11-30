@@ -19,10 +19,9 @@ struct Intake;
 struct Person;
 struct ScheduleImportError;
 
-class TaskOperations;
 class AutomationStorage {
 public:
-    AutomationStorage(Database&, const SecretStorage&, const BotLifecycleStorage&, const Policy&, TaskOperations&);
+    AutomationStorage(Database&, const SecretStorage&, const BotLifecycleStorage&, const Policy&);
 
     void retireAutomations(const Json& botIds);
     Json automationTool(std::string_view bot, const Person&, const Json& routing, const Decision&, Seconds now);
@@ -41,6 +40,5 @@ private:
     const SecretStorage& secretStorage_;
     const BotLifecycleStorage& lifecycle_;
     const Policy& permissions_;
-    TaskOperations& taskOperations;
 };
 }

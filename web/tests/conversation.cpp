@@ -2245,7 +2245,7 @@ void memoryAutomationEndpoints(const std::filesystem::path& path) {
     const auto send = [&](const std::string& payload) {
         return Browser::checked(browser.client.Post("/api/webhooks/deploy", headers, payload, "application/json"), 202);
     };
-    check(send(webhook("skip", "test")).at("tasks").empty(), "Webhook filter did not match exactly");
+    check(send(webhook("skip", "test")).at("messages").empty(), "Webhook filter did not match exactly");
     browser.client.set_default_headers({{"Authorization", "Bearer reader"}});
     check(browser.get("/api/schedules?bot=release&active=1").at("canManage") == false, "a Bot member was offered schedule controls");
     BotAccess{store}.setMember(localOwner, "release", "reader", false);
@@ -2254,14 +2254,22 @@ void memoryAutomationEndpoints(const std::filesystem::path& path) {
     browser.post("/api/memory/write", {{"botId", "release"}, {"baseVersion", 2}, {"content", "Unauthorized"}}, 403);
     browser.client.set_default_headers({{"Authorization", "Bearer owner"}});
     const auto accepted = send(webhook("event-1", "main")), replayed = send(webhook("event-1", "main"));
-    check(accepted.at("duplicate") == false && replayed.at("duplicate") == true && accepted.at("tasks").size() == 1 &&
-              replayed.at("tasks") == accepted.at("tasks") && TaskList(store).tasks().size() == 1,
-          "Webhook redelivery enqueued another task");
+    check(accepted.at("duplicate") == false && replayed.at("duplicate") == true && accepted.at("messages").size() == 1 &&
+              replayed.at("messages") == accepted.at("messages"),
+          "Webhook redelivery handed the event to the Bot again");
+    const auto fired = [&] {
+        Json found = Json::array();
+        const auto conversation = browser.get("/api/conversation?bot=release");
+        for (const auto& event : conversation.at("events"))
+            if (event.at("data").contains("automation")) found.push_back(event.at("data"));
+        return found;
+    };
     Automations(store).fireDueAutomations(cb.clock() + 60);
-    check(TaskList(store).tasks().size() == 1, "Canceled reminder fired after its due time");
-    const auto request = browser.get("/api/conversation?bot=release").at("events").back().at("data");
-    check(request.at("trigger").at("source") == "deploy" && request.at("trigger").at("triggerId") == trigger &&
-              !request.at("trigger").contains("externalEventId"),
+    check(fired().size() == 1, "Canceled reminder fired after its due time");
+    const auto firing = fired().back();
+    check(firing.at("automation").at("source") == "deploy" && firing.at("automation").at("triggerId") == trigger &&
+              firing.at("automation").at("triggerKind") == "webhook" && firing.at("text") == "Check the deployment" &&
+              !firing.at("automation").contains("event") && firing.dump().find("event-1") == std::string::npos,
           "Web conversation lost webhook provenance");
 }
 

@@ -47,8 +47,7 @@ public:
     bool acceptInstruction(TaskData& task, Id messageId, int step, std::string_view instruction, std::optional<OutboxSource> source,
                            const TaskChange* change, std::vector<TaskAttachmentRef> attachments = {});
     Id submitRequest(const Intake&, const Person* requester);
-    Id submit(const Intake&, Id sourceMessageId = 0, const OutboxSource* source = nullptr, std::optional<TaskTrigger> trigger = {},
-              std::optional<std::string> requester = {});
+    Id submit(const Intake&, Id sourceMessageId = 0, const OutboxSource* source = nullptr, std::optional<std::string> requester = {});
     void operate(const Person&, const TaskTarget&, std::string_view, const Json&, Id sourceMessage = 0, std::optional<InboxKind> = {});
     void requestCancellation(TaskData&, SessionStop stop = {});
 private:

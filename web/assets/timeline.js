@@ -482,6 +482,21 @@ function eventCard(event, context, place, report, dmLink, sender) {
     return botMessageRow({ id: `event-${event.id}`, event, peer: sender ?? { id: fromBotId, name: fromName || fromBotId },
       text: data.text || forwarded?.text, link: dmLink });
   }
+  if (data.automation) {
+    const trigger = data.automation;
+    const name = trigger.triggerKind === 'webhook' ? `Event from ${trigger.source}`
+      : trigger.triggerKind === 'reminder' ? 'Reminder' : 'Schedule';
+    const scheduled = !trigger.targetTime ? ''
+      : trigger.occurrenceCount > 1
+        ? `Covers ${fullTime.format(trigger.coveredFrom * 1000)} to ${fullTime.format(trigger.coveredTo * 1000)}`
+        : `Scheduled for ${fullTime.format(trigger.targetTime * 1000)}`;
+    const note = node('article', 'system-note session-event', `${name}${trigger.label ? ` “${trigger.label}”` : ''} · `);
+    note.id = `event-${event.id}`;
+    note.tabIndex = -1;
+    note.append(eventTime(event, scheduled));
+    if (data.text) note.append(node('p', 'session-invitation-note', data.text));
+    return note;
+  }
   if (data.sessionWake || data.sessionInvitation) {
     const session = data.sessionWake ?? data.sessionInvitation;
     const name = `T3 thread “${session.title || session.threadId}”`;
@@ -530,15 +545,8 @@ function eventCard(event, context, place, report, dmLink, sender) {
   }
   row.classList.toggle('group-start', place.groupStart);
   row.classList.toggle('task-start', place.taskStart);
-  const trigger = event.kind === 'request' ? data.trigger : null;
-  let scheduled = '';
-  if (trigger?.targetTime) {
-    scheduled = trigger.occurrenceCount > 1
-      ? `Covers ${fullTime.format(trigger.coveredFrom * 1000)} to ${fullTime.format(trigger.coveredTo * 1000)}`
-      : `Scheduled for ${fullTime.format(trigger.targetTime * 1000)}`;
-  } else if (trigger?.source) scheduled = `Webhook from ${trigger.source}`;
   const author = side === 'external' ? 'Other sender' : side === 'bot' ? bot?.name ?? 'Bot' : 'You';
-  const time = eventTime(event, scheduled);
+  const time = eventTime(event);
   row.append(node('span', 'msg-name sr-only', author));
 
   const line = node('div', 'msg-line');
@@ -620,7 +628,6 @@ function eventCard(event, context, place, report, dmLink, sender) {
     if (data.text) replyTarget = ['Reply to this result', { kind: 'result', messageId: event.id, summary: data.text }];
   } else {
     setMessageBody(text, data.textHtml, data.text);
-    if (trigger) inlineEdge(text, false).prepend(icon('clock', 'glyph kind-icon'), node('span', 'sr-only', 'Automated request: '));
     bubble.append(text);
     text.classList.add('foldable-text');
     if (event.kind === 'conversation_message') {

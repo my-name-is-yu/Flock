@@ -9,7 +9,7 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 31;
+constexpr Id schemaVersion = 32;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
@@ -143,7 +143,7 @@ CREATE TABLE messages(
   client_message_id TEXT NOT NULL, sequence INTEGER NOT NULL,
   reply_to INTEGER, text TEXT NOT NULL, routing TEXT NOT NULL,
   person_id TEXT NOT NULL, person_root INTEGER NOT NULL CHECK(person_root IN (0,1)),
-  principal_source INTEGER NOT NULL CHECK(principal_source IN (0,1,2,3,4)),
+  principal_source INTEGER NOT NULL CHECK(principal_source IN (0,1,2,3,4,5)),
   UNIQUE(bot_id,person_id,client_message_id), UNIQUE(bot_id,sequence));
 CREATE TABLE conversation_turns(
   message_id INTEGER PRIMARY KEY REFERENCES messages(id),
