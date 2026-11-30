@@ -168,7 +168,7 @@ SELECT m.id FROM messages m JOIN conversation_turns t ON t.message_id=m.id WHERE
         storage.conversationTurns.finishTurn(storage.conversationMessages.load(wake), "The T3 connection was disconnected.", nullptr,
                                              ConversationReplyRoute::session_access);
     storage.database.exec(R"SQL(
-UPDATE session_message_waits SET notified=1 WHERE notified=0 AND (environment=?1 OR message_id IN (
+UPDATE session_message_waits SET notified=1 WHERE notified=0 AND task_session_id IS NULL AND (environment=?1 OR message_id IN (
  SELECT id FROM messages WHERE json_extract(routing,'$.sessionOrigin.environmentId')=?1
 ))
 )SQL",

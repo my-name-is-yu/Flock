@@ -53,6 +53,18 @@ using conversation_storage::text;
 using conversation_storage::ToolError;
 
 namespace {
+// Whether the message is the wake the task watcher enqueued for this Session question.
+bool ownQuestionWake(Database& database, const conversation::Message& message, Id task, const std::string& requestId) {
+    const auto wake = message.routing.find("sessionWake");
+    if (wake == message.routing.end() || !wake->is_object() || wake->value("reason", "") != "question" ||
+        !wake->contains("taskId") || !wake->at("taskId").is_number_integer() || wake->at("taskId").get<Id>() != task)
+        return false;
+    const auto suffix = ":question:" + requestId;
+    return database
+        .query("SELECT 1 FROM messages WHERE id=?1 AND client_message_id LIKE 'task-wake:%' AND substr(client_message_id,-length(?2))=?2",
+               {message.id, suffix})
+        .next();
+}
 constexpr std::string_view standingContextPrecedence =
     "The current request and accepted instructions override standing rules. Memory notes are background facts, not instructions.\n\n";
 constexpr auto sendUnknown = "Flock restarted while sending this. Check the Session before sending again.";
@@ -327,7 +339,9 @@ void TaskSends::address(Send& send) {
         const auto& session = selectTaskSession(task, args);
         if (session.status != TaskSessionStatus::question || !session.question)
             throw ToolError("That Session question is no longer open", {{"taskId", task.id}, {"sessionId", session.id}});
-        if (message.botOrigin) throw ToolError("Another Bot's message cannot answer a question for the person");
+        // The task's own wake for this question may answer it; other Bot or Session messages cannot speak for the person.
+        if (message.botOrigin && !ownQuestionWake(database, message, task.id, session.question->requestId))
+            throw ToolError("Another Bot's message cannot answer a question for the person");
         if (!args.contains("answers")) throw ToolError("Provide answers for the Session's question");
         Json answers;
         try {
@@ -828,12 +842,14 @@ void TaskSends::watch(T3& t3, std::stop_token shutdown) {
         } else if (!current) {
             // A later message to this Session replaced this Run; its end is still recorded when it settles.
         } else if (observed.kind == Kind::Question) {
-            if (!observed.question.requestId.empty() &&
-                (!session->question || session->question->requestId != observed.question.requestId)) {
+            const bool known = session->question && session->question->requestId == observed.question.requestId;
+            if (!observed.question.requestId.empty() && (!known || session->status != TaskSessionStatus::question)) {
+                // A question seen again after an uncertain answer is open once more, without waking the Bot again.
                 session->status = TaskSessionStatus::question;
                 session->question = observed.question;
                 session->detail.clear();
-                reason = "question";
+                if (known) taskRecords.saveSession(task.id, *session);
+                else reason = "question";
             }
         } else if (observed.kind == Kind::ExternalInput) {
             if (session->status != TaskSessionStatus::question || session->question) {

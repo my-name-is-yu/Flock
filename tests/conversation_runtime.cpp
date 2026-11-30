@@ -2076,9 +2076,65 @@ void externalClientsSeeTheBotsClarification() {
 }
 }
 
+void reconnectingT3ResumesTaskObservation() {
+    Fixture f;
+    f.model.onWake = completeWhenSettled;
+    const auto id = f.startTask("Measure the build");
+    f.reach(id, "running");
+    T3Connections(*f.store).disconnect("desktop");
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    f.t3.finish("run-1", "Build measured");
+    f.reach(id, "completed");
+    check(f.event(id, "report").at("runId") == "run-1", "the Run's report was lost when T3 reconnected");
+}
+
+void uncertainAnswerLeavesTheQuestionAnswerable() {
+    Fixture f;
+    const auto id = f.startTask("Measure the build");
+    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
+    f.t3.loseNextSend = true;
+    f.t3.deliveryVisible = false;
+    f.model.onWake = [&](const ModelInput& input) -> Decision {
+        if (!input.event.at("turn").empty()) return {"no_reply", Json::object(), {}};
+        return {"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "alpha"}}}}, {}};
+    };
+    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Bot did not answer the Session");
+    f.tick(2);
+    f.script("Use beta", {[&](const ModelInput&) {
+                 return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, {}};
+             }});
+    f.receive("retry-answer", "Use beta");
+    check(f.t3.sent.size() == 3 && f.t3.sent.back().tool == CommandTool::answer_session_question &&
+              f.t3.sent.back().answers == Json{{"answer", "beta"}},
+          "a question still open after an uncertain answer could not be answered again");
+}
+
+void automatedTasksAnswerTheirOwnQuestions() {
+    Fixture f;
+    Automations(*f.store).createAutomation(
+        localOwner, f.routing(), {{"kind", "reminder"}, {"fireAt", f.now + 60}, {"timezone", "Etc/UTC"}, {"label", "Release"}, {"request", "Check the release"}},
+        f.now);
+    f.script("Check the release", {start()});
+    f.now += 60;
+    Automations(*f.store).fireDueAutomations(f.now);
+    f.runtime->runConversations();
+    const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
+    f.askInSession(id, "Which branch?", {"main", "next"});
+    f.model.onWake = [&](const ModelInput& input) -> Decision {
+        if (!input.event.at("turn").empty()) return {"no_reply", Json::object(), {}};
+        return {"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "main"}}}}, {}};
+    };
+    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "an automated task could not answer its own Session question");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == Json{{"answer", "main"}},
+          "the automated task's answer did not reach the Session");
+}
+
 int main() {
     const std::pair<const char*, void (*)()> tests[]{
         {"queuedFollowupKeepsTheActiveRunAnswerable", [] { queuedFollowupKeepsTheActiveRunAnswerable(); }},
+        {"reconnectingT3ResumesTaskObservation", [] { reconnectingT3ResumesTaskObservation(); }},
+        {"uncertainAnswerLeavesTheQuestionAnswerable", [] { uncertainAnswerLeavesTheQuestionAnswerable(); }},
+        {"automatedTasksAnswerTheirOwnQuestions", [] { automatedTasksAnswerTheirOwnQuestions(); }},
         {"commitTasksRequireTheCheckedCommit", [] { commitTasksRequireTheCheckedCommit(); }},
         {"externalClientsSeeTheBotsClarification", [] { externalClientsSeeTheBotsClarification(); }},
         {"pauseCancelsOpenWorkAcrossRestart", [] { pauseCancelsOpenWorkAcrossRestart(); }},
