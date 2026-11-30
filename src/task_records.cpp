@@ -116,7 +116,7 @@ std::string_view TaskData::displayState() const {
     };
     if (has(TaskSessionStatus::question)) return "waiting";
     if (has(TaskSessionStatus::sending, TaskSessionStatus::running)) return "running";
-    return "queued";
+    return sessions.empty() ? "queued" : "waiting";
 }
 
 bool TaskData::running() const {
