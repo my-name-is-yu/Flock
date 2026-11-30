@@ -713,7 +713,8 @@ void multiFieldSessionQuestionsAreAnsweredInConversation() {
               f.task(id).at("wait").is_null(),
           "the Session did not receive every answer from the conversation");
 
-    f.askInSession(id, {{.id = "account", .prompt = "Which account?"}, {.id = "region", .prompt = "Which region?"}});
+    f.askInSession(id, {{.id = "account", .prompt = "Which account?"},
+                        {.id = "region", .prompt = "Which region?", .options = {{"east", "east"}, {"west", "west"}}}});
     Json relayed;
     f.model.onWake = [&](const ModelInput& input) {
         if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
@@ -723,7 +724,7 @@ void multiFieldSessionQuestionsAreAnsweredInConversation() {
     };
     f.reach(id, "waiting");
     const auto shown = f.task(id).at("wait");
-    check(shown.at("reason") == "user_question" && shown.at("text") == "Which account?\nWhich region?",
+    check(shown.at("reason") == "user_question" && shown.at("text") == "Which account?\nWhich region? Options: east, west",
           "the Session's several-part question was not shown to the person");
     f.script("alpha in east", {answer(id)});
     f.receive("again", "alpha in east", shown.at("messageId").get<Id>());

@@ -932,8 +932,8 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
             // The person's own message can carry the answer to a Session question the Bot passed to them.
             auto own = conversationTurns.ownTask(taskId, message);
             const auto wait = waitStorage.currentWait(own.id);
-            if (own.question && own.activeRun && own.actionId.empty() && own.state == TaskState::waiting && wait &&
-                wait->reason() == WaitReason::user_question && own.question->target == questionTarget(own, wait->id)) {
+            if (own.question && own.activeRun && own.actionId.empty() && !conversationTurns.questionAnswerError(own, message, wait) &&
+                own.question->target == questionTarget(own, wait->id)) {
                 task = std::move(own);
                 fromPerson = true;
             }
@@ -1112,7 +1112,12 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
         for (const auto& field : question.fields) {
             if (question.fields.size() == 1)
                 for (const auto& option : field.options) choices.push_back(option.label);
-            const auto& line = !field.prompt.empty() ? field.prompt : field.header;
+            auto line = !field.prompt.empty() ? field.prompt : field.header;
+            if (question.fields.size() > 1 && !field.options.empty()) {
+                // The person sees only this text, so every field shows the answers it accepts.
+                line += line.empty() ? "Options: " : " Options: ";
+                for (std::size_t i = 0; i < field.options.size(); ++i) line += (i ? ", " : "") + field.options[i].label;
+            }
             if (!line.empty()) prompt += (prompt.empty() ? "" : "\n") + line;
         }
         if (question.fields.size() > 1 && text && !text->empty()) prompt = secretStorage.redactor(message.bot).text(bounded(*text, 2048));
