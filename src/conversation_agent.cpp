@@ -924,9 +924,21 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
         return {{"ok", true}, {"effect", conflicting ? "replanning" : "accepted"}, {"taskId", task.id}};
     }
     if (tool == "answer_session_question") {
+        const auto taskId = identifier(args, "taskId", true);
         auto task = conversationTurns.questionWakeTask(message);
-        if (!task || identifier(args, "taskId", true) != task->id)
-            throw ToolError("That Session question is no longer open", {{"taskId", identifier(args, "taskId", true)}});
+        bool fromPerson = false;
+        if (task && task->id != taskId) task.reset();
+        if (!task && !message.botOrigin) {
+            // The person's own message can carry the answer to a Session question the Bot passed to them.
+            auto own = conversationTurns.ownTask(taskId, message);
+            const auto wait = waitStorage.currentWait(own.id);
+            if (own.question && own.activeRun && own.actionId.empty() && own.state == TaskState::waiting && wait &&
+                wait->reason() == WaitReason::user_question && own.question->target == questionTarget(own, wait->id)) {
+                task = std::move(own);
+                fromPerson = true;
+            }
+        }
+        if (!task) throw ToolError("That Session question is no longer open", {{"taskId", taskId}});
         if (!args.contains("answers")) throw ToolError("Provide answers for the Session's question");
         auto& question = *task->question;
         Json answers;
@@ -934,6 +946,10 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
             answers = sessionQuestionAnswers(question.fields, args.at("answers"));
         } catch (const Conflict& error) {
             throw ToolError(error.what(), {{"taskId", task->id}, {"question", questionJson({question.target.requestId, question.fields})}});
+        }
+        if (fromPerson) {
+            waitStorage.clearWait(*task, "answered");
+            task->state = TaskState::deciding;
         }
         TaskEvents events(database);
         events.event(*task, "bot-answer/" + std::to_string(message.id) + "/" + std::to_string(step),
@@ -1089,17 +1105,21 @@ SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
         opened = conversation::QuestionAnchor{waitStorage.waitAnchor(woken->id, waitId), woken->id};
     }
     if (auto asked = questionWakeTask(message)) {
+        // The person's answer comes back to the Bot, which answers every field of the Session's question.
         auto& question = *asked->question;
-        if (question.fields.size() == 1) {
-            const auto& first = question.fields.front();
-            std::vector<std::string> choices;
-            for (const auto& option : first.options) choices.push_back(option.label);
-            const auto text = !first.prompt.empty() ? first.prompt : !first.header.empty() ? first.header : "The Session needs an answer.";
-            const auto waitId = waitStorage.wait(*asked, ModelQuestionWait{std::move(choices), {}, question.target.requestId}, text);
-            question.target = questionTarget(*asked, waitId);
-            opened = conversation::QuestionAnchor{waitStorage.waitAnchor(asked->id, waitId), asked->id};
-        } else
-            waitStorage.wait(*asked, SimpleWaitReason::t3_input, "Answer the Session's question in T3.");
+        std::vector<std::string> choices;
+        std::string prompt;
+        for (const auto& field : question.fields) {
+            if (question.fields.size() == 1)
+                for (const auto& option : field.options) choices.push_back(option.label);
+            const auto& line = !field.prompt.empty() ? field.prompt : field.header;
+            if (!line.empty()) prompt += (prompt.empty() ? "" : "\n") + line;
+        }
+        if (question.fields.size() > 1 && text && !text->empty()) prompt = secretStorage.redactor(message.bot).text(bounded(*text, 2048));
+        if (prompt.empty()) prompt = "The Session needs an answer.";
+        const auto waitId = waitStorage.wait(*asked, ModelQuestionWait{std::move(choices), {}, question.target.requestId}, prompt);
+        question.target = questionTarget(*asked, waitId);
+        opened = conversation::QuestionAnchor{waitStorage.waitAnchor(asked->id, waitId), asked->id};
         taskRecords.save(*asked);
     }
     if (!question && opened && opened->messageId) question = &*opened;

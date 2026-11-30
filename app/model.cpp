@@ -590,7 +590,7 @@ When event.sessionWake.reason is question, the task's Session is asking event.ta
 answer_session_question when the request, Role, memory, or history settle the answer. Otherwise use no_reply, and
 Flock shows the question to your person and passes their answer to the Session. Reply only to add context the question
 lacks. event.task.rejection says why the Session did not accept an earlier answer, and event.task.userAnswer holds your
-person's answer when it did not match the fields.
+person's answer when it did not match the fields or the question has several; answer every field from it.
 When event.sessionWake.reason is denied, an approval for this task's next action was denied or expired, and
 event.task.denied says what happened. The action did not run. Tell your person, try another way, or close the task.
 When event.sessionWake.reason is needs_t3_input, the task's Session is waiting for input that only T3 can take, and
