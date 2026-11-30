@@ -23,51 +23,31 @@ async function exercise(mountBoardInbox) {
   byId('profile-identity').hidden = false;
   byId('composer-container').hidden = false;
 
-  const prompt = '<img data-user-content> branch?';
-  const target = { botId: 'release', itemKind: 'user_question', itemId: 2, waitId: 2, taskId: 1,
-    targetRevision: 3, targetGeneration: 4 };
-  const question = { ...target, botName: 'Release', requestTitle: 'Draft notes', request: 'Draft notes for main',
-    prompt, choices: ['main', 'stable'], canDecide: true, conversationEventId: 18 };
-  const revised = { ...question, itemId: 5, waitId: 5, targetRevision: 6, targetGeneration: 7,
-    prompt: 'Which release branch should we use?', choices: ['main', 'release'] };
-  const secret = { ...question, itemKind: 'protected_input', itemId: 3, requestTitle: 'Protected input',
-    prompt: 'Supply a value', waitId: 0, taskId: 0, targetRevision: 0, targetGeneration: 0 };
-  const readOnly = { ...question, itemId: 4, waitId: 4, canDecide: false,
-    requestTitle: 'Publish the release', prompt: 'Which tag?' };
-  const docs = { ...question, botId: 'docs', botName: 'Docs', itemId: 6, waitId: 6, taskId: 2,
-    requestTitle: 'Publish docs', request: 'Publish docs', prompt: 'Which guide?', choices: [] };
-  const nextDocs = { ...docs, itemId: 7, waitId: 7, targetGeneration: 5,
-    prompt: 'Which examples, and how many?', choices: ['Quickstart', { options: ['1', '2'] }] };
-
-  const approval = { ...question, itemKind: 'policy_approval', itemId: 10, status: 'pending',
-    action: 'repository.pr', target: 'team/guide', canSaveRule: false };
+  const prompt = '<img data-user-content> Supply the deploy token';
+  const secret = { botId: 'release', botName: 'Release', itemKind: 'protected_input', itemId: 3, waitId: 0, taskId: 0,
+    targetRevision: 0, targetGeneration: 0, requestTitle: 'Protected input', prompt, canDecide: true, conversationEventId: 18 };
+  const approval = { ...secret, itemKind: 'policy_approval', itemId: 10, waitId: 10, taskId: 1, targetRevision: 3,
+    targetGeneration: 4, status: 'pending', action: 'repository.pr', target: 'team/guide', canSaveRule: false,
+    requestTitle: 'repository.pr · team/guide', prompt: JSON.stringify(['git_update_pr', { prNumber: 42 }]) };
+  const readOnly = { ...secret, itemId: 4, canDecide: false, prompt: 'Supply another value' };
+  const docs = { ...secret, botId: 'docs', botName: 'Docs', itemId: 6, prompt: 'Supply the docs token' };
   const calls = [];
   const sources = [];
   const outcomes = [];
-  let questions = [question, docs, secret, readOnly];
-  let finishDocs;
+  let items = [secret, approval, docs, readOnly];
+  let finishSecret;
   let rejectApproval;
   let readInbox;
   let historySignal;
   let retries = 0;
-  const choices = () => item.querySelector('.question-choice-form');
-  const selected = () => choices().querySelector('input:checked')?.value;
-  const sendChoice = () => choices().querySelector('button');
   const submissions = () => calls.filter(([path]) => path === 'inbox/decide').map(([, data]) => data);
   const board = mountBoardInbox({
     async api(path, data, { signal } = {}) {
       calls.push([path, data]);
       if (path === 'inbox/decide') {
         if (data.itemId === approval.itemId) await new Promise((_, reject) => { rejectApproval = reject; });
-        if (data.waitId === docs.waitId) {
-          await new Promise((resolve) => { finishDocs = resolve; });
-          questions = questions.filter((entry) => entry !== docs);
-        } else if (data.waitId === question.waitId) {
-          questions = [revised];
-          throw new Error('request_changed');
-        } else {
-          questions = questions.filter(({ itemId }) => itemId !== data.itemId);
-        }
+        if (data.itemId === secret.itemId) await new Promise((resolve) => { finishSecret = resolve; });
+        items = items.filter(({ itemId }) => itemId !== data.itemId);
         return { accepted: true };
       }
       if (path.startsWith('inbox/history')) {
@@ -80,7 +60,7 @@ async function exercise(mountBoardInbox) {
         readInbox = undefined;
         return read();
       }
-      return { items: questions };
+      return { items };
     },
     sourceAction(entry, close) {
       if (!entry.conversationEventId) return null;
@@ -93,14 +73,8 @@ async function exercise(mountBoardInbox) {
     onChange() {},
     onAccepted(entry, result) { outcomes.push({ entry, result }); },
     onRefreshError() { retries++; },
-    canCompose: () => true,
     focusComposer: () => editor.focus(),
   });
-  const open = async (bot, viewer = 'viewer') => {
-    board.setContext(bot, viewer);
-    board.open(trigger);
-    await settled();
-  };
   const browse = async (control) => { control.click(); await settled(); };
 
   board.setContext('release', 'viewer');
@@ -115,131 +89,60 @@ async function exercise(mountBoardInbox) {
     'The layer did not open inside the conversation with an accessible title and usable composer');
   check(item.textContent.includes(prompt) && !item.textContent.includes(docs.prompt) && !item.querySelector('img,a') &&
     previous.disabled && !next.disabled, 'The first card displayed another Bot, unsafe markup, or invalid navigation');
-  check(panel.querySelector('.board-inbox-submeta')?.textContent.includes('Question for you'),
-    'The panel named the question differently from the sidebar');
-  check(choices().querySelector('legend').textContent === prompt && sendChoice().disabled && !selected(),
-    'The structured question did not start with a labeled, unselected radio group');
+  check(panel.querySelector('.board-inbox-submeta')?.textContent.includes('Secret needed'),
+    'The panel named the secret request differently from the sidebar');
   const historyToggle = byId('decision-history');
   check(!historyToggle.hidden && historyToggle.getAttribute('aria-pressed') === 'false',
     'History was unavailable from Needs you');
 
   await browse(button('Show in conversation'));
   check(layer.hidden && !conversation.inert && sources.length === 1 && sources[0][0] === 'release' && sources[0][1] === 18,
-    'The source shortcut lost the current question event or left the layer open');
+    'The source shortcut lost the current event or left the layer open');
   await browse(trigger);
-  const main = choices().querySelector('input');
-  main.click();
-  check(selected() === 'main' && !sendChoice().disabled && !board.composer()?.text && !submissions().length,
-    'Choosing an option edited the written answer or sent the decision');
-  check(!main.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })),
-    'Enter on a radio did not suppress implicit submission');
-  await board.refresh();
-  check(selected() === 'main', 'Refresh lost the selected answer');
-
-  const write = [...item.querySelectorAll('button')].find((control) => /^Write /.test(control.textContent));
-  check(write, 'The structured question lacked a route to write an answer');
-  write.click();
-  check(document.activeElement === editor && board.composer()?.item.itemId === question.itemId && selected() === 'main',
-    'Writing an answer did not focus the separate answer composer');
-  const draft = 'Use main after the smoke tests pass.';
-  board.edit(draft);
+  const value = item.querySelector('input[type=password]');
+  check(value && value.autocomplete === 'off', 'The secret request did not ask for a hidden value');
+  value.value = 'token-1';
+  button('Save secret').click();
+  await settled();
+  const [saved] = submissions();
+  check(submissions().length === 1 && saved.decision === 'supply' && saved.data.value === 'token-1' &&
+    ['botId', 'itemKind', 'itemId', 'waitId', 'taskId', 'targetRevision', 'targetGeneration'].every(field => saved[field] === secret[field]),
+    'Saving the secret changed its exact target or value');
+  check(board.busy(secret) && button('Save secret').disabled, 'An in-flight secret could be submitted again');
   await browse(next);
-  const password = item.querySelector('input[type=password]');
-  check(password?.labels[0].textContent === 'Secret value' && !board.composer(),
-    'The protected input used the conversation composer instead of a labeled password field');
-  password.value = 'fixture secret';
-  password.dispatchEvent(new Event('input', { bubbles: true }));
-  await browse(next);
-  check(item.textContent.includes('View only') && !item.querySelector('form,a') && next.disabled && !previous.disabled,
-    'A view-only card showed decision controls, an unsafe link, or invalid navigation');
+  check(item.textContent.includes('Pull request') && !previous.disabled, 'Navigation did not reach the approval');
   await browse(previous);
-  check(item.querySelector('input[type=password]')?.value === '', 'The view retained a protected value after leaving its card');
-  await browse(previous);
-  check(board.composer()?.text === draft && selected() === 'main', 'Cycling decisions lost a written or selected answer');
-
-  await open('docs');
-  check(board.composer()?.text === '' && !choices() && next.disabled && previous.disabled,
-    'Switching to Docs inherited the prior answer or navigation');
-  board.edit('Publish the release checklist.');
-  const pendingAnswer = board.submitAnswer();
+  finishSecret();
   await settled();
-  await board.refresh();
-  check(board.composer()?.busy && submissions().length === 1 && typeof finishDocs === 'function',
-    'Refresh made an in-flight answer submittable again');
-  await open('release');
-  editor.focus();
-  check(board.composer()?.text === draft, 'The Docs draft replaced the Release draft');
-  finishDocs();
-  await pendingAnswer;
   await settled();
-  check(board.count('docs') === 0 && board.count('release') === 3 && board.composer()?.text === draft &&
-    selected() === 'main' && document.activeElement === editor,
-    'Finishing a different Bot’s answer changed this card, focus, or draft');
-
-  questions = [question, nextDocs, secret, readOnly];
-  await board.refresh();
-  await open('docs');
-  check(board.composer()?.text === '' && !choices(), 'A heterogeneous question lost its written answer route or inherited a decided draft');
-  board.edit('Publish two Quickstart examples.');
-  await board.submitAnswer();
-  await settled();
-  const mixedAnswer = submissions().at(-1);
-  check(mixedAnswer.waitId === nextDocs.waitId && mixedAnswer.data.text === 'Publish two Quickstart examples.' &&
-    layer.hidden && trigger.hidden && !conversation.inert, 'The last decision did not close the layer and restore the conversation');
-
-  await open('release');
-  check(board.composer()?.text === draft, 'Reopening the card lost its saved draft');
-  await board.submitAnswer();
-  await settled();
-  const payload = submissions().at(-1);
-  check(Object.entries(target).every(([field, value]) => payload[field] === value) && payload.data.text === draft,
-    'Submitting the written answer changed its exact target or text');
-  check(item.textContent.includes(revised.prompt) && board.composer()?.blocked && board.composer()?.text === draft &&
-    !selected() && sendChoice().disabled, 'A revised question did not block reuse of the old drafts');
-  const attempts = submissions().length;
-  await board.submitAnswer();
-  check(submissions().length === attempts, 'A stale written answer was submitted before it was reviewed');
-  const reuse = button('Use draft for this question');
-  check(reuse, 'A revised question lacked a way to review its saved draft');
-  choices().querySelector('input[value=release]').click();
-  check(!sendChoice().disabled && board.composer()?.blocked && reuse.isConnected,
-    'A fresh choice confirmed the stale written draft or was blocked by it');
-  reuse.click();
-  check(!board.composer()?.blocked && board.composer()?.text === draft && document.activeElement === editor,
-    'Explicitly reusing the draft did not restore the written answer');
-  sendChoice().click();
-  await settled();
-  const accepted = submissions().at(-1);
-  check(Object.keys(target).every((field) => accepted[field] === revised[field]) && accepted.data.text === 'release' &&
-    layer.hidden && board.count('release') === 0, 'The selected answer used the wrong target or stayed pending');
-
-  questions = [{ ...revised, itemId: 9, waitId: 9, targetGeneration: 8 }];
-  await board.refresh();
-  await browse(trigger);
-  check(board.composer()?.text === '' && !selected(), 'A recorded answer carried old drafts to a later question');
-  board.edit('A private draft');
-  board.setContext('release', 'someone else');
-  await board.refresh();
-  await browse(trigger);
-  check(board.composer()?.text === '', 'A previous viewer’s draft appeared for a different viewer');
+  check(board.count('release') === 2 && !board.busy(secret) && outcomes.at(-1)?.result.decision === 'supply',
+    'An accepted secret stayed pending');
 
   board.close();
   board.openHistory(trigger);
   await settled();
   check(!layer.hidden && byId(panel.getAttribute('aria-labelledby')).textContent === 'History' &&
-    message.textContent === 'No answered questions, secret requests or approvals yet.' && !board.composer(),
+    message.textContent === 'No secret requests or approvals yet.',
     'The Bot’s decision history lost its scoped title or empty state');
   check(calls.some(([path]) => path === 'inbox/history?bot=release'), 'History did not request this Bot’s history');
   byId('decision-close').click();
   check(layer.hidden && !conversation.inert, 'The close action left the conversation disabled');
   check(historySignal?.aborted, 'Closing decision history did not abort its fetch signal');
 
+  board.setContext('docs', 'viewer');
+  await board.refresh();
+  await browse(trigger);
+  check(item.textContent.includes(docs.prompt) && previous.disabled && next.disabled,
+    'Switching to Docs showed another Bot’s request');
+  board.close();
+  board.setContext('release', 'viewer');
+
   const denied = (status) => Object.assign(new Error('access_denied'), { status });
-  questions = [revised];
+  items = [readOnly];
   for (const [index, error] of [null, new TypeError('Network unavailable'), denied(403)].entries()) {
     let finishRead;
     readInbox = () => new Promise((resolve, reject) => {
-      finishRead = () => error ? reject(error) : resolve({ items: [question] });
+      finishRead = () => error ? reject(error) : resolve({ items: [secret, approval] });
     });
     const previousViewer = board.refresh();
     board.setContext('release', `viewer-${index}`);
@@ -247,7 +150,8 @@ async function exercise(mountBoardInbox) {
     await browse(trigger);
     finishRead();
     await previousViewer;
-    check(board.count('release') === 1 && item.textContent.includes(revised.prompt) && retries === 0,
+    check(board.count('release') === 1 && item.textContent.includes(readOnly.prompt) &&
+      item.textContent.includes('View only') && retries === 0,
       'A response from the previous viewer changed the current Inbox or scheduled a retry');
   }
   for (const status of [401, 403]) {
@@ -260,7 +164,7 @@ async function exercise(mountBoardInbox) {
       `HTTP ${status} did not clear the Inbox and close its pending panel`);
   }
 
-  questions = [approval];
+  items = [approval];
   board.setContext('release', 'approver');
   await board.refresh();
   const inline = board.inlinePolicyCard(approval);
@@ -276,24 +180,24 @@ async function exercise(mountBoardInbox) {
   board.open(trigger);
   expectApprovalActions(approval, [['allow_once', 'Allow once'], ['deny', 'Deny']]);
   const adminApproval = { ...approval, canSaveRule: true };
-  questions = [adminApproval];
+  items = [adminApproval];
   await board.refresh();
   expectApprovalActions(adminApproval, [['allow_once', 'Allow once'], ['always_allow', 'Allow for this Flock'], ['deny', 'Deny']]);
   const staleAdminCard = board.inlinePolicyCard(adminApproval);
   conversation.append(staleAdminCard);
   const expired = { ...approval, status: 'expired', canDecide: false };
-  questions = [expired];
+  items = [expired];
   await board.refresh();
   check(approvalActions(board.inlinePolicyCard(expired)).length === 0 && board.itemsFor('release').length === 1,
     'A requester must still see a read-only expired inline card');
   check(board.count('release') === 0 && trigger.hidden && layer.hidden,
     'An expired approval must leave the requester’s Needs you queue');
   const adminExpired = { ...adminApproval, status: 'expired' };
-  questions = [adminExpired];
+  items = [adminExpired];
   await board.refresh();
   board.open(trigger);
   expectApprovalActions(adminExpired, [['allow_next_time', 'Allow next time for this Flock']]);
-  questions = [approval];
+  items = [approval];
   await board.refresh();
   const beforeRule = submissions().length;
   staleAdminCard.querySelector('button[value=always_allow]').click();
@@ -318,19 +222,14 @@ async function exercise(mountBoardInbox) {
 
 function liveFixture() {
   const bot = { id: 'release', name: 'Release', model: 'demo', latestIncomingEventId: 0,
-    presence: 'waiting', preview: 'Which branch?' };
-  const decision = { botId: bot.id, botName: bot.name, itemKind: 'user_question', itemId: 1, waitId: 1,
-    taskId: 1, targetRevision: 1, targetGeneration: 1, requestTitle: 'ask:Which branch?', prompt: 'Which branch?', canDecide: true };
-  const question = { id: 1, reason: 'user_question', text: decision.prompt, messageId: 2 };
-  const approval = { ...decision, itemKind: 'policy_approval', itemId: 2, taskId: 2, waitId: 2,
-    action: 'repository.pr', target: 'team/guide', requestTitle: 'repository.pr · team/guide',
+    presence: 'waiting', preview: 'Open a pull request' };
+  const approval = { botId: bot.id, botName: bot.name, itemKind: 'policy_approval', itemId: 2, taskId: 2, waitId: 2,
+    targetRevision: 1, targetGeneration: 1, action: 'repository.pr', target: 'team/guide',
+    requestTitle: 'repository.pr · team/guide', conversationEventId: 4,
     prompt: JSON.stringify(['git_update_pr', {prNumber: 42, state: 'closed'}]), canDecide: true, canSaveRule: false, status: 'pending' };
-  const wait = {id: 2, reason: 'policy_approval', text: approval.requestTitle};
-  const stopWait = { id: 9, reason: 'bot_notes_unavailable', text: 'The last attempt failed.' };
-  const stopTask = { id: 3, currentRevision: 5, generation: 7, request: 'Check the release', wait: stopWait };
-  const limits = { messageBytes: 45, waitAnswerBytes: 33, attachments: 1 };
-  const fixture = window.inboxFixture = { bot, decision, limits, reads: 0, approvalReady: false, updated: false, failed: false,
-    showStop: false, canDecide: true, stopRequests: [], answers: [] };
+  const limits = { messageBytes: 45, attachments: 1 };
+  const fixture = window.inboxFixture = { bot, approval, limits, reads: 0, approvalReady: false, updated: false, failed: false,
+    answers: [] };
   window.EventSource = class extends EventTarget {
     constructor(path) {
       super();
@@ -341,37 +240,15 @@ function liveFixture() {
   };
   window.fetch = async (path, init) => {
     const headers = { 'X-Flock-Viewer': '"viewer"' };
-    if (path === '/api/operations' || path === '/api/inbox/decide') {
-      const target = JSON.parse(init.body);
-      if (target.operation === 'cancel') {
-        fixture.stopRequests.push(target);
-        return new Promise(resolve => { fixture.finishStop = (status, body) => resolve(Response.json(body, { status })); });
-      }
-      fixture.answers.push([path, target]);
-      return new Promise(resolve => { fixture.finishAnswer = (status, body) => resolve(Response.json(body, { status })); });
+    if (path === '/api/inbox/decide') {
+      fixture.answers.push(JSON.parse(init.body));
+      return Response.json({ accepted: true });
     }
     if (path === '/api/bots') return Response.json([bot], { headers });
     if (path.startsWith('/api/view?')) {
-      const events = [{id: 4, taskId: 2, time: 1, kind: 'waiting', data: wait}];
-      if (fixture.updated) events.push({id: 5, taskId: 2, time: 2, kind: 'wait_closed',
-        data: { waitId: 2, resolution: 'allow_once' }});
-      const waits = fixture.updated ? [] : [{id: 2, wait}];
-      if (!fixture.updated) {
-        events.unshift({ id: question.messageId, taskId: decision.taskId, time: 1, kind: 'waiting', data: question });
-        waits.push({ id: decision.taskId, wait: question });
-      }
-      if (fixture.showStop) {
-        waits.push(stopTask);
-        events.push({ id: 6, taskId: stopTask.id, time: 3, kind: 'waiting', data: stopWait });
-      }
-      if (fixture.question) {
-        const { taskId, waitId, targetRevision, targetGeneration, request, prompt, choices } = fixture.question;
-        const wait = { id: waitId, reason: 'user_question', messageId: 7, text: prompt, choices };
-        waits.push({ id: taskId, currentRevision: targetRevision, generation: targetGeneration, request, wait });
-        events.push({ id: wait.messageId, taskId, time: 4, kind: 'waiting', data: wait });
-      }
-      return Response.json({ bot, events, olderBefore: 0, presence: 'idle', sessionTasks: [],
-        waits, historyCursor: 0, sessionCursor: 0, canDecide: fixture.canDecide, composerPerson: 'viewer', limits }, { headers });
+      const events = [{id: 4, taskId: 0, time: 1, kind: 'conversation_message', data: { text: 'Open a pull request' }}];
+      return Response.json({ bot, events, olderBefore: 0, presence: 'idle', sessionTasks: [], activeTasks: [],
+        historyCursor: 0, sessionCursor: 0, canDecide: true, composerPerson: 'viewer', limits }, { headers });
     }
     if (path === '/api/inbox') {
       fixture.reads++;
@@ -379,9 +256,7 @@ function liveFixture() {
         fixture.failed = true;
         return Response.json({ error: 'server_error' }, { status: 503 });
       }
-      if (fixture.question) return Response.json({ items: [fixture.question] });
-      const items = fixture.approvalReady ? [decision, approval] : [decision];
-      return Response.json({ items: fixture.updated ? [] : items });
+      return Response.json({ items: fixture.updated || !fixture.approvalReady ? [] : [approval] });
     }
     throw new Error('Unexpected route ' + path);
   };
@@ -398,19 +273,12 @@ async function exerciseLiveRetry() {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
   }
-  await waitFor(() => !trigger.hidden && fixture.stream?.path === '/api/events?bot=release',
+  await waitFor(() => fixture.stream?.path === '/api/events?bot=release' && fixture.reads > 0,
     'The Inbox did not load on the Bot stream');
-  const badge = document.querySelector('#bot-list .decision-count');
-  const preview = document.querySelector('#bot-list .bot-preview');
-  if (badge.hidden || badge.textContent !== '1' || preview.textContent !== fixture.bot.preview ||
-      !preview.querySelector('.presence-dot').hidden)
-    throw new Error('The Bot row did not show the last message and a single waiting indicator');
-  const { offsetWidth: width, offsetHeight: height } = badge;
-  if (width < 24 || height < 24) throw new Error('The count button is smaller than 24 × 24 pixels');
   const stream = fixture.stream;
-  await waitFor(() => document.getElementById('event-4'), 'The pending wait did not appear');
+  await waitFor(() => document.getElementById('event-4'), 'The conversation message did not appear');
   const byId = (id) => document.getElementById(id);
-  const { messageBytes, waitAnswerBytes, attachments } = fixture.limits;
+  const { messageBytes, attachments } = fixture.limits;
   const message = byId('message');
   const send = byId('send');
   const notice = byId('notice');
@@ -418,16 +286,13 @@ async function exerciseLiveRetry() {
     message.value = value;
     message.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  const expectComposerLimit = (maxBytes) => {
-    const atLimit = '界'.repeat(Math.floor(maxBytes / 3)) + 'x'.repeat(maxBytes % 3);
-    editMessage(atLimit);
-    if (send.disabled) throw new Error(`The composer rejected ${maxBytes} bytes at its limit`);
-    editMessage(atLimit + 'x');
-    if (!send.disabled || !notice.textContent.includes(`${maxBytes} bytes`))
-      throw new Error(`The composer ignored the ${maxBytes}-byte limit from the view`);
-    editMessage('');
-  };
-  expectComposerLimit(messageBytes);
+  const atLimit = '界'.repeat(Math.floor(messageBytes / 3)) + 'x'.repeat(messageBytes % 3);
+  editMessage(atLimit);
+  if (send.disabled) throw new Error(`The composer rejected ${messageBytes} bytes at its limit`);
+  editMessage(atLimit + 'x');
+  if (!send.disabled || !notice.textContent.includes(`${messageBytes} bytes`))
+    throw new Error(`The composer ignored the ${messageBytes}-byte limit from the view`);
+  editMessage('');
   const canvas = new OffscreenCanvas(1, 1);
   canvas.getContext('2d').fillRect(0, 0, 1, 1);
   const screenshot = await canvas.convertToBlob();
@@ -443,183 +308,35 @@ async function exerciseLiveRetry() {
     throw new Error('The composer ignored the attachment limit from the view');
   previews.querySelector('.remove-screenshot').click();
 
-  const expectComposer = ({ inbox = false, label, summary, placeholder, send }) => {
-    const chip = byId(inbox ? 'decision-reply-context' : 'reply-context');
-    const target = chip.querySelector('.reply-summary');
-    const field = byId('message');
-    if (chip.hidden || !byId(inbox ? 'reply-context' : 'decision-reply-context').hidden ||
-        chip.querySelector('.reply-label').textContent !== label || target.textContent !== summary ||
-        field.placeholder !== placeholder || field.labels[0].textContent !== placeholder ||
-        field.getAttribute('aria-describedby') !== `${target.id} notice` || byId('send').getAttribute('aria-label') !== send)
-      throw new Error(`The ${inbox ? 'Inbox' : 'conversation'} composer did not present ${label} ${summary}`);
-  };
-  const answerCopy = { label: 'Answering', summary: fixture.decision.prompt, placeholder: 'Write your answer', send: 'Send answer' };
-  trigger.click();
-  const write = panel.querySelector('button.question-reply');
-  if (write?.textContent !== 'Write an answer') throw new Error('The Inbox question did not offer to write an answer');
-  write.click();
-  expectComposer({ ...answerCopy, inbox: true });
-  expectComposerLimit(waitAnswerBytes);
-  const prompt = fixture.decision.prompt;
-  fixture.decision.prompt = '';
-  stream.dispatchEvent(new MessageEvent('change', { data: '{"list":true,"bot":"release"}' }));
-  await waitFor(() => byId('decision-reply-target').textContent === `Question from ${fixture.bot.name}`,
-    'The Inbox exposed the task request when the question text was missing');
-  fixture.decision.prompt = prompt;
-  byId('decision-close').click();
-  const writeInline = document.querySelector('#event-2 button.question-reply');
-  if (writeInline?.textContent !== 'Write an answer') throw new Error('The conversation question did not offer to write an answer');
-  writeInline.click();
-  expectComposer(answerCopy);
-  expectComposerLimit(waitAnswerBytes);
-  if (document.querySelector('#event-2 .msg-actions [data-timeline-action="reply"]'))
-    throw new Error('The open question repeated Write an answer as a hover control');
-  byId('cancel-reply').click();
-  if (byId('compose-label').textContent !== 'Message' || byId('message').getAttribute('aria-describedby') !== 'notice')
-    throw new Error('Canceling the reply retained the reply composer copy');
-
   const reads = fixture.reads;
   fixture.approvalReady = true;
   stream.dispatchEvent(new Event('ready'));
   await waitFor(() => fixture.reads > reads, 'The ready stream did not catch up');
-  const approvalCard = () => document.querySelector('#event-4.policy-inline-card');
-  await waitFor(approvalCard, 'A late Inbox response did not replace the first waiting event with its approval');
+  const approvalCard = () => document.querySelector('.policy-inline-card');
+  await waitFor(approvalCard, 'A late Inbox response did not show its approval in the conversation');
+  const badge = document.querySelector('#bot-list .decision-count');
+  if (badge.hidden || badge.textContent !== '1') throw new Error('The Bot row did not count the approval');
+  const { offsetWidth: width, offsetHeight: height } = badge;
+  if (width < 24 || height < 24) throw new Error('The count button is smaller than 24 × 24 pixels');
   if (document.querySelectorAll('.policy-inline-card').length !== 1 || !approvalCard().textContent.includes('Pull request: 42') ||
       approvalCard().querySelector('button[value=always_allow]') ||
       ![...approvalCard().querySelectorAll('button')].some(button => button.textContent === 'Allow once'))
     throw new Error('The approval card duplicated the request or displayed the wrong action');
-  const needsYou = [...document.querySelectorAll('#wait-list .wait-row')];
-  const review = needsYou.find(row => row.textContent.includes('Approval needed'));
-  if (!review || !needsYou.some(row => row.textContent.includes('Question for you')))
-    throw new Error('The question or approval disappeared from Needs you');
+  const review = [...document.querySelectorAll('#wait-list .wait-row')].find(row => row.textContent.includes('Approval needed'));
+  if (!review) throw new Error('The approval disappeared from Needs you');
   review.click();
   if (panel.hidden || !panel.textContent.includes('Pull request: 42') || !panel.textContent.includes('State: closed') ||
       panel.querySelector('button[value=always_allow]') ||
       ![...panel.querySelectorAll('button')].some(button => button.textContent === 'Allow once'))
-    throw new Error('The wait did not open the exact approval with its requested change');
+    throw new Error('Needs you did not open the exact approval with its requested change');
   fixture.updated = true;
   stream.dispatchEvent(new MessageEvent('change', { data: '{"list":true,"bot":"release"}' }));
   await waitFor(() => fixture.failed, 'The live invalidation did not fetch the Inbox');
   if (trigger.hidden || panel.hidden) throw new Error('A transient Inbox failure cleared the pending decision');
   await waitFor(() => trigger.hidden && panel.hidden, 'The Inbox stayed stale with a healthy stream after HTTP 503');
-  if (!badge.hidden || preview.textContent !== 'Waiting for you' || preview.querySelector('.presence-dot').hidden)
-    throw new Error('The waiting Bot did not restore its status after losing its count');
-  const resolution = document.querySelector('#event-4 .msg-resolution');
-  if (approvalCard() || !resolution?.textContent.includes('Allowed once'))
-    throw new Error('Resolving the approval did not restore its waiting event and decision');
+  if (!badge.hidden) throw new Error('The Bot kept its count after the approval closed');
+  if (approvalCard()) throw new Error('Resolving the approval left its card in the conversation');
   if (stream.closed || fixture.stream !== stream) throw new Error('The Inbox recovered by reconnecting its event stream');
-
-  const refreshView = () => stream.dispatchEvent(new MessageEvent('change', { data: '{"bot":"release"}' }));
-  const stop = () => document.querySelector('#detail .wait-cancel');
-  const confirmStop = () => document.querySelector('#detail .wait-stop-confirm .danger');
-  const openStop = () => document.querySelector('#event-6 .question-actions button');
-  fixture.showStop = true;
-  fixture.bot.name = 'Release $$ $&';
-  refreshView();
-  await waitFor(openStop, 'The cancellable wait did not arrive');
-  openStop().click();
-  const detailTitle = document.getElementById('detail-title');
-  if (detailTitle.textContent !== 'Release $$ $&’s notes are unavailable') throw new Error('The Bot name was interpreted as a replacement pattern');
-  fixture.bot.name = 'Recovery';
-  refreshView();
-  await waitFor(() => detailTitle.textContent === 'Recovery’s notes are unavailable', 'An open request dialog kept the old Bot name');
-  stop().click();
-  const keep = document.querySelector('#detail .wait-stop-confirm .quiet');
-  if (document.activeElement !== keep || fixture.stopRequests.length)
-    throw new Error('Opening the stop confirmation changed the request or lost focus');
-  keep.click();
-  if (document.activeElement !== stop() || confirmStop()) throw new Error('Dismissing the confirmation did not restore the wait actions');
-  stop().click();
-  const detail = document.getElementById('detail');
-  if (detail.dispatchEvent(new Event('cancel', { cancelable: true })) || !detail.open ||
-      confirmStop() || document.activeElement !== stop())
-    throw new Error('Escape closed the request detail or submitted the stop');
-  stop().click();
-  fixture.canDecide = false;
-  refreshView();
-  await waitFor(() => !confirmStop() && !stop(), 'Permission loss did not clear the stop confirmation');
-  if (fixture.stopRequests.length) throw new Error('Permission loss submitted a stop');
-  fixture.canDecide = true;
-  refreshView();
-  await waitFor(stop, 'The stop action did not return after permission was restored');
-  stop().click();
-  confirmStop().click();
-  confirmStop().click();
-  const [target] = fixture.stopRequests;
-  if (fixture.stopRequests.length !== 1 || target.botId !== 'release' || target.operation !== 'cancel' ||
-      target.taskId !== 3 || target.waitId !== 9 || target.targetRevision !== 5 || target.targetGeneration !== 7)
-    throw new Error('The stop was submitted twice or lost its exact target');
-  fixture.finishStop(409, { error: 'request_changed' });
-  await waitFor(() => confirmStop() && !confirmStop().disabled, 'A failed stop left the confirmation disabled');
-  document.getElementById('close-detail').click();
-  fixture.showStop = false;
-
-  const first = fixture.question = { botId: 'release', taskId: 4, waitId: 10, itemId: 10,
-    itemKind: 'user_question', targetRevision: 6, targetGeneration: 8, canDecide: true,
-    requestTitle: 'Draft notes', request: 'Draft notes', prompt: 'Which branch?', choices: ['main', 'stable'] };
-  const timelineForm = () => document.querySelector('#event-7 .question-choice-form');
-  const inboxForm = () => panel.querySelector('.question-choice-form');
-  const confirm = (form) => form.querySelector('button');
-  const chosen = (form) => form.querySelector('input:checked')?.value;
-  const closeInbox = () => document.getElementById('decision-close').click();
-  const updateQuestion = () => stream.dispatchEvent(new MessageEvent('change', { data: '{"list":true,"bot":"release"}' }));
-
-  updateQuestion();
-  await waitFor(() => timelineForm() && !trigger.hidden, 'The shared question did not reach both views');
-  timelineForm().querySelector('input[value=stable]').click();
-  trigger.click();
-  if (chosen(inboxForm()) !== 'stable') throw new Error('The Inbox lost the choice from the conversation');
-  const draft = document.getElementById('message');
-  draft.value = 'Use the maintenance branch.';
-  draft.dispatchEvent(new Event('input', { bubbles: true }));
-  closeInbox();
-
-  confirm(timelineForm()).click();
-  const [path, payload] = fixture.answers[0];
-  if (path !== '/api/operations' || payload.text !== 'stable' || payload.operation !== 'answer' ||
-      !['botId', 'taskId', 'waitId', 'targetRevision', 'targetGeneration'].every(field => payload[field] === first[field]))
-    throw new Error('The conversation answer lost the exact wait target');
-  trigger.click();
-  if (!confirm(inboxForm()).disabled || !draft.readOnly || chosen(inboxForm()) !== 'stable')
-    throw new Error('The Inbox did not share the pending conversation answer');
-  confirm(inboxForm()).click();
-  if (fixture.answers.length !== 1) throw new Error('Both views submitted the same pending wait');
-  fixture.finishAnswer(200, { accepted: false });
-  await waitFor(() => !confirm(inboxForm()).disabled && !draft.readOnly, 'An unconfirmed answer could not be retried');
-  if (chosen(inboxForm()) !== 'stable' || draft.value !== 'Use the maintenance branch.')
-    throw new Error('An unconfirmed answer discarded the drafts');
-
-  const previousForm = timelineForm();
-  confirm(inboxForm()).click();
-  const [retryPath, retry] = fixture.answers[1];
-  if (retryPath !== '/api/inbox/decide' || retry.data.text !== 'stable' || retry.decision !== 'answer' ||
-      !['botId', 'taskId', 'itemKind', 'itemId', 'waitId', 'targetRevision', 'targetGeneration'].every(field => retry[field] === first[field]))
-    throw new Error('The Inbox retry changed the decision or its exact target');
-  closeInbox();
-  if (!confirm(timelineForm()).disabled) throw new Error('The conversation did not share the pending Inbox answer');
-  fixture.question = { ...first, targetRevision: 7, targetGeneration: 9, prompt: 'Which branch for the new request?' };
-  fixture.finishAnswer(409, { error: 'request_changed' });
-  trigger.click();
-  await waitFor(() => inboxForm()?.textContent && panel.textContent.includes(fixture.question.prompt),
-    'The Inbox never refreshed the revised question');
-  if (chosen(inboxForm()) || !confirm(inboxForm()).disabled || !document.getElementById('send').disabled ||
-      draft.value !== 'Use the maintenance branch.')
-    throw new Error('The revised question reused a stale selection or lost the written draft');
-  closeInbox();
-  await waitFor(() => timelineForm()?.querySelector('legend').textContent === fixture.question.prompt,
-    'The conversation did not catch up to the revised question');
-  if (chosen(timelineForm()) || !confirm(timelineForm()).disabled)
-    throw new Error('The conversation reused a selection from a previous revision');
-  previousForm.dispatchEvent(new Event('submit', { cancelable: true }));
-  if (fixture.answers.length !== 2) throw new Error('The conversation submitted an older wait target');
-  timelineForm().querySelector('input[value=main]').click();
-  confirm(timelineForm()).click();
-  const [, final] = fixture.answers[2];
-  if (final.text !== 'main' || final.targetRevision !== 7 || final.targetGeneration !== 9)
-    throw new Error('The new decision did not use the revised target and choice');
-  fixture.question = null;
-  fixture.finishAnswer(200, { accepted: true });
-  await waitFor(() => !timelineForm() && trigger.hidden, 'Acceptance did not clear both decision entry points');
 }
 
 const assets = new URL('../assets/', import.meta.url);

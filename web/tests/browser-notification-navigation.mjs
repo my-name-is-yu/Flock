@@ -36,8 +36,8 @@ function fixtures() {
     if (path === '/api/inbox') return Response.json({ items: [] });
     if (url.pathname === '/api/conversation') {
       const bot = bots.find(entry => entry.id === url.searchParams.get('bot'));
-      return Response.json({ bot, events: [], olderBefore: 0, presence: 'idle', waits: [],
-        activeSessions: [], sessionTasks: [], sessionsBefore: 0, canDecide: true });
+      return Response.json({ bot, events: [], olderBefore: 0, presence: 'idle',
+        sessionTasks: [], sessionsBefore: 0, canDecide: true });
     }
     if (path === '/api/notifications') {
       window.notificationRequests++;

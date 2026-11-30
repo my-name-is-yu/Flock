@@ -64,9 +64,9 @@ function appFixtures() {
     if (path.startsWith('/api/schedules?')) return Response.json({ active: [], history: [], canManage: true });
     if (path.startsWith('/api/view?')) {
       return Response.json({
-        bot, events: [], olderBefore: 0, presence: 'idle', activeSessions: [], activeTasks: [], parallelTasks: [],
-        sessionTasks: [], sessionsBefore: 0, sessionCursor: 0, waits: [], canDecide: true,
-        composerPerson: 'local-owner', limits: { messageBytes: 16000, waitAnswerBytes: 8000, attachments: 8 },
+        bot, events: [], olderBefore: 0, presence: 'idle', activeTasks: [],
+        sessionTasks: [], sessionsBefore: 0, sessionCursor: 0, canDecide: true,
+        composerPerson: 'local-owner', limits: { messageBytes: 16000, attachments: 8 },
       });
     }
     return Response.json({ error: 'unknown_path' }, { status: 404 });

@@ -39,9 +39,9 @@ function fixtures() {
     if (path === '/api/inbox') return Response.json({ items: [] });
     if (path.startsWith('/api/schedules?')) return Response.json({ active: [], history: [], canManage: bot.canDelete });
     if (path.startsWith('/api/view?')) return Response.json({
-      bot, events, olderBefore: 0, presence: 'idle', activeSessions: [], sessionTasks: [], sessionsBefore: 0,
-      sessionCursor: 0, waits: [], canDecide: true, composerPerson: 'local-owner',
-      limits: { messageBytes: 16000, waitAnswerBytes: 8000, attachments: 4 },
+      bot, events, olderBefore: 0, presence: 'idle', sessionTasks: [], sessionsBefore: 0,
+      sessionCursor: 0, canDecide: true, composerPerson: 'local-owner',
+      limits: { messageBytes: 16000, attachments: 4 },
     });
     if (path === '/api/bots/pause') {
       const change = JSON.parse(body);

@@ -122,7 +122,7 @@ export function readOnlyChoices(choices) {
 export function nextSuggestion(context) {
   const composer = context?.composer;
   if (context?.data?.canDecide !== true || context.source || !composer) return null;
-  const composerBusy = sendingMessages.has(composer) || composition || decisions.composer() || composer.reply;
+  const composerBusy = sendingMessages.has(composer) || composition || composer.reply;
   if (composerBusy || composer.textAt(0)) return null;
   if (['working', 'thinking'].includes(context.data.presence)) return null;
   let latest = null;

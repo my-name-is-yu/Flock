@@ -46,10 +46,10 @@ function fixtures() {
         ? [latest]
         : [delivered];
       return Response.json({
-        bot, events, olderBefore: bot?.id === 'sender-fixture' ? 44 : 0, presence: 'idle', activeSessions: [], activeTasks: [], parallelTasks: [],
+        bot, events, olderBefore: bot?.id === 'sender-fixture' ? 44 : 0, presence: 'idle', activeTasks: [],
         sessionTasks: [], sessionsBefore: 0, sessionCursor: 0, historyCursor: 0, changedMessageIds: [],
-        waits: [], canDecide: true, composerPerson: null,
-        limits: { messageBytes: 16000, waitAnswerBytes: 8000, attachments: 4 },
+        canDecide: true, composerPerson: null,
+        limits: { messageBytes: 16000, attachments: 4 },
       });
     }
     if (url.pathname === '/api/conversation') {

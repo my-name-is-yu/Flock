@@ -2,7 +2,7 @@ import { coalescedRefresh, createLiveUpdates } from './live-updates.js';
 
 const preference = 'flock-notifications';
 const summaries = {
-  user_question: 'Has a question for you.',
+  protected_input: 'Needs a secret.',
   policy_approval: 'Needs your approval.',
   reply: 'Replied in the conversation.',
   failure: 'Something went wrong.',
