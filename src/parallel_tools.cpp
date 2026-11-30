@@ -339,7 +339,6 @@ private:
         auto row = store_.database.query("SELECT effect FROM conversation_steps WHERE message_id=? AND step=?", {message_.id, step_});
         if (!row.next()) throw Conflict("Tool batch step is missing");
         const auto results = row.json(0);
-        store_.modelCalls.releaseModelCall(store_.modelCalls.takeReservedConversationCall(message_.id));
         const bool complete = std::ranges::none_of(results, [](const auto& result) { return result.is_null(); });
         if (complete) {
             store_.turnResults.save(message_.id, step_, results);

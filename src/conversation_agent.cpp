@@ -700,24 +700,7 @@ void ConversationTurns::finishTurn(const Message& message, std::optional<std::st
                                    ConversationReplyRoute route) {
     using enum ConversationReplyRoute;
     if (!text && !allowsSilentFinish(message)) throw ToolError("This turn requires a reply");
-    if (route == session_access || route == access || route == channel_access || route == bot_paused) {
-        auto pending = database.query(R"SQL(
-SELECT step FROM conversation_steps WHERE message_id=? AND result IS NULL
-  AND json_extract(effect,'$.kind') IN ('message_session','task_send')
-  AND json_extract(effect,'$.sendState')='prepared'
-)SQL",
-                                      {message.id});
-        std::vector<int> steps;
-        while (pending.next()) steps.push_back(static_cast<int>(pending.number(0)));
-        for (const auto step : steps)
-            turnResults.save(message.id, step,
-                             Json::array({secretStorage.redactor(message.bot)
-                                              .record({{"ok", false},
-                                                       {"delivery", "not_accepted"},
-                                                       {"error", "The turn ended before the T3 Session message was sent."}})}));
-    }
     const auto close = [&](const Json& replyId) {
-        modelCalls.releaseModelCall(modelCalls.takeReservedConversationCall(message.id));
         database.exec("UPDATE conversation_turns SET status='done',reply_id=?,silent=? WHERE message_id=?",
                       {replyId, int{replyId.is_null()}, message.id});
         database.exec("DELETE FROM conversation_retries WHERE message_id=?", {message.id});
@@ -808,7 +791,6 @@ bool ConversationTurns::authorizeTurn(const Message& message) {
     if (!isNextTurn(message.id) || botLifecycle.botPaused(message.bot)) return false;
     if (message.principalSource == PrincipalSource::gitWebhook) {
         if (gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"))) return true;
-        modelCalls.releaseModelCall(modelCalls.takeReservedConversationCall(message.id));
         database.exec("UPDATE conversation_turns SET status='done' WHERE message_id=?", {message.id});
         database.exec("DELETE FROM conversation_retries WHERE message_id=?", {message.id});
         return false;
@@ -829,7 +811,6 @@ bool ConversationTurns::authorizeTurn(const Message& message) {
         if (!message.channelScope.empty() && channelConnectors.messageAuthorized(message.id, message.bot)) return true;
     } else if (permissions.allows(conversationMessages.actor(message), Action::bot_talk, message.bot))
         return true;
-    if (const auto attempt = modelCalls.takeReservedConversationCall(message.id)) modelCalls.releaseModelCall(attempt);
     if (message.principalSource == PrincipalSource::channel)
         finishTurn(message, "This channel connection is no longer authorized.", nullptr, ConversationReplyRoute::channel_access);
     else
@@ -970,14 +951,6 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                 hasDecision = true;
             } else {
                 const auto& error = std::get<ConversationModelFailure>(checkpoint.outcome);
-                Id repair = 0;
-                if (checkpoint.attempt && !error.retryFrom && repairableModelOutput(error.code) &&
-                    !database.query("SELECT 1 FROM conversation_model_failures WHERE message_id=? AND repair_attempt_id IS NOT NULL", {id})
-                         .next()) {
-                    repair = modelCalls.recordAttempt(modelCalls.messageModelScope(id), "conversation_turn", id);
-                    database.exec("UPDATE conversation_turns SET reserved_attempt=? WHERE message_id=?", {repair, id});
-                    database.exec("DELETE FROM conversation_retries WHERE message_id=?", {id});
-                }
                 // An effort the model rejects falls back to the model default once, and the person can undo the change.
                 effortFallback = error.code == ModelErrorCode::unsupported_reasoning_effort && botSetup &&
                                  !message.routing.at("config").value("reasoningEffort", "").empty() &&
@@ -987,20 +960,17 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                                       .next();
                 if (checkpoint.attempt)
                     database.exec(
-                        "INSERT INTO conversation_model_failures(attempt_id,message_id,step,reason,repair_attempt_id)"
-                        " VALUES(?,?,?,?,?)",
-                        {checkpoint.attempt, id, checkpoint.step, modelFailureReason(error.code), repair ? Json(repair) : Json(nullptr)});
-                if (!repair) {
-                    if (error.retryFrom)
-                        conversationTurns.deferConversation(id, *error.retryFrom);
-                    else if (effortFallback) {
-                        rejected = message.routing.at("config");
-                        database.exec("UPDATE messages SET routing=json_remove(routing,'$.config.reasoningEffort') WHERE id=?", {id});
-                        message.routing["config"].erase("reasoningEffort");
-                        conversationTurns.deferConversation(id, clock());
-                    } else
-                        conversationTurns.finishTurn(message, modelFailureReply(error.code, ja), nullptr, ConversationReplyRoute::error);
-                }
+                        "INSERT INTO conversation_model_failures(attempt_id,message_id,step,reason) VALUES(?,?,?,?)",
+                        {checkpoint.attempt, id, checkpoint.step, modelFailureReason(error.code)});
+                if (error.retryFrom)
+                    conversationTurns.deferConversation(id, *error.retryFrom);
+                else if (effortFallback) {
+                    rejected = message.routing.at("config");
+                    database.exec("UPDATE messages SET routing=json_remove(routing,'$.config.reasoningEffort') WHERE id=?", {id});
+                    message.routing["config"].erase("reasoningEffort");
+                    conversationTurns.deferConversation(id, clock());
+                } else
+                    conversationTurns.finishTurn(message, modelFailureReply(error.code, ja), nullptr, ConversationReplyRoute::error);
             }
         }
         transaction.commit();
@@ -1080,30 +1050,6 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                     transaction.commit();
                     return;
                 }
-                auto repair = database.query(R"SQL(
-SELECT f.repair_attempt_id, t.reserved_attempt IS f.repair_attempt_id, f.reason,
-       EXISTS (SELECT 1 FROM conversation_retries r WHERE r.message_id=f.message_id)
-FROM conversation_model_failures f JOIN conversation_turns t USING(message_id)
-WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
-)SQL",
-                                             {id, step});
-                std::string feedback;
-                if (repair.next()) {
-                    if (!repair.number(1) && !repair.number(3)) {
-                        // A previous worker claimed the repair, but no result survived.
-                        database.exec("INSERT INTO conversation_model_failures(attempt_id,message_id,step,reason) VALUES(?,?,?,?)",
-                                      {repair.number(0), id, step, "repair_interrupted"});
-                        conversationTurns.finishTurn(message, modelFailureReply(ModelErrorCode::inference_failed, ja), nullptr,
-                                                     ConversationReplyRoute::error);
-                        transaction.commit();
-                        return;
-                    }
-                    feedback = "The previous model response was rejected before executing any of its tools. "
-                               "Reason: " +
-                               repair.string(2) +
-                               ". Return offered tools with valid arguments. "
-                               "Reply only after you have seen the results it describes.";
-                }
                 auto [offered, machines, followupStatus] = available();
                 std::string learningRunId;
                 if (const auto woken = conversationTurns.wakeTask(message); woken && memoryStorage.canLearnFrom(*woken))
@@ -1135,7 +1081,6 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                          .history = context.at("history"),
                          .notes = std::move(botNotes),
                          .tools = std::move(offered),
-                         .feedback = std::move(feedback),
                          .config = message.routing.at("config"),
                          .images = std::move(images),
                          .learningRunId = learningRunId,
@@ -1156,9 +1101,8 @@ WHERE f.message_id=? AND f.step=? AND f.repair_attempt_id IS NOT NULL
                         transaction.commit();
                         return;
                     }
-                    auto& attempt = checkpoint.attempt;
-                    attempt = modelCalls.takeReservedConversationCall(id);
-                    if (!attempt) attempt = modelCalls.recordAttempt(modelCalls.messageModelScope(id), "conversation_turn", id);
+                    const auto attempt = checkpoint.attempt =
+                        modelCalls.recordAttempt(modelCalls.messageModelScope(id), "conversation_turn", id);
                     database.exec("INSERT INTO conversation_steps(message_id,step,attempt_id) VALUES(?,?,?)"
                                   " ON CONFLICT(message_id,step) DO UPDATE SET attempt_id=excluded.attempt_id",
                                   {id, step, attempt});

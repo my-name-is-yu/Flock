@@ -8,7 +8,6 @@ VALUES
     ('index', 'channel_delivery_due', 'channel_deliveries', 'CREATE INDEX channel_delivery_due ON channel_deliveries(next_attempt) WHERE state IN (''pending'',''unknown'')'),
     ('index', 'channel_messages_scope', 'channel_messages', 'CREATE INDEX channel_messages_scope ON channel_messages(scope_key,message_id DESC)'),
     ('index', 'compactions_bot', 'conversation_compactions', 'CREATE INDEX compactions_bot ON conversation_compactions(bot_id,id DESC)'),
-    ('index', 'conversation_model_repairs', 'conversation_model_failures', 'CREATE UNIQUE INDEX conversation_model_repairs ON conversation_model_failures(message_id) WHERE repair_attempt_id IS NOT NULL'),
     ('index', 'conversation_turns_running', 'conversation_turns', 'CREATE INDEX conversation_turns_running ON conversation_turns(message_id) WHERE status=''running'''),
     ('index', 'fulfilled_secret', 'protected_inputs', 'CREATE UNIQUE INDEX fulfilled_secret ON protected_inputs(name) WHERE status=''fulfilled'''),
     ('index', 'git_events_repo', 'git_webhook_events', 'CREATE INDEX git_events_repo ON git_webhook_events(host,repo)'),
@@ -53,7 +52,6 @@ VALUES
     ('index', 'sqlite_autoindex_channel_messages_1', 'channel_messages', NULL),
     ('index', 'sqlite_autoindex_channel_notices_1', 'channel_notices', NULL),
     ('index', 'sqlite_autoindex_conversation_expansion_cursors_1', 'conversation_expansion_cursors', NULL),
-    ('index', 'sqlite_autoindex_conversation_model_failures_1', 'conversation_model_failures', NULL),
     ('index', 'sqlite_autoindex_conversation_steps_1', 'conversation_steps', NULL),
     ('index', 'sqlite_autoindex_conversation_turns_1', 'conversation_turns', NULL),
     ('index', 'sqlite_autoindex_deleted_bots_1', 'deleted_bots', NULL),
@@ -152,8 +150,7 @@ VALUES
   attempt_id INTEGER PRIMARY KEY REFERENCES model_attempts(id),
   message_id INTEGER NOT NULL REFERENCES conversation_turns(message_id),
   step INTEGER NOT NULL,
-  reason TEXT NOT NULL,
-  repair_attempt_id INTEGER UNIQUE REFERENCES model_attempts(id) ON DELETE SET NULL)'),
+  reason TEXT NOT NULL)'),
     ('table', 'conversation_retries', 'conversation_retries', 'CREATE TABLE conversation_retries(
   message_id INTEGER PRIMARY KEY REFERENCES conversation_turns(message_id),
   failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 7),
@@ -166,7 +163,6 @@ VALUES
     ('table', 'conversation_turns', 'conversation_turns', 'CREATE TABLE conversation_turns(
   message_id INTEGER PRIMARY KEY REFERENCES messages(id),
   status TEXT NOT NULL CHECK(status IN (''running'',''policy_waiting'',''done'')),
-  reserved_attempt INTEGER,
   reply_id INTEGER UNIQUE REFERENCES journal(id),
   silent INTEGER NOT NULL DEFAULT 0 CHECK(silent IN (0,1)))'),
     ('table', 'deleted_bots', 'deleted_bots', 'CREATE TABLE deleted_bots(bot TEXT PRIMARY KEY)'),

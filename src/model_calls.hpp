@@ -23,7 +23,6 @@ class ToolHistoryCache;
 }
 
 bool modelArgumentsContainProtected(const SecretRedactor&, std::string_view tool, const Json& args);
-bool repairableModelOutput(ModelErrorCode);
 
 struct ModelCall : Decision {
     std::string rejection;
@@ -42,8 +41,6 @@ public:
     std::string messageModelScope(Id messageId) const;
     Id recordAttempt(std::string_view scope, std::string_view purpose, Id messageId);
     void recordBotTool(std::string_view scope, Id messageId);
-    Id takeReservedConversationCall(Id messageId);
-    void releaseModelCall(Id attempt);
     // Whether a call's arguments are checked against the shared redactor rather than the Bot's own.
     static bool usesSharedRedactor(std::string_view tool, const Json& args, bool gitNotification);
     SecretRedactor modelCallRedactor(std::string_view bot, std::string_view tool, const Json& args, bool gitNotification) const;

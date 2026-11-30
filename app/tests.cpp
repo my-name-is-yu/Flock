@@ -415,7 +415,6 @@ void responseContract() {
         Json::array({{{"text", "Older turn"}}}),
         {"New SOUL", "Current MEMORY"},
         {"reply", "start_task", "complete_task", "cancel_task"},
-        "Still missing a report",
         {{"modelProvider", "chatgpt"}, {"model", "fixture-slug"}, {"secret", "must-stay-local"}},
     };
     const auto request = responseRequest(input);
@@ -445,7 +444,7 @@ void responseContract() {
                                                                                         {"memory", input.notes.memory},
                                                                                         {"history", input.history},
                                                                                         {"task", input.task},
-                                                                                        {"feedback", input.feedback},
+                                                                                       
                                                                                         {"event", input.event}},
           "model context content or order changed");
     std::ranges::reverse(input.tools);
@@ -569,8 +568,9 @@ void responseContract() {
         return Json::array(
             {{{"type", "function_call"}, {"name", tool}, {"namespace", "flock"}, {"status", "completed"}, {"arguments", args.dump()}}});
     };
-    rejects<ModelError>([&] { responseDecision(modelCall("start_task", {{"request", "Start work"}, {"reason", "Extra"}}), turn); },
-                        "Conversation routing accepted an undeclared rationale");
+    const auto rejected = [](const Json& output, const Json& request) { return responseDecision(output, request).rejections.contains(0); };
+    check(rejected(modelCall("start_task", {{"request", "Start work"}, {"reason", "Extra"}}), turn),
+          "Conversation routing accepted an undeclared rationale");
     const Json searchArgs{{"query", "staging"}, {"project", "Release"}, {"fromTime", "2026-11-21T00:00:00Z"}, {"limit", 2}};
     const Json eventArgs{{"sessionRef", "opaque-session"}, {"operation", "get_attachment"}, {"attachmentRef", "opaque-attachment"}};
     check(responseDecision(modelCall("flock_session_search", searchArgs), turn).calls.at(0).args.at("project") == "Release" &&
@@ -602,8 +602,7 @@ void responseContract() {
     rejects<ModelError>([&] { responseDecision(mixedCalls, batchRequest); }, "Oversized batch was accepted");
     auto spoofed = eventArgs;
     spoofed["botId"] = "someone-else";
-    rejects<ModelError>([&] { responseDecision(modelCall("flock_session_events", spoofed), turn); },
-                        "model Session calls can override the authenticated Bot");
+    check(rejected(modelCall("flock_session_events", spoofed), turn), "model Session calls can override the authenticated Bot");
     const auto& turnPrompt = turn.at("instructions").get_ref<const std::string&>();
     check(turnPrompt.find("You are a Flock Bot talking with your user") != std::string::npos &&
               turnPrompt.find("SOUL (soul) and MEMORY (memory)") != std::string::npos &&
@@ -668,9 +667,8 @@ void responseContract() {
           "Completion did not round-trip optional learnings with a schema independent of the verified Run");
     check(responseDecision(modelCall("complete_task", {{"report", "Done"}, {"taskId", 3}}), completeRequest).calls.at(0).reason.empty(),
           "Completion without a reason was rejected");
-    rejects<ModelError>(
-        [&] { responseDecision(modelCall("complete_task", {{"report", "Done"}, {"taskId", 3}, {"reason", " \t"}}), completeRequest); },
-                        "Completion with a blank reason was accepted");
+    check(rejected(modelCall("complete_task", {{"report", "Done"}, {"taskId", 3}, {"reason", " \t"}}), completeRequest),
+          "Completion with a blank reason was accepted");
     for (const auto* key : {"namespace", "status"}) {
         auto incomplete = call;
         incomplete.erase(key);
@@ -678,7 +676,7 @@ void responseContract() {
         incomplete[key] = nullptr;
         rejects<ModelError>([&] { responseDecision(Json::array({incomplete}), completeRequest); }, "null provider qualifier");
     }
-    rejects<ModelError>([&] { responseDecision(Json::array({call}), batchRequest); }, "state-invalid tool accepted");
+    check(rejected(Json::array({call}), batchRequest), "state-invalid tool accepted");
     rejects<ModelError>([&] { responseDecision(Json::array(), completeRequest); }, "missing tool accepted");
 }
 
@@ -687,7 +685,7 @@ void oversizedRequestStopsBeforeAccessingCredentials() {
     const auto credentials = temp.path / "credentials";
     ChatGPTModel model(credentials);
     const ModelInput input{
-        Json::object(), {{"kind", "conversation_turn"}, {"text", std::string(1'250'000, '\x01')}}, Json::array(), {}, {"reply"}, {},
+        Json::object(), {{"kind", "conversation_turn"}, {"text", std::string(1'250'000, '\x01')}}, Json::array(), {}, {"reply"},
         botConfig()};
     rejects<ModelError>([&] { model.decide(input); }, "Oversized escaped request reached the transport");
     check(!std::filesystem::exists(credentials), "An oversized request accessed the credentials");
@@ -698,7 +696,7 @@ void missingChatGPTSignInIsTyped() {
     ChatGPTModel model(temp.path / "credentials");
     auto config = botConfig();
     config["modelProvider"] = "chatgpt";
-    const ModelInput input{Json::object(), {{"kind", "conversation_turn"}, {"text", "Check the release"}}, Json::array(), {}, {"reply"}, {},
+    const ModelInput input{Json::object(), {{"kind", "conversation_turn"}, {"text", "Check the release"}}, Json::array(), {}, {"reply"},
                            config};
     try {
         model.decide(input);
@@ -1217,7 +1215,6 @@ void newBotUsesAvailableCatalogDefault() {
             Json::array(),
             {},
             {"reply"},
-            "",
             firstMessage.config,
         };
         return responseRequest(firstConversation);

@@ -30,7 +30,6 @@ struct ModelInput {
     BotNotes notes;
     // The tools this turn may call.
     std::vector<std::string> tools;
-    std::string feedback;
     Json config = Json::object(); // Adapter settings only. Never serialize into the prompt.
     std::vector<ModelImage> images{};
     std::string learningRunId{};

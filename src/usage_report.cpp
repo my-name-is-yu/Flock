@@ -25,7 +25,7 @@ struct Request {
     bool running = false, waiting = false;
     Id turns = 0, modelCalls = 0, botToolUnits = 0, usageMissing = 0;
     Id inputTokens = 0, cachedInputTokens = 0, outputTokens = 0, modelWallMs = 0;
-    Id toolCalls = 0, modelFailures = 0, repairs = 0;
+    Id toolCalls = 0, modelFailures = 0;
     Id tasks = 0, taskRuns = 0, sessionMessageRuns = 0, skippedSessionWakes = 0;
 };
 
@@ -142,13 +142,10 @@ WHERE decision IS NOT NULL GROUP BY message_id
     while (steps.next())
         if (auto* request = requestFor(steps.number(0))) request->toolCalls += steps.number(1);
     auto failures = database_.query(R"SQL(
-SELECT message_id,count(*),count(repair_attempt_id) FROM conversation_model_failures GROUP BY message_id
+SELECT message_id,count(*) FROM conversation_model_failures GROUP BY message_id
 )SQL");
     while (failures.next())
-        if (auto* request = requestFor(failures.number(0))) {
-            request->modelFailures += failures.number(1);
-            request->repairs += failures.number(2);
-        }
+        if (auto* request = requestFor(failures.number(0))) request->modelFailures += failures.number(1);
     auto replies = database_.query(R"SQL(
 SELECT reply_to_message_id,max(time) FROM journal
 WHERE kind='conversation_reply' AND reply_to_message_id IS NOT NULL GROUP BY reply_to_message_id
@@ -203,7 +200,6 @@ WHERE t.source_message_id IS NOT NULL ORDER BY r.rowid
                     {"turns", request.turns},
                     {"modelCalls", request.modelCalls},
                     {"modelFailures", request.modelFailures},
-                    {"repairs", request.repairs},
                     {"toolCalls", request.toolCalls},
                     {"botToolUnits", request.botToolUnits},
                     {"tokens",
@@ -221,7 +217,6 @@ WHERE t.source_message_id IS NOT NULL ORDER BY r.rowid
         for (const auto& [name, value] : std::initializer_list<std::pair<const char*, Id>>{
                  {"turns", request.turns},
                  {"modelCalls", request.modelCalls},
-                 {"repairs", request.repairs},
                  {"toolCalls", request.toolCalls},
                  {"botToolUnits", request.botToolUnits},
                  {"t3Runs", request.taskRuns + request.sessionMessageRuns},
@@ -236,7 +231,7 @@ WHERE t.source_message_id IS NOT NULL ORDER BY r.rowid
         if (!completion.is_null()) metrics["completionSeconds"].push_back(completion.get<Id>());
     }
     Json summary = {{"requests", requests.size()}, {"bySource", bySource}};
-    for (const auto* name : {"turns", "modelCalls", "repairs", "toolCalls", "botToolUnits", "inputTokens", "cachedInputTokens",
+    for (const auto* name : {"turns", "modelCalls", "toolCalls", "botToolUnits", "inputTokens", "cachedInputTokens",
                              "outputTokens", "modelWallMs", "t3Runs", "skippedSessionWakes", "completionSeconds"})
         summary[name] = distribution(metrics[name]);
     summary["unattributedModelCalls"] = unattributedAttempts;

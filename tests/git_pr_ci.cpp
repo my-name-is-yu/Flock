@@ -1148,7 +1148,6 @@ void schemas() {
                      .history = Json::array(),
                      .notes = {},
                      .tools = gitTools(),
-                     .feedback = {},
                      .config = intake().config};
     const auto request = app::responseRequest(input);
     const auto functions = request.at("tools").at(0).at("tools");
@@ -1192,13 +1191,7 @@ void schemas() {
     check(read.args == list && read.reason.empty(), "reasonless issue listing did not decode");
 
     const Json create{{"host", hostName}, {"repo", repoName}, {"action", "create"}, {"title", "Follow-up"}, {"taskId", 1}};
-    bool rejected = false;
-    try {
-        decodeCall(request, "git_manage_issue", create);
-    } catch (const ModelError& error) {
-        rejected = error.code == ModelErrorCode::invalid_tool_arguments;
-    }
-    check(rejected, "issue creation decoded without a required rationale");
+    check(decodeCall(request, "git_manage_issue", create).rejections.contains(0), "issue creation decoded without a required rationale");
     auto withReason = create;
     withReason["reason"] = fixtureReason;
     const auto write = decodeCall(request, "git_manage_issue", withReason).calls.at(0);
