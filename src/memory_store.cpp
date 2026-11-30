@@ -266,13 +266,15 @@ Json MemoryStorage::accessMemory(std::string_view bot, const Person& actor, std:
         const auto before = !revision && args.contains("before") ? requiredInteger(args, "before") : 0;
         auto revisions = database_.query(R"SQL(
 SELECT r.id,r.version,r.base_version,r.author,r.diff_summary,r.created_at,r.reverted_from,r.source,
-       learned.data,json_extract(completed.data,'$.source'),
+       learned.data,CASE WHEN report.id IS NOT NULL THEN json_object('environmentId',json_extract(report.data,'$.environmentId'),
+         'threadId',json_extract(report.data,'$.threadId'),'runId',json_extract(report.data,'$.runId'),
+         'link',json_extract(report.data,'$.link')) END,
        CASE WHEN ?2<>0 THEN r.previous_content END,CASE WHEN ?2<>0 THEN r.new_content END
 FROM memory_revisions r
 LEFT JOIN journal learned ON learned.task_id=json_extract(r.source,'$.taskId') AND learned.kind='memory_learned'
   AND json_extract(learned.data,'$.revisionId')=r.id
-LEFT JOIN journal completed ON completed.id=json_extract(learned.data,'$.completionEventId')
-  AND completed.task_id=learned.task_id AND completed.kind='completed'
+LEFT JOIN journal report ON report.id=json_extract(learned.data,'$.reportEventId')
+  AND report.task_id=learned.task_id AND report.kind='report'
 WHERE r.doc_key=?1 AND (?2=0 OR r.id=?2) AND (?3=0 OR r.id<?3)
 ORDER BY r.id DESC LIMIT 21
 )SQL",
