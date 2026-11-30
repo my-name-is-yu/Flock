@@ -56,6 +56,7 @@ constexpr std::pair<Action, std::string_view> actions[] = {
     {Action::automation_change, "automation.change"},
     {Action::email_send, "email.send"},
     {Action::destructive_write, "data.destructive_write"},
+    {Action::installation_settings, "installation.settings"},
 };
 
 bool validIdentifier(std::string_view id) {
@@ -85,6 +86,7 @@ bool supervisedCategory(Action action) {
     case Action::bot_settings:
     case Action::automation_change:
     case Action::destructive_write:
+    case Action::installation_settings:
     case Action::secret_use:
     case Action::mcp_invoke: return true;
     default: return false;

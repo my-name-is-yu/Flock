@@ -94,6 +94,8 @@ private:
                                         const BotTools&, const ConversationCallContext&);
     CallOutcome executeBotSetup(const conversation::Message&, int step, const Decision&, std::string_view key,
                                 const ConversationCallContext&, const Decision* reply = nullptr);
+    CallOutcome executeInstallationSettings(const conversation::Message&, int step, const Decision&, std::string_view key,
+                                            const ConversationCallContext&);
     CallOutcome executeConversationBotChange(const conversation::Message&, int step, const Decision&, std::string_view key,
                                              const ConversationCallContext&);
     CallOutcome executeMessageBot(const conversation::Message&, int step, const Decision&, const ConversationCallContext&);

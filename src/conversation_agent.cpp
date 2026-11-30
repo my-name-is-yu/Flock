@@ -189,7 +189,8 @@ bool conversation::allowsTurnTool(const Message& message, std::string_view tool)
     constexpr std::string_view personTools[]{botSetupTool,         "request_bot_change",   "write_memory",    "revert_memory_edit",
                                              "read_memory",        "memory_history",       "request_secret_input", "list_secrets",
                                              "compact_conversation", "create_schedule",    "list_schedules",  "remove_schedule",
-                                             "create_reminder",    "create_trigger",       "workspace_write_file", "mcp_call_tool"};
+                                             "create_reminder",    "create_trigger",       "workspace_write_file", "mcp_call_tool",
+                                             installationSettingsTool};
     if (std::ranges::find(personTools, tool) != std::ranges::end(personTools)) return false;
     // Direct Bot messages already have a smaller tool set than Session participants.
     return !message.routing.contains("botMessage") || (!isBotTool(tool) && std::ranges::find(webTools, tool) == webTools.end());
@@ -880,8 +881,13 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         if (channel) std::erase_if(tools, [](const auto& tool) { return tool == "compact_conversation" || tool == "expand_context"; });
     }
     if (web) tools.insert(tools.end(), botToolNames().begin(), botToolNames().end());
-    if (botSetup && (message.principalSource == PrincipalSource::web || message.principalSource == PrincipalSource::trusted))
-        tools.emplace_back(botSetupTool);
+    const bool person = message.principalSource == PrincipalSource::web || message.principalSource == PrincipalSource::trusted;
+    if (botSetup && person) tools.emplace_back(botSetupTool);
+    if (botSetup.changeInstallation && web && person && [&] {
+            std::lock_guard lock(database.mutex);
+            return permissions.allows(conversationMessages.actor(message), Action::rules_manage, "installation");
+        }())
+        tools.emplace_back(installationSettingsTool);
     if (!message.channelScope.empty()) tools.insert(tools.end(), channelTools.begin(), channelTools.end());
     // One list per conversation surface, so the tools sent stay the same from turn to turn.
     // Each tool checks at execution whether it applies to this turn.

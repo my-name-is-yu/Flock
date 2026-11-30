@@ -14,8 +14,10 @@ struct TaskData;
 
 class BotSetupStorage {
 public:
-    BotSetupStorage(Store& store, Database& database, const SecretStorage& secrets, SaveBotSetup save, std::function<Json()> catalog)
-        : store(store), database(database), secrets(secrets), save(std::move(save)), loadCatalog(std::move(catalog)) {}
+    BotSetupStorage(Store& store, Database& database, const SecretStorage& secrets, SaveBotSetup save, std::function<Json()> catalog,
+                    ChangeInstallationSettings installation)
+        : store(store), database(database), secrets(secrets), save(std::move(save)), loadCatalog(std::move(catalog)),
+          changeInstallation(std::move(installation)) {}
 
     explicit operator bool() const { return bool(save); }
     void validate(std::string_view bot, const Json& patch) const;
@@ -31,5 +33,7 @@ private:
     const SecretStorage& secrets;
     SaveBotSetup save;
     std::function<Json()> loadCatalog;
+public:
+    const ChangeInstallationSettings changeInstallation;
 };
 }
