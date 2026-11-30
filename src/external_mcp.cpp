@@ -169,7 +169,14 @@ Json ExternalMcp::status(const ExternalMcpConnection& connection, Id taskId) con
     for (const auto& item : task.sessions)
         if (task.open() && item.status == TaskSessionStatus::question && item.question) {
             std::string text;
-            for (const auto& field : item.question->fields) text += (text.empty() ? "" : "\n") + field.prompt;
+            for (const auto& field : item.question->fields) {
+                text += (text.empty() ? "" : "\n") + field.prompt;
+                for (const auto& option : field.options) {
+                    text += "\n- " + option.label;
+                    if (!option.description.empty()) text += ": " + option.description;
+                }
+                if (!field.options.empty() && field.freeform) text += "\n- Or answer in your own words.";
+            }
             data["question"] = {{"text", publicText(text)}};
         }
     // Before any Session asks, the Bot may ask the client itself: its latest reply to the client's latest message about this task.

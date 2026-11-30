@@ -2166,6 +2166,23 @@ void uncertainLaunchesRecoverWhileTheTaskIsOpen() {
     check(f.t3.sent.size() == 1, "recovering the launch sent the work again");
 }
 
+void unconfirmedSendsKeepTheTaskOpen() {
+    Fixture f;
+    f.t3.loseNextSend = true;
+    f.t3.deliveryVisible = false;
+    f.script("Measure the build", {start()});
+    f.receive("lost-launch", "Measure the build");
+    const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
+    f.script("Wrap it up", {[&](const ModelInput&) {
+                 return Decision{"complete_task", {{"taskId", id}, {"report", "Done"}}, {}};
+             }});
+    f.receive("early-complete", "Wrap it up");
+    const auto result = f.lastTurn().at(0).at("result");
+    check(result.at("ok") == false && field(result, "error").find("confirming a send") != std::string::npos &&
+              f.task(id)["state"] == "open",
+          "the task completed while T3 might still be running its unconfirmed launch");
+}
+
 int main() {
     const std::pair<const char*, void (*)()> tests[]{
         {"queuedFollowupKeepsTheActiveRunAnswerable", [] { queuedFollowupKeepsTheActiveRunAnswerable(); }},
@@ -2174,6 +2191,7 @@ int main() {
         {"automatedTasksAnswerTheirOwnQuestions", [] { automatedTasksAnswerTheirOwnQuestions(); }},
         {"pausedUncertainAnswersReconcileWithTheirAnswer", [] { pausedUncertainAnswersReconcileWithTheirAnswer(); }},
         {"uncertainLaunchesRecoverWhileTheTaskIsOpen", [] { uncertainLaunchesRecoverWhileTheTaskIsOpen(); }},
+        {"unconfirmedSendsKeepTheTaskOpen", [] { unconfirmedSendsKeepTheTaskOpen(); }},
         {"commitTasksRequireTheCheckedCommit", [] { commitTasksRequireTheCheckedCommit(); }},
         {"externalClientsSeeTheBotsClarification", [] { externalClientsSeeTheBotsClarification(); }},
         {"pauseCancelsOpenWorkAcrossRestart", [] { pauseCancelsOpenWorkAcrossRestart(); }},

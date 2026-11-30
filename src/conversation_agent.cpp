@@ -586,8 +586,9 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
             const auto woken = conversationTurns.wakeTask(message);
             if (!woken || woken->id != task.id) throw ToolError("This action needs a message from the person");
         }
-        if (task.running())
-            throw ToolError("A Session is still working on this task. Wait for its report, or cancel the task.",
+        if (task.running() || taskRecords.unconfirmedSends(task.id))
+            throw ToolError("A Session is still working on this task, or Flock is still confirming a send with T3. Wait for its report, "
+                            "or cancel the task.",
                             {{"taskId", task.id}, {"current", conversationTurns.taskView(task, false)}});
         const auto learnings = args.find("learnings");
         const auto source = taskRecords.latestReport(task.id);

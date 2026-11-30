@@ -291,8 +291,9 @@ void roundTrip() {
 
     const auto waiting = client.success(statusTool, task);
     check(waiting.at("status") == "waiting" && waiting.at("result").is_null() &&
-              waiting.at("question").at("text") == "利用者向けの変更だけを載せますか？",
-          "The pending Session question was lost");
+              waiting.at("question").at("text") ==
+                  "利用者向けの変更だけを載せますか？\n- 利用者向けのみ\n- すべて\n- Or answer in your own words.",
+          "The pending Session question or its choices were lost");
     const Json answer{{"taskId", taskId}, {"text", multilingualText(8000)}};
     second.denied(statusTool, task, "A different connection read the pending question");
     second.denied(answerTool, answer, "A different connection answered the pending question");

@@ -372,4 +372,12 @@ std::optional<TaskReport> TaskRecords::latestReport(Id task, Id session) const {
     if (!row.next()) return std::nullopt;
     return decodeTaskReport(row.number(0), row.json(1));
 }
+
+bool TaskRecords::unconfirmedSends(Id task) const {
+    return database
+        .query("SELECT 1 FROM session_message_sends s JOIN task_sessions ts ON ts.id=s.task_session_id "
+               "WHERE ts.task_id=? AND s.interrupt_at IS NULL LIMIT 1",
+               {task})
+        .next();
+}
 }

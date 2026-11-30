@@ -155,7 +155,9 @@ Json GitStorage::applyGitTaskDecision(const conversation::Message& message, cons
     if (!gitNotificationCanComplete(message)) throw ToolError("This notification does not confirm a pull request closed or merged");
     const auto& args = decision.args;
     if (!args.contains("report")) throw ToolError("Provide a report");
-    if (task.running()) throw ToolError("A Session is still working on this task. Wait for its report, or cancel the task.");
+    if (task.running() || taskRecords.unconfirmedSends(task.id))
+        throw ToolError("A Session is still working on this task, or Flock is still confirming a send with T3. Wait for its report, "
+                        "or cancel the task.");
     taskRecords.complete(task, text(args, "report", limits::session_prompt::maxDecisionTextBytes, true));
     return {{"ok", true}, {"taskId", task.id}, {"effect", taskStateName(task.state)}};
 }
