@@ -290,6 +290,7 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
             return Json::array();
         }
     };
+    unsigned boundPort = 0;
     for (bool reload = true; reload && !stopRequested;) {
         // A saved setting rebuilds the running Flock instead of waiting for a restart.
         RuntimeOptions options;
@@ -426,11 +427,13 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
         std::unique_ptr<WebServer> server, remoteServer;
         if (web) {
             callbacks.githubWebhookSecret = connections.githubWebhookSecret();
-            const auto firstPort = system.startupPort(savedPort);
-            const auto onBound = [&](unsigned boundPort) {
-                rebindT3Port(store, boundPort);
-                system.listenerStarted(boundPort);
-                t3Setup.listeningOn(boundPort);
+            // An automatic port stays where it is when other settings rebuild Flock.
+            const auto firstPort = system.startupPort(savedPort) ? system.startupPort(savedPort) : boundPort;
+            const auto onBound = [&](unsigned bound) {
+                boundPort = bound;
+                rebindT3Port(store, bound);
+                system.listenerStarted(bound);
+                t3Setup.listeningOn(bound);
             };
             try {
                 server = startWeb(store, firstPort, callbacks, onBound);

@@ -123,6 +123,31 @@ function buildForm(fields, label, commit, actions = []) {
   return form;
 }
 
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Follows Flock to its new port once this one has stopped serving. If the new port could not be used, Flock comes back here.
+async function movedTo(port) {
+  const moved = new URL(location.href);
+  moved.port = String(port);
+  let goneSince = 0;
+  for (const deadline = Date.now() + 15000; Date.now() < deadline; await pause(300)) {
+    try {
+      await fetch('/api/settings/installation', {signal: AbortSignal.timeout(1000)});
+      if (goneSince) return false;
+      continue;
+    } catch {
+      goneSince ||= Date.now();
+    }
+    if (Date.now() - goneSince < 1000) continue;
+    try {
+      await fetch(new URL('/', moved), {mode: 'no-cors', signal: AbortSignal.timeout(1000)});
+      location.assign(moved.href);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
 async function saveInstallation(section, payload, note = 'Saved.') {
   const response = await postSettings('installation/' + section, payload);
   const data = await response.json().catch(() => ({}));
@@ -130,12 +155,7 @@ async function saveInstallation(section, payload, note = 'Saved.') {
   if (note) setSettingsStatus($('status'), note);
   // Flock applies the change right away and serves again on the saved port.
   const port = section === 'system' && 'port' in payload ? data.next?.port : null;
-  if (port && String(port) !== location.port) {
-    const moved = new URL(location.href);
-    moved.port = String(port);
-    setTimeout(() => location.assign(moved.href), 1000);
-    return data;
-  }
+  if (port && String(port) !== location.port && await movedTo(port)) return data;
   for (let attempt = 0; ; ++attempt) {
     try {
       await loadInstallation();
@@ -145,7 +165,7 @@ async function saveInstallation(section, payload, note = 'Saved.') {
         setSettingsStatus($('status'), 'Saved. Reload to see the current settings.');
         break;
       }
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await pause(300);
     }
   }
   return data;

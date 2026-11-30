@@ -50,7 +50,7 @@ try {
 
   await change({ port: nextPort, remoteAddress: 'localhost' },409);
   assert.deepEqual(await read(),initial,'Invalid settings must not be applied in part');
-  const apply = (patch) => daemon.reloadAfter(() => change(patch));
+  const apply = (patch) => { console.error('apply', JSON.stringify(patch)); return daemon.reloadAfter(() => change(patch)); };
   await apply({ port: nextPort });
   assert.deepEqual(await read(),{
     active: initial.active,
@@ -72,7 +72,8 @@ try {
   const automatic = await read();
   assert.deepEqual(automatic.pending,{ port: false, remoteAddress: false },'Returning to an automatic port did not apply');
   assert.equal(automatic.saved.port,null);
-  await apply({ port: applied.saved.port });
+  assert.equal(automatic.active.port,applied.active.port,'An automatic port moved Flock without need');
+  await change({ port: applied.saved.port });
   assert.deepEqual(await read(),applied);
   for (const address of ['127.0.0.1','mini tailnet','']) await change({ remoteAddress: address },409);
   await apply({ remoteAddress: 'mini.example.ts.net' });
