@@ -130,7 +130,7 @@ async function movedTo(port) {
   const moved = new URL(location.href);
   moved.port = String(port);
   let goneSince = 0;
-  for (const deadline = Date.now() + 15000; Date.now() < deadline; await pause(300)) {
+  for (const deadline = Date.now() + 180000; Date.now() < deadline; await pause(300)) {
     try {
       await fetch('/api/settings/installation', {signal: AbortSignal.timeout(1000)});
       if (goneSince) return false;

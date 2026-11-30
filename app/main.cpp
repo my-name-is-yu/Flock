@@ -343,7 +343,8 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
             skillsChanged = true;
         };
         options.reconcileBotCreation = [&](const BotChange& change) { return bots.reconcileCreation(change); };
-        Runtime runtime(store, *model, *t3, soul, options);
+        std::optional<Runtime> runtime;
+        runtime.emplace(store, *model, *t3, soul, options);
         bots.syncSchedules(store, options.clock(), reportSchedule);
         WebCallbacks callbacks{
             [&] { return activeBotCards(store, bots.cards()); },
@@ -462,10 +463,12 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
 
         while (!stopRequested && !reloadRequested) {
             if (skillsChanged.exchange(false)) syncBotSkills();
-            runtime.tickConcurrent();
+            runtime->tickConcurrent();
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
         }
-        runtime.requestStop();
+        // Finish the running work while the Web listener still serves, then rebuild.
+        runtime->requestStop();
+        runtime.reset();
         reload = reloadRequested;
     }
 }
