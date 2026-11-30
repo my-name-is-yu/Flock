@@ -152,7 +152,7 @@ void SessionMessageStorage::reconcilePausedSessionSends(T3& t3, std::stop_token 
         auto rows = database.query(R"SQL(
 SELECT s.message_id,m.bot_id,s.environment,s.thread,s.gateway_environment,s.action,s.instruction,
        coalesce(json_array_length(step.effect,'$.attachments'),0),s.tool,s.project,coalesce(s.task_session_id,0),
-       coalesce(ts.task_id,0),coalesce(s.step,-1),m.routing
+       coalesce(ts.task_id,0),coalesce(s.step,-1),m.routing,coalesce(s.answer,'')
 FROM session_message_sends s JOIN messages m ON m.id=s.message_id
 LEFT JOIN conversation_steps step ON step.message_id=s.message_id AND step.step=s.step
 LEFT JOIN task_sessions ts ON ts.id=s.task_session_id
@@ -172,6 +172,13 @@ WHERE s.interrupt_at<=? ORDER BY s.interrupt_at,s.rowid LIMIT 20
             command.attachmentCount = rows.number(7);
             command.projectId = rows.string(9);
             command.config = rows.json(13).value("config", Json::object());
+            if (const auto answer = rows.string(14); !answer.empty()) {
+                const auto saved = Json::parse(answer);
+                command.target.runId = saved.value("runId", "");
+                command.target.link = saved.value("link", "");
+                command.questionId = saved.value("questionId", "");
+                command.answers = saved.value("answers", Json::object());
+            }
             TaskSendRecord task{command.actionId, command.ownerBotId, rows.number(0), rows.number(11), rows.number(10),
                                 static_cast<int>(rows.number(12)), command.attachmentCount > 0};
             pending.push_back({rows.number(0), std::move(command), std::move(task)});

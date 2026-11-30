@@ -556,11 +556,19 @@ std::optional<CallOutcome> TaskSends::start(Send& send) {
             taskRecords.saveSession(task.id, *session);
         }
         database.exec(R"SQL(
-INSERT INTO session_message_sends(action,message_id,environment,thread,gateway_environment,instruction,step,tool,project,task_session_id)
-VALUES(?,?,?,?,?,?,?,?,?,?)
+INSERT INTO session_message_sends(action,message_id,environment,thread,gateway_environment,instruction,step,tool,project,task_session_id,
+  answer)
+VALUES(?,?,?,?,?,?,?,?,?,?,?)
 )SQL",
                       {target.requestId, message.id, command.environmentId, command.target.threadId, command.gatewayEnvironmentId,
-                       command.instruction, send.step, commandToolName(command.tool), command.projectId, target.sessionId});
+                       command.instruction, send.step, commandToolName(command.tool), command.projectId, target.sessionId,
+                       command.tool != CommandTool::answer_session_question
+                           ? Json(nullptr)
+                           : Json(Json{{"runId", command.target.runId},
+                                       {"link", command.target.link},
+                                       {"questionId", command.questionId},
+                                       {"answers", command.answers}}
+                                      .dump())});
         sends.push_back({{"requestId", target.requestId}, {"sessionId", target.sessionId}});
     }
     Json effect{{"kind", "task_send"}, {"sendState", "sending"}, {"taskId", send.taskId}, {"sends", std::move(sends)}};

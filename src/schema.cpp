@@ -323,7 +323,9 @@ CREATE TABLE session_message_sends(
   environment TEXT NOT NULL, thread TEXT NOT NULL, gateway_environment TEXT NOT NULL,
   instruction TEXT NOT NULL, interrupt_at INTEGER, step INTEGER,
   tool TEXT NOT NULL DEFAULT 'message_session', project TEXT NOT NULL DEFAULT '',
-  task_session_id INTEGER REFERENCES task_sessions(id));
+  task_session_id INTEGER REFERENCES task_sessions(id),
+  -- An answer's Run, link, question ID and values, so an uncertain answer can be reconciled.
+  answer TEXT);
 CREATE INDEX session_message_sends_by_message ON session_message_sends(message_id);
 CREATE INDEX session_message_sends_due ON session_message_sends(interrupt_at) WHERE interrupt_at IS NOT NULL;
 CREATE TABLE bot_pauses(bot TEXT PRIMARY KEY);

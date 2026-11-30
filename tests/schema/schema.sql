@@ -298,7 +298,9 @@ VALUES
   environment TEXT NOT NULL, thread TEXT NOT NULL, gateway_environment TEXT NOT NULL,
   instruction TEXT NOT NULL, interrupt_at INTEGER, step INTEGER,
   tool TEXT NOT NULL DEFAULT ''message_session'', project TEXT NOT NULL DEFAULT '''',
-  task_session_id INTEGER REFERENCES task_sessions(id))'),
+  task_session_id INTEGER REFERENCES task_sessions(id),
+  -- An answer''s Run, link, question ID and values, so an uncertain answer can be reconciled.
+  answer TEXT)'),
     ('table', 'session_message_waits', 'session_message_waits', 'CREATE TABLE session_message_waits(
   message_id INTEGER NOT NULL REFERENCES messages(id),
   bot TEXT NOT NULL, environment TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, title TEXT NOT NULL,

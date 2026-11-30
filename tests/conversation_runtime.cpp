@@ -2129,12 +2129,34 @@ void automatedTasksAnswerTheirOwnQuestions() {
           "the automated task's answer did not reach the Session");
 }
 
+void pausedUncertainAnswersReconcileWithTheirAnswer() {
+    Fixture f;
+    const auto id = f.startTask("Measure the build");
+    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
+    const auto run = f.runOf(id);
+    f.t3.loseNextSend = true;
+    f.t3.deliveryVisible = false;
+    f.model.onWake = [&](const ModelInput& input) -> Decision {
+        if (!input.event.at("turn").empty()) return {"no_reply", Json::object(), {}};
+        return {"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "alpha"}}}}, {}};
+    };
+    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Bot did not answer the Session");
+    BotLifecycle(*f.store).setBotPaused(localOwner, "alpha", true, [&] { return f.now; });
+    f.tick(2);
+    std::lock_guard lock(f.t3.stateMutex);
+    const auto answer = std::ranges::find(f.t3.reconciled, CommandTool::answer_session_question, &Command::tool);
+    check(answer != f.t3.reconciled.end() && answer->target.runId == run && !answer->questionId.empty() &&
+              answer->answers == Json{{"answer", "alpha"}},
+          "a paused uncertain answer was reconciled without its answer");
+}
+
 int main() {
     const std::pair<const char*, void (*)()> tests[]{
         {"queuedFollowupKeepsTheActiveRunAnswerable", [] { queuedFollowupKeepsTheActiveRunAnswerable(); }},
         {"reconnectingT3ResumesTaskObservation", [] { reconnectingT3ResumesTaskObservation(); }},
         {"uncertainAnswerLeavesTheQuestionAnswerable", [] { uncertainAnswerLeavesTheQuestionAnswerable(); }},
         {"automatedTasksAnswerTheirOwnQuestions", [] { automatedTasksAnswerTheirOwnQuestions(); }},
+        {"pausedUncertainAnswersReconcileWithTheirAnswer", [] { pausedUncertainAnswersReconcileWithTheirAnswer(); }},
         {"commitTasksRequireTheCheckedCommit", [] { commitTasksRequireTheCheckedCommit(); }},
         {"externalClientsSeeTheBotsClarification", [] { externalClientsSeeTheBotsClarification(); }},
         {"pauseCancelsOpenWorkAcrossRestart", [] { pauseCancelsOpenWorkAcrossRestart(); }},
