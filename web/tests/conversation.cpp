@@ -1292,10 +1292,12 @@ void conversationBotSetup(const std::filesystem::path& directory) {
     app::Bots bots(directory / "bots");
     const auto report = [](auto, auto) {};
     const auto catalog = Json::array({{{"slug", "planner-next"}, {"reasoningEfforts", Json::array({"high", "xhigh"})}}});
-    Store store(directory / "state.db",
-                {.saveBotSetup = [&](Store& target, std::string_view bot, const BotSetupEdit& edit,
-                                     const Json& choices) { bots.saveSetup(&target, bot, edit, unixTime(), report, choices); },
-                 .botSetupCatalog = [&] { return catalog; }});
+    Store store(directory / "state.db", {.saveBotSetup =
+                                             [&](Store& target, std::string_view bot, const BotSetupEdit& edit, const Json& choices) {
+                                                 bots.saveSetup(&target, bot, edit, unixTime(), report, choices,
+                                                                edit.image ? std::optional(*edit.image) : std::nullopt);
+                                             },
+                                         .botSetupCatalog = [&] { return catalog; }});
     const Person creator{"creator"};
     BotAccess{store}.setOwner(creator, "release");
     struct ProfileModel final : Model {
@@ -1423,6 +1425,39 @@ void conversationBotSetup(const std::filesystem::path& directory) {
     PolicyRules{store}.changeNeverRule(localOwner, Action::bot_settings, "review*", false);
     check(noticeCount() == count && bot().at("name") == "New display name",
           "A forbidden or invalid setup update wrote some settings or emitted a notice");
+
+    const auto pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    const auto attach = [&](std::string_view key, const Json& file) {
+        const Id id = browser
+                          .post("/api/messages",
+                                {{"botId", "reviewer"},
+                                 {"clientMessageId", key},
+                                 {"text", "Use this as your avatar"},
+                                 {"attachments", Json::array({file})}},
+                                201)
+                          .at("messageId");
+        return id;
+    };
+    const auto useImage = [&](Id messageId) {
+        model.change = {"update_bot_setup", {{"avatar", {{"kind", "upload"}, {"messageId", messageId}, {"attachmentId", "1"}}}}, ""};
+    };
+    model.change = {"reply", {{"text", "Saved for later"}}, ""};
+    const auto textFile = attach("avatar-text", {{"name", "notes.txt"}, {"mimeType", "text/plain"}, {"dataBase64", "aGVsbG8="}});
+    runtime.runConversations();
+    useImage(textFile);
+    browser.post("/api/messages", {{"botId", "reviewer"}, {"clientMessageId", "avatar-from-text"}, {"text", "Use it"}}, 201);
+    runtime.runConversations();
+    check(noticeCount() == count && !bots.avatarImage("reviewer"), "A non-image attachment became the Bot's avatar");
+    model.change = {"reply", {{"text", "Saved for later"}}, ""};
+    const auto image = attach("avatar-image", {{"name", "face.png"}, {"mimeType", "image/png"}, {"dataBase64", pngData}});
+    runtime.runConversations();
+    useImage(image);
+    browser.post("/api/messages", {{"botId", "reviewer"}, {"clientMessageId", "avatar-from-image"}, {"text", "Use it"}}, 201);
+    runtime.runConversations();
+    const auto uploaded = bots.avatarImage("reviewer");
+    check(noticeCount() == count + 1 && bot().at("avatar").at("kind") == "upload" && uploaded &&
+              uploaded->bytes() == decodeBase64(pngData, 1024),
+          "The person's attached image did not become the Bot's avatar");
 }
 
 constexpr auto blockers = "Summarize the release blockers.";

@@ -21,8 +21,8 @@ public:
     void validate(std::string_view bot, const Json& patch) const;
     Json modelCatalog(const Json& patch) const;
     std::optional<Json> recorded(std::string_view operation);
-    Json apply(std::string_view bot, std::string_view operation, const Json&, const Json& catalog, Seconds now, Id task = 0,
-               Id message = 0);
+    Json apply(std::string_view bot, std::string_view operation, const Json&, const Json& catalog, Seconds now, Id task = 0, Id message = 0,
+               const AvatarImage* image = nullptr);
     std::optional<Intake> liveIntake(const IntakeResolver&, std::string_view bot, std::string_view text) const;
     void undo(const Person&, std::string_view bot, Id event);
 private:

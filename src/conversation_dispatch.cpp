@@ -3,6 +3,8 @@
 #include "conversation_messages.hpp"
 #include "flock/bot_id.hpp"
 #include "flock/avatar_style.hpp"
+#include "flock/bot_profile.hpp"
+#include "attachment_storage.hpp"
 #include "flock/intake.hpp"
 #include "flock/limits.hpp"
 #include "conversation_call.hpp"
@@ -271,7 +273,14 @@ CallOutcome TurnRunner::executeBotSetup(const Message& message, int step, const 
             authorization.commit();
             if (gate == ApprovalGate::waiting) return waiting;
             if (gate != ApprovalGate::allow) throw Conflict(std::string(approvalError(gate)));
-            result = botSetup.apply(message.bot, key, decision.args, catalog, ctx.clock(), 0, message.id);
+            auto patch = decision.args;
+            std::optional<AvatarImage> image;
+            if (const auto avatar = patch.find("avatar"); avatar != patch.end() && avatar->contains("attachmentId")) {
+                auto file = attachments.personAttachment(message, *avatar, secretStorage.redactor(message.bot));
+                image.emplace(std::move(file.bytes));
+                *avatar = {{"kind", "upload"}, {"filename", file.name}};
+            }
+            result = botSetup.apply(message.bot, key, patch, catalog, ctx.clock(), 0, message.id, image ? &*image : nullptr);
         }
     } catch (const Conflict& error) {
         result = toolFailure(error.what());
