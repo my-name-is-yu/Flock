@@ -3793,6 +3793,35 @@ void savedFollowupHoldsSlotUntilItsReceiptAndRunSettle() {
     }
 }
 
+void stopInterruptsASendWhoseReceiptWasLost() {
+    Fixture f;
+    T3Connections connector(*f.store);
+    const auto connection = connector.authenticate(connector.connect("desktop", localOwner.id, 48123));
+    f.t3.sessions[{"desktop", "session-lost"}] = {"Existing Session",     "Project", "project", "running", "2026-11-25T00:00:00Z",
+                                                  "2026-11-25T00:00:00Z", {},        false};
+    f.t3.waitForSessionRuns = true;
+    sqlite3* writer = nullptr;
+    check(sqlite3_open((f.dir / "state.db").c_str(), &writer) == SQLITE_OK, "could not open the contention fixture database");
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writerGuard(writer, sqlite3_close);
+    f.t3.beforeSend = [&](const Command& command) {
+        if (command.tool == CommandTool::message_session) sqlite3_exec(writer, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+    };
+    const Json args{{"environmentId", "desktop"}, {"threadId", "session-lost"}, {"text", "Check the release"}};
+    f.script("Ask the Session", {[&](const ModelInput&) { return Decision{"message_session", args, "Ask it"}; }, say("Asked.")});
+    bool contended = false;
+    try {
+        f.receive("lost-receipt-send", "Ask the Session");
+    } catch (const std::exception& error) {
+        contended = std::string_view(error.what()).find("database is locked") != std::string_view::npos;
+    }
+    check(contended && f.t3.sent.size() == 1, "the accepted send did not lose its receipt write to contention");
+    check(sqlite3_exec(writer, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK, "could not release the fixture writer");
+    f.t3.beforeSend = {};
+    const auto run = f.t3.delivered(f.t3.sent.front().actionId).runId;
+    SessionParticipation(*f.store, f.t3).stop(*connection, "alpha", "session-lost");
+    f.advanceUntil([&] { return f.t3.interruptedOnlyVia("desktop", run, ""); }, "stopping participation left the lost send's Run going");
+}
+
 void pauseRecoversTheRetainedSavedFollowup(bool sessionMissing = false) {
     Fixture f;
     const auto taskId = oneLinkedDestinationTask(f, "pause-recovery-parent", "Start linked work before Pause");
@@ -5052,6 +5081,7 @@ int main(int argc, char** argv) {
         uncertainSavedSessionSendRemainsHeldAfterAccessLoss();
         terminalAccessRoutesSettleOnlyPreparedSessionSends();
         savedFollowupHoldsSlotUntilItsReceiptAndRunSettle();
+        stopInterruptsASendWhoseReceiptWasLost();
         pauseRecoversTheRetainedSavedFollowup();
         pauseRecoversTheRetainedSavedFollowup(true);
         recoveredStopApprovalBelongsToTheStopRequester();
