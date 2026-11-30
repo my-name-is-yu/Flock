@@ -1,6 +1,7 @@
 #include "http.hpp"
 #include "flock/bot_profile.hpp"
 #include "flock/conversation_intake.hpp"
+#include "flock/digest.hpp"
 #include "flock/intake.hpp"
 #include "flock/limits.hpp"
 #include "flock/web.hpp"
@@ -53,7 +54,8 @@ Json personMessage(Store& store, const WebCallbacks& callbacks, const Person& ac
                                        : ConversationIntake(store).receive(actor, intake, clientMessageId, text, replyTo, attachments);
 }
 
-std::string answerMessageId(Id task, Id wait) {
-    return "card-answer:" + std::to_string(task) + ":" + std::to_string(wait);
+std::string answerMessageId(Id task, Id wait, std::string_view text) {
+    // A retry of the same answer is the same message, and a new answer to a question still open is a new one.
+    return "card-answer:" + std::to_string(task) + ":" + std::to_string(wait) + ":" + sha256Hex(text).substr(0, 16);
 }
 }

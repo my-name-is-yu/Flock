@@ -816,7 +816,8 @@ private:
             const TaskTarget target{bot, id, wait, bodyId(body, "targetRevision", 0), bodyId(body, "targetGeneration", 0)};
             // The person's answer goes to the Bot as their reply to its question.
             if (const auto anchor = operation == "answer" ? TaskControl(store_).answerAnchor(actor, target) : 0) {
-                web::personMessage(store_, callbacks_, actor, bot, data.at("text"), web::answerMessageId(id, wait), anchor);
+                web::personMessage(store_, callbacks_, actor, bot, data.at("text"),
+                                   web::answerMessageId(id, wait, data.at("text").get<std::string>()), anchor);
                 return reply(res, 200, {{"accepted", true}});
             }
             TaskControl(store_).operate(actor, target, operation, data);

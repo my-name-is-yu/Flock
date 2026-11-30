@@ -92,8 +92,8 @@ void boardInboxRoutes(httplib::Server& server, Store& store, const WebCallbacks&
                 data.contains("text") && data.at("text").is_string()) {
                 const TaskTarget task{target.botId, target.taskId, target.waitId, target.targetRevision, target.targetGeneration};
                 if (const auto anchor = TaskControl(store).answerAnchor(actor, task)) {
-                    personMessage(store, callbacks, actor, target.botId, data.at("text"), answerMessageId(target.taskId, target.waitId),
-                                  anchor);
+                    personMessage(store, callbacks, actor, target.botId, data.at("text"),
+                                  answerMessageId(target.taskId, target.waitId, data.at("text").get<std::string>()), anchor);
                     return reply(res, 200, {{"accepted", true}});
                 }
             }

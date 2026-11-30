@@ -107,7 +107,12 @@ void boardInboxEndpoints(const std::filesystem::path& path) {
                                    {"targetGeneration", answer.at("targetGeneration")},
                                    {"operation", "answer"},
                                    {"text", "利用者向けのみ"}};
-    browser.post("/api/operations", fromConversation, 409);
+    // A new answer while the question is still open is another reply, so the Bot can ask for clarification first.
+    browser.post("/api/operations", fromConversation);
+    unsigned replies = 0;
+    for (const auto& event : Conversations(store).conversation("release"))
+        replies += event.at("kind") == "conversation_message" && event.at("data").value("replyToMessageId", Id{}) == waitAnchor;
+    check(replies == 2, "a second card answer to an open question did not reach the Bot");
     // The Bot answers the task with the person's reply.
     TaskControl(store).operate(
         {"reviewer"}, {"release", answer.at("taskId"), answer.at("waitId"), answer.at("targetRevision"), answer.at("targetGeneration")},
