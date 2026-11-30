@@ -25,7 +25,6 @@ class ChannelStorage;
 class ChannelConnectors;
 class ChannelDeliveryQueue;
 class ConversationMessages;
-class SessionSendReceipts;
 class TurnResults;
 class GitStorage;
 class JournalStorage;
@@ -55,13 +54,12 @@ public:
                       GitStorage& gitStorage, Policy& permissions, JournalStorage& journalStorage, ModelCalls& modelCalls,
                       SecretStorage& secretStorage, TaskRecords& taskRecords, WaitStorage& waitStorage,
                       ConversationMessages& conversationMessages, ChannelDeliveryQueue& channelDeliveries,
-                      SessionParticipationRecords& sessionParticipations, ChannelConnectors& channelConnectors, TurnResults& turnResults,
-                      SessionSendReceipts& sessionSendReceipts)
+                      SessionParticipationRecords& sessionParticipations, ChannelConnectors& channelConnectors, TurnResults& turnResults)
         : database(database), attachments(attachments), botLifecycle(botLifecycle), channelStorage(channelStorage), gitStorage(gitStorage),
           permissions(permissions), journalStorage(journalStorage), modelCalls(modelCalls), secretStorage(secretStorage),
           taskRecords(taskRecords), waitStorage(waitStorage), conversationMessages(conversationMessages),
           channelDeliveries(channelDeliveries), sessionParticipations(sessionParticipations), channelConnectors(channelConnectors),
-          turnResults(turnResults), sessionSendReceipts(sessionSendReceipts) {}
+          turnResults(turnResults) {}
 
     Json receive(const Person&, std::string_view botId, std::string_view clientMessageId, std::string_view text, Id replyToMessageId,
                  conversation::PrincipalSource, const VerifiedChannelMessage*, const std::function<Intake()>&, const Json& attachments);
@@ -107,6 +105,5 @@ private:
     SessionParticipationRecords& sessionParticipations;
     ChannelConnectors& channelConnectors;
     TurnResults& turnResults;
-    SessionSendReceipts& sessionSendReceipts;
 };
 }

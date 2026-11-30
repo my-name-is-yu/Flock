@@ -50,6 +50,7 @@ public:
     bool openPullRequest = true;
     bool canFix = false;
     bool fixAcknowledged = false;
+    Json lastFixResult;
     Id createdTask = 0;
     std::function<void()> beforeFix;
 
@@ -94,6 +95,7 @@ private:
         if (steps.empty()) canFix = event.value("gitFollowupStatus", "") == "available";
         if (!steps.empty() && steps.back().at("tool") == "fix_pull_request") {
             fixAcknowledged = steps.back().at("result").value("ok", false);
+            lastFixResult = steps.back().at("result");
             return {
                 "reply",
                 {{"text", fixAcknowledged ? "I asked the original Session to fix the pull request." : "The follow-up was unavailable."}},
@@ -223,7 +225,7 @@ void followsRepeatedFailuresAcrossFiveHeads() {
     check(Inbox(f.store).inbox(testRequester, "owner") == existingReviews, "Repeated failures added a Needs you item");
 }
 
-void recoversAcceptedSendAfterWriteContention() {
+void reportsUnknownDeliveryAfterWriteContention() {
     Fixture f;
     sqlite3* raw = nullptr;
     const auto opened = sqlite3_open(f.store.path().c_str(), &raw);
@@ -244,8 +246,10 @@ void recoversAcceptedSendAfterWriteContention() {
     f.sessions.afterSessionSend = {};
     T3Connections(f.store).disconnect("sandbox");
     f.runtime.runConversations();
-    check(f.model.fixAcknowledged && f.sessions.sessionSends.size() == 1 && historyCount(f.store, f.task, "git_pr_followup_requested") == 1,
-          "Receipt recovery lost the accepted send or sent the request again");
+    // Flock does not guess whether the lost receipt was accepted: the Bot hears the delivery is unknown and checks the Session.
+    check(!f.model.fixAcknowledged && f.model.lastFixResult.value("delivery", "") == "unknown" && f.sessions.sessionSends.size() == 1 &&
+              historyCount(f.store, f.task, "git_pr_followup_requested") == 1,
+          "A send whose receipt was lost was retried or reported as delivered");
 }
 
 void followsCurrentChecksAcrossWebhookOrdering() {
@@ -328,7 +332,7 @@ void rejectsStaleSupervisedApproval() {
 void testGitPrFollowup() {
     keepsWorkInOriginatingSession();
     followsRepeatedFailuresAcrossFiveHeads();
-    recoversAcceptedSendAfterWriteContention();
+    reportsUnknownDeliveryAfterWriteContention();
     followsCurrentChecksAcrossWebhookOrdering();
     readsLiveFixSettingBeforeSending();
     waitsForSupervisedApproval();

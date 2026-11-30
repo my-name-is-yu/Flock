@@ -13,7 +13,6 @@ namespace flockv0 {
 class Policy;
 class ConversationTurns;
 class SessionParticipationRecords;
-class SessionSendReceipts;
 class ConversationMessages;
 class TurnResults;
 class SessionMessageStorage;
@@ -43,12 +42,11 @@ public:
                                 ConversationTurns& conversationTurns, ConversationMessages& conversationMessages, TurnResults& turnResults,
                                 SessionMessageStorage& sessionMessageStorage, BotLifecycleStorage& botLifecycle,
                                 TaskOperations& taskOperations, PolicyApprovals& policyApprovals,
-                                SessionParticipationRecords& sessionParticipations, SessionSendReceipts& sessionSendReceipts)
+                                SessionParticipationRecords& sessionParticipations)
         : database(database), path(path), secretStorage(secretStorage), taskRecords(taskRecords), webIdentity(webIdentity),
           permissions(permissions), conversationTurns(conversationTurns), conversationMessages(conversationMessages),
           turnResults(turnResults), sessionMessageStorage(sessionMessageStorage), botLifecycle(botLifecycle),
-          taskOperations(taskOperations), policyApprovals(policyApprovals), sessionParticipations(sessionParticipations),
-          sessionSendReceipts(sessionSendReceipts) {}
+          taskOperations(taskOperations), policyApprovals(policyApprovals), sessionParticipations(sessionParticipations) {}
 
     SessionStop stopSessionParticipation(SessionReadStorage&, const Person&, std::string_view bot, const SessionTarget&, SessionExit,
                                          Id message = 0);
@@ -74,7 +72,6 @@ private:
     TaskOperations& taskOperations;
     PolicyApprovals& policyApprovals;
     SessionParticipationRecords& sessionParticipations;
-    SessionSendReceipts& sessionSendReceipts;
     std::mutex sessionQueueCancellationMutex;
 };
 }

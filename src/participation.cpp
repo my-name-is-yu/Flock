@@ -614,11 +614,6 @@ WHERE (? OR p.person_id=?) AND p.bot_id=? AND p.thread_id=? AND (?='' OR p.envir
     if ((message && message <= stoppedThrough) || current == "removed" || (current == "left" && exit == SessionExit::left))
         return {id, stoppedThrough};
 
-    // A send may have returned a receipt before its transaction hit SQLite contention.
-    // Include that Run in the same stop transaction even if the conversation step is retried later.
-    const SessionTarget stoppedTarget{environment, target.threadId};
-    sessionSendReceipts.recordPendingRuns(stoppedTarget);
-
     // The journal ID identifies this stop and fences out all previously admitted turns.
     const auto state = exit == SessionExit::removed ? "removed" : "left";
     const auto cutoff = database.writeJournal({.bot = bot, .kind = JournalKind::session_participation_stop, .time = policyApprovals.now()},
@@ -639,6 +634,16 @@ JOIN runs r ON r.action_id=o.id
 )SQL")
                       .c_str(),
                   {id, cutoff});
+    // A send whose receipt was lost has no recorded Run yet: reconcile it with T3 and interrupt what it started.
+    database.exec((stopCascade + R"SQL(
+UPDATE session_message_sends SET interrupt_at=coalesce(interrupt_at,?3) WHERE rowid IN (
+ SELECT x.rowid FROM stopping s JOIN session_participations p ON p.id=s.id
+ JOIN session_message_sends x ON x.environment=p.environment_id AND x.thread=p.thread_id
+ JOIN messages m ON m.id=x.message_id AND m.bot_id=p.bot_id
+)
+)SQL")
+                      .c_str(),
+                  {id, cutoff, policyApprovals.now()});
     database.exec((stopCascade + R"SQL(
 UPDATE session_message_waits SET notified=1 WHERE notified=0 AND rowid IN (
  SELECT w.rowid FROM stopping s JOIN session_participations p ON p.id=s.id
