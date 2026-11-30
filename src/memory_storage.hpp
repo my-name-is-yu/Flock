@@ -37,7 +37,8 @@ public:
     Json conversationMemory(const conversation::Message&, std::string_view operation, const Json&, Seconds now);
     bool canEditFrom(const conversation::Message&);
     bool canLearnFrom(const TaskData&);
-    void learnFromWork(const TaskData&, Id completion, Id report, std::string_view runId, const Json&, Seconds now);
+    // Returns the learnings that were not saved, each with its index and the reason.
+    Json learnFromWork(const TaskData&, Id completion, Id report, std::string_view runId, const Json&, Seconds now);
     void projectMemoryNotice(std::string_view bot, Json& data, const Person* viewer) const;
 private:
     Json accessMemory(std::string_view bot, const Person&, std::string_view operation, const Json&, Seconds, Id sourceMessage);

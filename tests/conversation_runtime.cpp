@@ -1999,6 +1999,14 @@ void sessionLearningsDropProtectedAndOversizedItems() {
               saved.find(safeFact) != saved.npos && saved.find("credential") == saved.npos && saved.find("界") == saved.npos &&
               TaskHistory(*f.store).history(task).dump().find(secret) == std::string::npos,
           "an unsafe candidate persisted or caused the valid candidate or completion to be lost");
+    const auto completed = std::ranges::find_if(f.model.turnInputs, [](const ModelInput& input) {
+        return !input.event.at("turn").empty() && input.event.at("turn").back().at("tool") == "complete";
+    });
+    check(completed != f.model.turnInputs.end(), "the Bot never saw the completion result");
+    const auto notSaved = completed->event.at("turn").back().at("result").at("learningsNotSaved");
+    check(notSaved.size() == 2 && notSaved.at(0).at("index") == 0 && !notSaved.at(0).contains("text") && notSaved.at(1).at("index") == 1 &&
+              !notSaved.at(1).at("reason").get<std::string>().empty() && notSaved.dump().find(secret) == std::string::npos,
+          "the completion result did not say which learnings were not saved, or exposed protected text");
 
     f.model.onResult = [](const ModelInput& input) {
         Json learnings = Json::array();
