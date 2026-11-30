@@ -647,6 +647,13 @@ void installationSettings(const std::filesystem::path& path) {
           "An admin's request did not apply the stored secret without showing it");
     result = ask(localOwner, "missing", "other-key");
     check(applied.size() == 1 && !result.value("ok", true), "A secret the person never supplied reached the settings");
+    model.action = {
+        std::string(installationSettingsTool),
+        {{"section", "tools"}, {"change", {{"action", "saveMcp"}, {"id", {{"secret", "search-key"}}}, {"url", "https://mcp.example"}}}},
+        "Save the server"};
+    ConversationIntake(store).receive(localOwner, intake, "metadata", "Add the server");
+    runtime.runConversations();
+    check(applied.size() == 1 && !model.outcome.at(0).at("result").value("ok", true), "A secret became ordinary settings metadata");
     result = ask(requester, "owner", "search-key");
     check(applied.size() == 1 && !result.value("ok", true), "A Bot owner who is not an admin changed installation settings");
 

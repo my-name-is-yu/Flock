@@ -332,6 +332,8 @@ CallOutcome TurnRunner::executeInstallationSettings(const Message& message, int 
             change = args.at("change");
             for (auto& [field, value] : change.items()) {
                 if (!value.is_object() || !value.contains("secret")) continue;
+                if (field != "key" && field != "token" && field != "webhookSecret" && field != "credential" && field != "sessionCredential")
+                    throw Conflict("Only a credential field can name a secret");
                 const SecretRef ref{value.at("secret").is_string() ? value.at("secret").get<std::string>() : std::string{}};
                 std::string file;
                 if (ref.valid() && !permissions.forbidden(message.bot, Action::secret_use, ref.name)) {
