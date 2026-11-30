@@ -474,6 +474,8 @@ void pauseCancelsOpenWorkAcrossRestart() {
 
     f.restart();
     check(BotLifecycle(*f.store).botPaused("alpha"), "pause did not survive a Runtime restart");
+    // The writer stamped the stop with the wall clock, which may be ahead of the fixture's.
+    f.now = std::max(f.now, unixTime());
     f.tick(3);
     check(!f.t3.interrupted.empty() && f.t3.interrupted.front() == std::pair{std::string("desktop"), pausedRun},
           "pause did not interrupt the exact Run through the stop path");
@@ -784,6 +786,7 @@ std::string settleLearningTask(Fixture& f, Id task, std::string report) {
     f.reach(task, "running");
     const auto runId = f.runOf(task);
     f.t3.finish(runId, std::move(report));
+
     f.reach(task, "completed");
     return runId;
 }
@@ -1009,7 +1012,8 @@ void sessionLearningsFollowTheRequestersAuthority() {
     f.model.onResult = [&](const ModelInput& input) {
         ++completions;
         check(expectSource == !input.learningRunId.empty(), "completion offered a learning source without current settings authority");
-        return completeWithLearnings(input, Json::array({{{"text", fact}, {"runId", input.event.at("resultRunId")}}}));
+        const auto text = std::string(fact) + " (" + std::to_string(completions) + ")";
+        return completeWithLearnings(input, Json::array({{{"text", text}, {"runId", input.event.at("resultRunId")}}}));
     };
     const Person member{"member"};
     BotAccess(*f.store).setMember(localOwner, "alpha", member.id, true);
@@ -1026,7 +1030,10 @@ void sessionLearningsFollowTheRequestersAuthority() {
                  " for this request from an external MCP client. Do the work with send_to_task and finish it with complete_task.)",
              {send(externalTask, {{"instruction", "Check the external build"}})});
     f.runtime->runConversations();
+    // The owner connected this client, so its request carries the owner's authority.
+    expectSource = true;
     settleLearningTask(f, externalTask, report);
+    check(learnedNotices(f).size() == 1, "the owner's external request did not learn from its Session");
 
     constexpr auto request = "Check the web build";
     const Person webActor{"web-root", true};
@@ -1044,7 +1051,7 @@ void sessionLearningsFollowTheRequestersAuthority() {
     f.advanceUntil([&] { return completions == 3; }, "the web task did not wake the Bot");
     check(lastTaskEvent(*f.store, webTask, "report").at("data").at("report") == report, "the web task lost its report");
     const auto memory = Memory(*f.store).memory(localOwner, "alpha", "read_memory", Json::object());
-    check( learnedNotices(f).empty() && memory.at("version") == 0 && memory.at("content") == "",
+    check(learnedNotices(f).size() == 1 && memory.at("version") == 1,
           "a task without current authority created a learning revision or notice");
 }
 
@@ -1999,10 +2006,81 @@ void protectedStandingContextBlocksDispatch() {
               "the generated standing context exposed protected text or did not block the dispatch");
     }
 }
+
+void queuedFollowupKeepsTheActiveRunAnswerable() {
+    Fixture f;
+    f.model.onWake = [](const ModelInput& input) -> Decision {
+        const auto& task = input.event.at("task");
+        if (!input.event.at("turn").empty()) return {"no_reply", Json::object(), {}};
+        if (input.event.at("sessionWake").at("reason") == "question")
+            return {"answer_session_question", {{"taskId", task.at("taskId")}, {"answers", {{"answer", "main"}}}}, {}};
+        if (task.at("running").get<bool>()) return {"no_reply", Json::object(), {}};
+        return {"complete_task", {{"taskId", task.at("taskId")}, {"report", wokenReport(task)}}, {}};
+    };
+    const auto id = f.startTask("Measure the build");
+    f.reach(id, "running");
+    f.t3.queueNextMessage = true;
+    f.script("Then check the docs", {send(id)});
+    f.receive("queued-followup", "Then check the docs");
+    check(f.t3.sent.size() == 2 && f.runOf(id) == "run-1", "a queued follow-up replaced the active Run");
+    f.askInSession(id, "Which branch?");
+    f.advanceUntil([&] { return f.t3.sent.size() == 3; }, "the active Run's question did not reach the Bot");
+    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().target.threadId == "session-1",
+          "the Bot could not answer the active Run");
+    f.t3.finish("run-1", "Build measured");
+    f.advanceUntil([&] { return f.runOf(id) == "run-2"; }, "the queued Run did not take over the Session");
+    check(f.task(id)["running"] == true && f.task(id)["state"] == "open", "the task settled while its queued Run still had work");
+    check(f.event(id, "report").at("runId") == "run-1", "the first report was recorded under the queued Run");
+    {
+        std::lock_guard lock(f.t3.stateMutex);
+        f.t3.observations.at("run-2").status.clear();
+    }
+    f.t3.finish("run-2", "Docs checked");
+    f.reach(id, "completed");
+    check(f.event(id, "report").at("runId") == "run-2", "the queued Run's report lost its identity");
+}
+
+void commitTasksRequireTheCheckedCommit() {
+    const std::string commit(40, 'a');
+    for (const bool checked : {true, false}) {
+        Fixture f;
+        std::string reason;
+        f.model.onWake = [&](const ModelInput& input) -> Decision {
+            reason = input.event.at("sessionWake").at("reason");
+            return {"no_reply", Json::object(), {}};
+        };
+        const auto id = f.startTask("Verify the release commit", {{"commit", commit}});
+        f.reach(id, "running");
+        check(f.t3.sent.front().config.contains("commitVerification"), "the commit task did not ask T3 to verify the commit");
+        f.t3.finish(f.runOf(id), "Verified", true, "completed", checked ? commit : "");
+        f.advanceUntil([&] { return !reason.empty(); }, "the commit task's Run did not wake the Bot");
+        check((reason == "finished") == checked && f.event(id, "report").at("status") == (checked ? "completed" : "failed"),
+              "a Run without the checked commit was reported as verified");
+    }
+}
+
+void externalClientsSeeTheBotsClarification() {
+    Fixture f;
+    ExternalMcp external(*f.store);
+    const auto credential = external.connect(localOwner.id, {"alpha"});
+    const auto connection = external.authenticate(credential.bearerToken);
+    const auto id = external.submit(*connection, "alpha", "clarify", "Check the build",
+                                    [&](auto bot, auto text) { return f.routing(std::string(text), std::string(bot)); });
+    check(Tasks(*f.store).task(id).sourceMessageId.has_value(), "the external task lost its source message");
+    f.script("Check the build\n\n(Flock opened task " + std::to_string(id) +
+                 " for this request from an external MCP client. Do the work with send_to_task and finish it with complete_task.)",
+             {say("Which project should I use?")});
+    f.runtime->runConversations();
+    check(external.status(*connection, id).at("question").at("text") == "Which project should I use?",
+          "the external client could not see the Bot's question");
+}
 }
 
 int main() {
     const std::pair<const char*, void (*)()> tests[]{
+        {"queuedFollowupKeepsTheActiveRunAnswerable", [] { queuedFollowupKeepsTheActiveRunAnswerable(); }},
+        {"commitTasksRequireTheCheckedCommit", [] { commitTasksRequireTheCheckedCommit(); }},
+        {"externalClientsSeeTheBotsClarification", [] { externalClientsSeeTheBotsClarification(); }},
         {"pauseCancelsOpenWorkAcrossRestart", [] { pauseCancelsOpenWorkAcrossRestart(); }},
         {"pauseDiscardsInFlightModelResult", [] { pauseDiscardsInFlightModelResult(); }},
         {"existingSessionStartsNormalWork", [] { existingSessionStartsNormalWork(); }},
@@ -2053,7 +2131,9 @@ int main() {
         {"interruptLeavesTheTaskOpen", [] { interruptLeavesTheTaskOpen(); }},
     };
     int failures = 0;
+    const auto* only = std::getenv("FLOCK_TEST");
     for (const auto& [name, test] : tests) {
+        if (only && std::string_view(only) != name) continue;
         try {
             test();
         } catch (const std::exception& e) {

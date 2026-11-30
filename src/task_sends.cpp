@@ -370,6 +370,10 @@ void TaskSends::address(Send& send) {
         auto destination = taskRouting.newSessionTarget(message, args, current, send.linked);
         auto& target = addTarget(std::move(destination), CommandTool::delegate);
         target.command.sessionOrigin = task.sessionOrigin;
+        if (task.commit) {
+            target.command.config["session"]["workspaceStrategy"] = {{"type", "worktree"}, {"baseRef", *task.commit}, {"startFromOrigin", false}};
+            target.command.config["commitVerification"] = {{"expectedCommit", *task.commit}, {"projectId", target.command.projectId}};
+        }
         if (task.sessionModel) {
             target.command.config["session"]["model"] = task.sessionModel->model;
             target.command.config["session"]["providerInstanceId"] = task.sessionModel->providerInstanceId;
@@ -624,16 +628,28 @@ Json TaskSends::settle(const TaskSendRecord& record, const Command& command, Del
     std::string status;
     if (kind == SessionSendOutcomeKind::started || kind == SessionSendOutcomeKind::queued) {
         status = answer ? "answered" : kind == SessionSendOutcomeKind::queued ? "queued" : "started";
-        if (!answer) {
+        // A Run queued behind the Session's active Run waits its turn; the active Run keeps its question and report.
+        const bool behind = kind == SessionSendOutcomeKind::queued && !session->runId.empty() &&
+                            (session->status == TaskSessionStatus::running || session->status == TaskSessionStatus::question);
+        if (!answer && !behind) {
             session->threadId = delivery.run.threadId;
             session->runId = delivery.run.runId;
             if (!delivery.run.link.empty()) session->link = scrub.text(delivery.run.link);
+            session->question.reset();
+            session->detail = delivery.launchWarning.empty() ? std::string{} : scrub.text(delivery.launchWarning);
+            if (task.open()) session->status = TaskSessionStatus::running;
+        } else if (answer) {
+            session->question.reset();
+            session->detail.clear();
+            if (task.open()) session->status = TaskSessionStatus::running;
         }
-        session->question.reset();
-        session->detail = delivery.launchWarning.empty() ? std::string{} : scrub.text(delivery.launchWarning);
-        if (task.open()) session->status = TaskSessionStatus::running;
         taskRecords.saveSession(task.id, *session);
-        taskRecords.recordRun(task.id, *session);
+        auto recorded = *session;
+        if (!answer) {
+            recorded.threadId = delivery.run.threadId;
+            recorded.runId = delivery.run.runId;
+        }
+        taskRecords.recordRun(task.id, recorded);
         const bool watching = task.open() && !interruptAt;
         if (answer)
             database.exec("UPDATE session_message_waits SET notified=? WHERE task_session_id=? AND run=?",
@@ -644,11 +660,12 @@ INSERT OR IGNORE INTO session_message_waits(message_id,bot,environment,thread,ru
   task_session_id,delivery,link,interrupt_at)
 VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?)
 )SQL",
-                          {record.messageId, record.bot, session->environmentId, session->threadId, session->runId, watching ? 0 : 1,
+                          {record.messageId, record.bot, session->environmentId, recorded.threadId, recorded.runId, watching ? 0 : 1,
                            session->gatewayEnvironmentId == session->environmentId ? "" : session->gatewayEnvironmentId, task.id,
-                           session->id, kind == SessionSendOutcomeKind::queued ? "queued" : "started", session->link,
+                           session->id, kind == SessionSendOutcomeKind::queued ? "queued" : "started",
+                           delivery.run.link.empty() ? session->link : scrub.text(delivery.run.link),
                            interruptAt || !task.open() ? Json(interruptAt.value_or(policyApprovals.now())) : Json(nullptr)});
-        if (!answer) taskRecords.recordInstruction(task.id, *session, command.instruction, record.messageId);
+        if (!answer) taskRecords.recordInstruction(task.id, recorded, command.instruction, record.messageId);
     } else if (kind == SessionSendOutcomeKind::unsent) {
         status = "not_accepted";
         if (fresh) session->status = TaskSessionStatus::failed;
@@ -742,6 +759,9 @@ void TaskSends::watch(T3& t3, std::stop_token shutdown) {
                 continue;
             }
             config = source.routing.at("config");
+            if (task->commit)
+                if (const auto* session = task->session(row.session))
+                    config["commitVerification"] = {{"expectedCommit", *task->commit}, {"projectId", session->projectId}};
         }
         Observation observed;
         try {
@@ -775,7 +795,16 @@ void TaskSends::watch(T3& t3, std::stop_token shutdown) {
                 retries[row.key]++ < reportRetries)
                 continue;
             retries.erase(row.key);
-            taskRecords.recordReport(task.id, *session, observed);
+            if (task.commit && observed.status == "completed" &&
+                (observed.commitEvidenceUnavailable || observed.checkedCommit != *task.commit)) {
+                observed.status = "failed";
+                observed.detail = "The Session did not show that it checked commit " + *task.commit + ".";
+            }
+            auto watched = *session;
+            watched.threadId = row.thread;
+            watched.runId = row.run;
+            watched.link = row.link;
+            taskRecords.recordReport(task.id, watched, observed);
             database.exec("UPDATE session_message_waits SET notified=1,run_finished=1 WHERE rowid=?", {row.key});
             if (current) {
                 const auto& status = observed.status;
@@ -785,6 +814,16 @@ void TaskSends::watch(T3& t3, std::stop_token shutdown) {
                 session->question.reset();
                 session->detail = status == "completed" ? std::string{} : bounded(observed.detail, 1000);
                 reason = session->status == TaskSessionStatus::finished ? "finished" : "failed";
+                // A Run queued behind this one takes over the Session, so the task keeps running.
+                auto next = database.query("SELECT run,link FROM session_message_waits WHERE task_session_id=? AND notified=0 AND rowid>? "
+                                           "ORDER BY rowid LIMIT 1",
+                                           {session->id, row.key});
+                if (next.next()) {
+                    session->runId = next.string(0);
+                    if (!next.string(1).empty()) session->link = next.string(1);
+                    session->status = TaskSessionStatus::running;
+                    session->detail.clear();
+                }
             }
         } else if (!current) {
             // A later message to this Session replaced this Run; its end is still recorded when it settles.

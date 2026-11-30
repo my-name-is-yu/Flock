@@ -175,7 +175,8 @@ const runCheck = async (path) => {
       await closed;
     }
     chrome = null;
-    rmSync(dataDir, { recursive: true, force: true });
+    // Chrome helper processes can still write to the profile briefly after the browser exits.
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 };
 try {

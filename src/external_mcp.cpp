@@ -172,6 +172,22 @@ Json ExternalMcp::status(const ExternalMcpConnection& connection, Id taskId) con
             for (const auto& field : item.question->fields) text += (text.empty() ? "" : "\n") + field.prompt;
             data["question"] = {{"text", publicText(text)}};
         }
+    // Before any Session asks, the Bot may ask the client itself: its latest reply to the client's latest message about this task.
+    if (data["question"].is_null() && task.open() && !task.running() && task.sourceMessageId) {
+        const auto answerPrefix = "external-mcp/" + connection.id + "/answer/";
+        const auto answerText = "(Reply about task " + std::to_string(taskId) + " from the external MCP client.)";
+        auto reply = storage.database.query(R"SQL(
+SELECT r.data FROM messages m LEFT JOIN journal r ON r.kind='conversation_reply' AND r.reply_to_message_id=m.id
+WHERE m.bot_id=?1 AND (m.id=?2 OR (substr(m.client_message_id,1,length(?3))=?3 AND substr(m.text,1,length(?4))=?4))
+ORDER BY m.id DESC, r.id DESC LIMIT 1
+)SQL",
+                                            {owner.bot, *task.sourceMessageId, answerPrefix, answerText});
+        if (reply.next() && !reply.null(0)) {
+            const auto entry = reply.json(0);
+            if (entry.value("actions", Json::array()).empty() && !field(entry, "text").empty())
+                data["question"] = {{"text", publicText(field(entry, "text"))}};
+        }
+    }
     if (task.state == TaskState::completed) data["result"] = {{"text", publicText(task.report)}};
     Json run = session ? Json{{"environmentId", session->environmentId}, {"threadId", session->threadId}, {"link", session->link}}
                        : Json::object();

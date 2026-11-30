@@ -267,8 +267,9 @@ TaskData TaskRecords::load(Id id) const {
 }
 
 void TaskRecords::save(const TaskData& task) {
-    database.exec("UPDATE tasks SET state=?,request=?,done_when=?,data=? WHERE id=?",
-                  {taskStateName(task.state), task.request, task.doneWhen, taskData(task), task.id});
+    database.exec("UPDATE tasks SET state=?,request=?,done_when=?,source_message_id=?,data=? WHERE id=?",
+                  {taskStateName(task.state), task.request, task.doneWhen,
+                   task.sourceMessageId ? Json(*task.sourceMessageId) : Json(nullptr), taskData(task), task.id});
     for (const auto& session : task.sessions) saveSession(task.id, session);
 }
 
@@ -319,6 +320,7 @@ Id TaskRecords::recordReport(Id task, const TaskSession& session, const Observat
               {"resultRunId", observed.resultRunId},
               {"itemId", missing ? std::string{} : observed.itemId},
               {"detail", bounded(observed.detail, 2048)}};
+    if (!observed.checkedCommit.empty()) data["checkedCommit"] = observed.checkedCommit;
     if (!session.name.empty()) data["name"] = session.name;
     const RunRef run{session.threadId, session.runId, session.link, session.gatewayEnvironmentId};
     const auto status = data.at("status").get<std::string>();
