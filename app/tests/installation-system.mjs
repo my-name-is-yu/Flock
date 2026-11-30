@@ -58,7 +58,7 @@ try {
   const before = await startedAt();
   let saved;
   await daemon.reloadAfter(async () => { saved = await change({ port: nextPort }); });
-  assert.equal(saved.startedAt,before,'A save must name the instance that took it');
+  assert.deepEqual(saved.reload,{ startedAt: before, port: nextPort },'A save must name the instance that took it and the port Flock tries');
   assert.notEqual(await startedAt(),before,'Flock did not reload after the save');
   assert.deepEqual(await read(),{
     active: initial.active,
@@ -72,7 +72,9 @@ try {
   const released = once(occupied,'close');
   occupied.close();
   await released;
-  assert.equal(await apply({ port: nextPort }),`http://127.0.0.1:${nextPort}`,'A saved port did not apply without a restart');
+  await daemon.reloadAfter(async () => { saved = await change({ remoteAddress: null }); });
+  assert.equal(saved.reload.port,nextPort,'Another system save did not say Flock moves to the released port');
+  assert.equal(daemon.origin,`http://127.0.0.1:${nextPort}`,'A saved port did not apply without a restart');
   const applied = await read();
   assert.deepEqual(applied.active,applied.saved);
   assert.deepEqual(applied.pending,{ port: false, remoteAddress: false });

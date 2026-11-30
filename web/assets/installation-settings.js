@@ -125,8 +125,8 @@ function buildForm(fields, label, commit, actions = []) {
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Follows Flock to its new port once this one has stopped serving. If the new port could not be used, Flock comes back here.
-async function movedTo(port, startedAt) {
+// Waits for the rebuilt Flock. If it serves on another port, the page follows it there.
+async function followReload({startedAt, port}) {
   let goneSince = 0;
   for (const deadline = Date.now() + 180000; Date.now() < deadline; await pause(300)) {
     try {
@@ -135,7 +135,7 @@ async function movedTo(port, startedAt) {
       goneSince = 0;
     } catch {
       goneSince ||= Date.now();
-      if (Date.now() - goneSince >= 3000) {
+      if (String(port) !== location.port && Date.now() - goneSince >= 3000) {
         const moved = new URL(location.href);
         moved.port = String(port);
         location.assign(moved.href);
@@ -151,9 +151,7 @@ async function saveInstallation(section, payload, note = 'Saved.') {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.message || 'Couldn’t save this change. Check your input and try again.');
   if (note) setSettingsStatus($('status'), note);
-  // Flock applies the change right away and serves again on the saved port.
-  const port = section === 'system' && 'port' in payload ? data.next?.port : null;
-  if (port && String(port) !== location.port && await movedTo(port, data.startedAt)) return data;
+  if (data.reload && await followReload(data.reload)) return data;
   for (let attempt = 0; ; ++attempt) {
     try {
       await loadInstallation();

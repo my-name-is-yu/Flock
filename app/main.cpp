@@ -411,8 +411,16 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
                     throw AccessDenied{};
             }
             auto result = section == "system" ? system.change(args, T3Connections(store).port()) : connections.change(section, args);
-            if (unapplied(result)) reloadRequested = true;
-            if (result.is_object()) result["startedAt"] = startedAt;
+            if (unapplied(result) && result.is_object()) {
+                reloadRequested = true;
+                unsigned target = 0;
+                try {
+                    target = SettingsSystem(home, port == 0u && boundPort ? std::optional(boundPort) : port)
+                                 .startupPort(T3Connections(store).port());
+                } catch (const std::exception&) {
+                }
+                result["reload"] = {{"startedAt", startedAt}, {"port", target ? target : boundPort}};
+            }
             return result;
         };
         callbacks.botChannels = [&](std::string_view bot) { return connections.botChannels(bot); };
