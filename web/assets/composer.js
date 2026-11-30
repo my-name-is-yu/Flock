@@ -4,10 +4,8 @@ import {
   assignComposition,
   assignDragDepth,
   byteLength,
-  closedQuestion,
   composerLimit,
   composition,
-  decisions,
   elements,
   headerFocusTarget,
   notices,
@@ -18,7 +16,7 @@ import {
   showingComposer,
   view,
 } from './app-state.js';
-import { button, waitLabel, waitText } from './app-core.js';
+import { button } from './app-core.js';
 import { nextSuggestion, timelineAtEnd } from './timeline.js';
 
 export function setNotice(context, text, isError = false, { quiet = false } = {}) {
@@ -38,7 +36,7 @@ export function clearScreenshots(composer, reply) {
 export async function addScreenshots(context, composer, reply, files) {
   const anchor = screenshotAnchor(reply);
   const isCurrent = () => view === context && context.composer === composer && context.data.canDecide === true &&
-    !decisions.composer() && screenshotAnchor(composer.reply) === anchor && !closedQuestion(context, reply) && !sendingMessages.has(composer);
+    screenshotAnchor(composer.reply) === anchor && !sendingMessages.has(composer);
   if (!files.length || !composer || !isCurrent()) return;
   let drafts = screenshotsFor(composer);
   if (!drafts) screenshotDrafts.set(composer, drafts = new Map());
@@ -118,31 +116,28 @@ export function fitMessage() {
   if (atBottom) scroller.scrollTop = scroller.scrollHeight;
 }
 
-function renderComposerCopy({ data, events }, target, inboxReply, suggestion) {
-  const answering = target?.kind === 'wait';
+function renderComposerCopy({ data, events }, target, suggestion) {
   const working = ['working', 'thinking'].includes(data.presence);
-  const fieldLabel = answering ? 'Write your answer' :
-    target ? 'Write a reply' : 'Message';
-  elements['decision-reply-context'].hidden = !inboxReply;
-  elements['reply-context'].hidden = !target || inboxReply;
+  const fieldLabel = target ? 'Write a reply' : 'Message';
+  elements['reply-context'].hidden = !target;
   elements['compose-label'].textContent = fieldLabel;
   elements.message.placeholder = suggestion ? `${suggestion.text} (press Enter to use this suggestion)` :
     target ? fieldLabel : working ? `Guide ${data.bot.name} while it works` : `Message ${data.bot.name}`;
-  const sendLabel = answering ? 'Send answer' : target ? 'Send reply' : 'Send message';
+  const sendLabel = target ? 'Send reply' : 'Send message';
   elements.send.setAttribute('aria-label', sendLabel);
   elements.send.dataset.tooltip = sendLabel;
 
-  const summaryId = inboxReply ? 'decision-reply-target' : 'reply-summary';
+  const summaryId = 'reply-summary';
   elements.message.setAttribute('aria-describedby', target ? `${summaryId} notice` : 'notice');
   if (!target) return;
 
   let summary = target.summary;
   if (!summary && target.messageId) {
     const source = events.get(target.messageId)?.data;
-    if (source) summary = answering ? waitText(source) : source.report ?? source.text;
+    if (source) summary = source.report ?? source.text;
   }
-  elements[inboxReply ? 'decision-reply-label' : 'reply-label'].textContent = answering ? 'Answering' : 'Replying to';
-  elements[summaryId].textContent = summary || (answering ? waitLabel('user_question') : 'Earlier message');
+  elements['reply-label'].textContent = 'Replying to';
+  elements[summaryId].textContent = summary || 'Earlier message';
 }
 
 export function renderComposer() {
@@ -174,7 +169,6 @@ export function renderComposer() {
   elements.composer.hidden = !canDecide;
   elements['view-only-notice'].hidden = !available || !!banner || canDecide;
   if (banner && wasComposing) (canAct ? action : headerFocusTarget()).focus({ preventScroll: true });
-  const decision = canDecide ? decisions.composer() : null;
   if (!canDecide) {
     assignDragDepth(0);
     elements.composer.classList.remove('dragover');
@@ -187,18 +181,16 @@ export function renderComposer() {
     return renderScreenshots(null, true);
   }
   const { composer } = context;
-  const reply = decision ? null : composer.reply;
-  const anchor = decision?.key ?? reply?.messageId;
+  const reply = composer.reply;
+  const anchor = reply?.messageId;
   if (composition && (composition.composer !== composer || composition.anchor !== anchor)) assignComposition(null);
-  const screenshots = decision ? null : screenshotsFor(composer)?.get(screenshotAnchor(reply));
+  const screenshots = screenshotsFor(composer)?.get(screenshotAnchor(reply));
   const notice = notices.get(context.id);
-  const body = decision?.text ?? composer.textAt(screenshotAnchor(reply));
-  const busy = !!decision?.busy || sendingMessages.has(composer);
-  const closedReply = closedQuestion(context, reply);
+  const body = composer.textAt(screenshotAnchor(reply));
+  const busy = sendingMessages.has(composer);
   elements['cancel-reply'].disabled = busy;
   const suggestion = nextSuggestion(context);
-  const target = decision ? { kind: 'wait', summary: decision.item.prompt?.trim() } : reply;
-  renderComposerCopy(context, target, !!decision, suggestion);
+  renderComposerCopy(context, reply, suggestion);
   const ghost = elements['composer-ghost'];
   ghost.hidden = !suggestion;
   ghost.firstElementChild.textContent = suggestion?.text ?? '';
@@ -207,23 +199,22 @@ export function renderComposer() {
     elements.message.value = body;
     fitMessage();
   }
-  elements.message.readOnly = busy || closedReply;
-  elements['attach-screenshots'].hidden = !!decision;
-  elements['attach-screenshots'].disabled = !!decision || busy || closedReply;
+  elements.message.readOnly = busy;
+  elements['attach-screenshots'].hidden = false;
+  elements['attach-screenshots'].disabled = busy;
   elements['attach-screenshots'].setAttribute('aria-disabled', String(!!screenshots?.loading));
   renderScreenshots(screenshots, busy || !!screenshots?.loading);
   elements.composer.setAttribute('aria-busy', String(busy));
-  elements.send.disabled = busy || !!composition || closedReply || !!decision?.blocked || !!screenshots?.loading ||
-    !body.trim() || byteLength(body) > composerLimit(context.data.limits, reply, decision);
+  elements.send.disabled = busy || !!composition || !!screenshots?.loading ||
+    !body.trim() || byteLength(body) > composerLimit(context.data.limits, reply);
   elements.composer.classList.toggle('can-send', !elements.send.disabled);
-  const screenshotError = !busy && !closedReply && screenshots?.error;
-  const needsMessageForImages = !busy && !closedReply && !screenshotError && !notice?.text &&
+  const screenshotError = !busy && screenshots?.error;
+  const needsMessageForImages = !busy && !screenshotError && !notice?.text &&
     !body.trim() && (screenshots?.images?.length ?? 0) > 0 && !screenshots?.loading;
   elements.notice.textContent = notice?.isError ? notice.text :
-    (closedReply ? 'This question is closed. You can still copy your reply.' :
-      screenshotError || notice?.text || (needsMessageForImages ? 'Add a message to send files.' : ''));
+    screenshotError || notice?.text || (needsMessageForImages ? 'Add a message to send files.' : '');
   elements.notice.classList.toggle('error', !!(notice?.isError || screenshotError));
-  elements.notice.classList.toggle('fading', !closedReply && !screenshotError && !needsMessageForImages && !!notice?.fading);
-  elements.notice.classList.toggle('sr-only', !closedReply && !screenshotError && !needsMessageForImages && !!notice?.quiet);
+  elements.notice.classList.toggle('fading', !screenshotError && !needsMessageForImages && !!notice?.fading);
+  elements.notice.classList.toggle('sr-only', !screenshotError && !needsMessageForImages && !!notice?.quiet);
   scheduleNoticeFade(context, notice);
 }

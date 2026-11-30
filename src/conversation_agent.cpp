@@ -211,7 +211,8 @@ Json ConversationTurns::taskView(const TaskData& task, bool full) const {
         auto view = taskSessionJson(session);
         view.erase("link");
         if (const auto report = taskRecords.latestReport(task.id, session.id); report && full)
-            view["report"] = {{"messageId", report->id}, {"status", report->status}, {"excerpt", bounded(scrub.text(report->text), 8000)}};
+            view["report"] = {{"messageId", report->id}, {"status", report->status}, {"resultRunId", report->resultRunId},
+                              {"excerpt", bounded(scrub.text(report->text), 8000)}};
         sessions.push_back(std::move(view));
     }
     Json view{{"taskId", task.id},

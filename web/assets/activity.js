@@ -17,7 +17,7 @@ import {
   sidebarIcons,
   view,
 } from './app-state.js';
-import { button, changed, openNavigation, runHref, waitLabel, waitText } from './app-core.js';
+import { button, changed, openNavigation, runHref } from './app-core.js';
 import { skeletonRows, triggerRowReveal } from './sidebar.js';
 import { startedLabel } from './timeline.js';
 
@@ -138,18 +138,16 @@ function requestRow(task, sessions, renderRow, renderSession = renderRow) {
   item.append(renderRow(task.request, taskStatus), links);
   return item;
 }
-function requestGroups(history, activeTasks, parallelTasks, canStop = false) {
-  const runsByTask = new Map(parallelTasks.map(task => [task.id, task.runs.filter(run => run.threadId)]));
+function requestGroups(history, activeTasks, canStop = false) {
   const groups = { working: [], waiting: [], done: [] };
   const withStopAction = (item, task) => {
-    if (!canStop || task.state === 'stopping') return item;
+    if (!canStop) return item;
     const stop = button(null, 'icon-button request-stop', () => {
       openNavigation(false);
       openDetail({ kind: 'stop-task', taskId: task.id });
     });
     stop.innerHTML = sidebarIcons.stop;
     stop.setAttribute('aria-label', 'Stop request');
-    stop.dataset.tooltip = 'Stop request';
     stop.dataset.tooltip = 'Stop request';
     if (item.classList.contains('request-task')) {
       item.classList.add('has-stop');
@@ -161,41 +159,15 @@ function requestGroups(history, activeTasks, parallelTasks, canStop = false) {
     return entry;
   };
   for (const task of [...activeTasks].sort((a, b) => b.id - a.id)) {
-    const sessions = runsByTask.get(task.id) ?? (task.session ? [{ ...task.session, state: task.state }] : []);
-    if (task.problem) {
-      const renderProblem = (request, session) => {
-        const label = waitLabel(task.problem.reason);
-        if (runHref(session)) {
-          const row = sessionRow(request, session, label, 'waiting');
-          row.dataset.tooltip = [task.problem.text, row.dataset.tooltip].join(' · ');
-          return row;
-        }
-        const title = [session.name, request].filter(Boolean).join(' · ');
-        const row = activityRow('button', 'session-row', title, label, 'waiting');
-        row.type = 'button';
-        row.dataset.tooltip = [task.problem.text, title].filter(Boolean).join(' · ');
-        row.addEventListener('click', () => {
-          openNavigation(false);
-          openDetail({ kind: 'wait', taskId: task.id, waitId: task.problem.id });
-        });
-        return row;
-      };
-      groups.waiting.push(withStopAction(requestRow(task, sessions, renderProblem, finishedSessionRow), task));
-      continue;
-    }
-    if (task.state === 'external_waiting') {
-      const renderWaiting = (request, session) => {
-        const row = sessionRow(request, session, task.waitingNote, 'waiting');
-        row.dataset.tooltip = [task.waitingNote, row.dataset.tooltip].join(' · ');
-        return row;
-      };
-      groups.waiting.push(withStopAction(requestRow(task, sessions, renderWaiting, finishedSessionRow), task));
-      continue;
-    }
-    groups.working.push(withStopAction(requestRow(task, sessions, (request, session) => sessionRow(request, session,
-      stateLabels[session.state] ?? session.state, session.state === 'confirmation_pending' ? 'waiting' :
-        !Object.hasOwn(sessionEndLabels, session.state) ? 'live' : '',
-      task.createdAt ? task.createdAt * 1000 : undefined)), task));
+    const live = (request, session) => {
+      const row = sessionRow(request, session, stateLabels[session.state] ?? session.state,
+        session.state === 'waiting' ? 'waiting' : !Object.hasOwn(sessionEndLabels, session.state) ? 'live' : '',
+        task.createdAt ? task.createdAt * 1000 : undefined);
+      if (session.detail) row.dataset.tooltip = [session.detail, row.dataset.tooltip].join(' · ');
+      return row;
+    };
+    const group = task.state === 'waiting' ? groups.waiting : groups.working;
+    group.push(withStopAction(requestRow(task, task.sessions ?? [], live), task));
   }
   const finished = [...history].sort((a, b) => b.id - a.id);
   for (const task of finished) {
@@ -224,13 +196,10 @@ export function renderActivity() {
   const data = view?.data;
   const loading = !!view && !data;
   const pending = view?.id ? decisions.pendingItemsFor(view.id) : [];
-  const inboxWaitIds = new Set(pending.filter((item) => item.waitId > 0).map((item) => item.waitId));
-  const problemWaitIds = new Set((data?.activeTasks ?? []).filter((task) => task.problem?.id > 0).map((task) => task.problem.id));
-  const extraWaits = (data?.waits ?? []).filter((task) => !inboxWaitIds.has(task.wait.id) && !problemWaitIds.has(task.wait.id));
-  if (changed('waits', view?.id, loading, pending, extraWaits)) {
+  if (changed('waits', view?.id, loading, pending)) {
     const revealedWaits = previousWaitsLoading && !loading;
     previousWaitsLoading = loading;
-    const waitCount = pending.length + extraWaits.length;
+    const waitCount = pending.length;
     elements['wait-count'].textContent = waitCount;
     elements['wait-count'].hidden = !waitCount;
     elements['wait-list'].setAttribute('aria-busy', loading);
@@ -247,16 +216,6 @@ export function renderActivity() {
       });
       return row;
     });
-    for (const task of extraWaits) {
-      const row = activityRow('button', 'wait-row', task.request, waitLabel(task.wait.reason), 'waiting');
-      row.type = 'button';
-      row.setAttribute('aria-description', waitText(task.wait) || task.request);
-      row.addEventListener('click', () => {
-        openNavigation(false);
-        openDetail({ kind: 'wait', taskId: task.id, waitId: task.wait.id });
-      });
-      rows.push(row);
-    }
     elements['wait-list'].replaceChildren(...rows);
     if (loading) elements['wait-list'].append(...skeletonRows(1));
     else if (revealedWaits && rows.length) triggerRowReveal(elements['wait-list']);
@@ -264,16 +223,15 @@ export function renderActivity() {
   }
   const history = [...(view?.loadedSessions.values() ?? [])];
   const activeTasks = data?.activeTasks ?? [];
-  const parallelTasks = data?.parallelTasks ?? [];
   const canStop = !!view?.composer;
   const more = elements['more-sessions'];
   more.hidden = !view?.sessionsBefore;
   more.disabled = !!view?.loadingSessions;
-  if (changed('sessions', view?.id, loading, canStop, history, activeTasks, parallelTasks,
+  if (changed('sessions', view?.id, loading, canStop, history, activeTasks,
     data?.compactions, dayFormat.format(Date.now()))) {
     const revealedSessions = previousSessionsLoading && !loading;
     previousSessionsLoading = loading;
-    const rows = requestGroups(history, activeTasks, parallelTasks, canStop);
+    const rows = requestGroups(history, activeTasks, canStop);
     const list = elements['session-list'];
     const open = new Set(Array.from(list.querySelectorAll('details[open]'), (item) => item.dataset.inspector));
     rows.push(...conversationSummaries(data?.compactions ?? [], open));

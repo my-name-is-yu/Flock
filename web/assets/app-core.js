@@ -1,8 +1,6 @@
 import { showAvatar } from './avatars.js';
-import { waitLabels } from './conversation-copy.mjs';
 import { node } from './dom.js';
 import {
-  bots,
   byId,
   conversationActions,
   conversationActionsTrigger,
@@ -89,19 +87,9 @@ export function linkToRun(run, label = 'Open in T3') {
   link.rel = 'noopener noreferrer';
   return link;
 }
-const openBotName = () => view?.data?.bot?.name ?? bots.find((bot) => bot.id === view?.id)?.name ?? 'The Bot';
-const withBotName = (text) => text?.replaceAll('$BOT', openBotName);
-export function waitLabel(reason) { return withBotName(waitLabels[reason]?.[0]) ?? 'Waiting for you'; }
-export function waitText(wait, { spokenByBot = false } = {}) {
-  const labels = waitLabels[wait.reason];
-  const fallback = withBotName((spokenByBot && labels?.[2]) || labels?.[1]);
-  if (wait.reason === 'policy_approval') return fallback;
-  return wait.text || fallback || 'Refresh the pending request.';
-}
 export function quotedText(source) {
   const data = source?.data;
   if (!data) return 'Earlier message';
-  if (source.kind === 'waiting') return waitText(data, { spokenByBot: true });
   return data.report || data.text || data.title || 'Earlier message';
 }
 export function changed(key, ...values) {

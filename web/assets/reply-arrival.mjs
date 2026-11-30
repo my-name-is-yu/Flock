@@ -1,11 +1,11 @@
 import { isSystemNotice } from './chat-grouping.mjs';
 
-const replyKinds = new Set(['conversation_reply', 'completed', 'report', 'waiting']);
+const replyKinds = new Set(['conversation_reply', 'completed', 'report']);
 
 export function replyArrivalId(events, previousHead) {
   if (previousHead == null) return;
   const added = events.filter((event) => event.id > previousHead &&
-    event.kind !== 'wait_closed' && !isSystemNotice(event));
+    !isSystemNotice(event));
   if (!added.length || added.length > 2) return;
   const reply = added.at(-1);
   if (!replyKinds.has(reply.kind)) return;

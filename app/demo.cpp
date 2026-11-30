@@ -37,13 +37,21 @@ class DemoModel final : public Model {
         const auto event = in.event.value("kind", "");
         if (event == "conversation_turn" && in.event.contains("sessionWake")) {
             const auto& task = in.event.value("task", Json::object());
-            if (!task.empty() && in.event.at("turn").empty() && std::ranges::find(in.tools, "complete") != in.tools.end()) {
-                const auto report = task.value("report", "");
-                Json args{{"report", report.empty() ? "The demo finished its assigned work." : report}};
+            if (task.value("reason", "") == "question") {
+                for (const auto& session : task.at("sessions"))
+                    if (session.contains("question"))
+                        for (const auto& field : session.at("question").at("fields"))
+                            return {{{"reply", {{"text", "The demo Session asks: " + field.value("prompt", "")}}, {}}}};
+            }
+            if (!task.empty() && in.event.at("turn").empty() && std::ranges::find(in.tools, "complete_task") != in.tools.end()) {
+                std::string report;
+                for (const auto& session : task.at("sessions"))
+                    if (session.contains("report")) report = session.at("report").value("excerpt", "");
+                Json args{{"taskId", task.at("taskId")}, {"report", report.empty() ? "The demo finished its assigned work." : report}};
                 if (!in.learningRunId.empty() && report == verificationReport)
                     args["learnings"] =
                         Json::array({{{"text", "./scripts/verify.sh runs the demo project's full check."}, {"runId", in.learningRunId}}});
-                return {{{"complete", std::move(args), "The demo Session reported that it completed the requested work."}}};
+                return {{{"complete_task", std::move(args), "The demo Session reported that it completed the requested work."}}};
             }
             return {{{"reply", {{"text", "The demo work finished."}}, {}}}};
         }
@@ -63,7 +71,7 @@ class DemoModel final : public Model {
                 const auto tool = last.value("tool", "");
                 std::string text = !ok                              ? "The demo couldn’t apply that request."
                                    : tool == "write_memory"         ? "I’ll remember that."
-                                   : tool == "answer_task_question" ? "I passed your answer to the task."
+                                   : tool == "answer_session_question" ? "I passed your answer to the Session."
                                    : tool == "read_result"          ? "The demo result records successful completion of simulated work. "
                                                                       "It contains no implementation details."
                                                                     : "I queued your request.";
@@ -86,15 +94,15 @@ class DemoModel final : public Model {
                           {{"baseVersion", in.event.at("memoryVersion")}, {"content", content}, {"summary", fridayMemory}},
                           {}}}};
             }
-            if (reply.is_object() && reply.value("kind", "") == "task_question" && reply.value("current", false)) {
-                return {{{"answer_task_question",
-                          {{"taskId", reply["taskId"]},
-                           {"waitId", reply["waitId"]},
-                           {"revisionId", reply["revisionId"]},
-                           {"generation", reply["generation"]},
-                           {"text", request}},
-                          {}}}};
-            }
+            // A reply while a demo Session waits on a question answers it.
+            for (const auto& task : in.task.value("tasks", Json::array()))
+                for (const auto& session : task.value("sessions", Json::array()))
+                    if (session.contains("question") && !session.at("question").at("fields").empty())
+                        return {{{"answer_session_question",
+                                  {{"taskId", task.at("taskId")},
+                                   {"sessionId", session.at("sessionId")},
+                                   {"answers", {{session.at("question").at("fields").at(0).at("id"), request}}}},
+                                  {}}}};
             if (reply.is_object() && reply.value("kind", "") == "result")
                 return {{{"read_result", {{"messageId", reply["messageId"]}}, {}}}};
             if (reply.is_object() && reply.value("kind", "") == "bot_message") {

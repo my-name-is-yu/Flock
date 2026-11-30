@@ -1,12 +1,10 @@
-import { taskWaitDecision } from './board-inbox.js';
 import { orderSetupNotices, setupNotice } from './bot-setup.js';
 import { isMemoryNotice, isSystemNotice, messagePlacement, messageSide } from './chat-grouping.mjs';
-import { closedLabels, pendingActionLabels, stateLabels } from './conversation-copy.mjs';
+import { stateLabels } from './conversation-copy.mjs';
 import { node, setMessageBody } from './dom.js';
 import { botThreadUrl } from './bot-thread.js';
 import { timelineMessages } from './event-history.mjs';
 import { messageAttachments } from './message-attachments.js';
-import { hasQuestionChoices, questionChoiceForm, questionReplyButton } from './question-choices.js';
 import { replyArrivalId } from './reply-arrival.mjs';
 import { createTimelineRows } from './timeline-rows.js';
 import {
@@ -26,9 +24,7 @@ import {
   motionAnimations,
   motionEaseOut,
   noHover,
-  openDetail,
   openNewBot,
-  operate,
   reducedMotion,
   refreshBots,
   render,
@@ -52,7 +48,6 @@ import {
   linkToRun,
   quotedText,
   runMotion,
-  waitText,
 } from './app-core.js';
 
 const updateTimelineRows = createTimelineRows(elements.timeline, elements.conversation);
@@ -119,27 +114,6 @@ async function copyMessage(control, text) {
     }, 1600);
   } catch { if (view) setNotice(view, 'Couldn’t copy the text.', true); }
 }
-export function questionActions(context, task, { dialog = false } = {}) {
-  const target = { kind: 'wait', messageId: task.wait.messageId, summary: waitText(task.wait) };
-  const actions = node('div', dialog ? 'wait-primary' : 'event-actions question-actions');
-  const choices = task.wait.choices;
-  const item = taskWaitDecision(context.id, task);
-  const busy = decisions.busy(item);
-  if (hasQuestionChoices(choices)) {
-    const { key, text, stale } = decisions.choice(item);
-    actions.append(questionChoiceForm({
-      key, prompt: target.summary, choices, dialog, answer: text, busy: busy || stale,
-      select: (answer) => decisions.selectChoice(item, answer),
-      submit: (answer) => void operate(context, task, 'answer', { text: answer }),
-    }));
-  }
-  const reply = questionReplyButton(() => {
-    if (view?.id === context.id) beginReply(target);
-  }, dialog);
-  reply.disabled = busy;
-  actions.append(reply);
-  return actions;
-}
 export function readOnlyChoices(choices) {
   const options = node('ul', 'read-only-choices');
   for (const choice of choices) options.append(node('li', null, choice));
@@ -152,7 +126,7 @@ export function nextSuggestion(context) {
   if (composerBusy || composer.textAt(0)) return null;
   if (['working', 'thinking'].includes(context.data.presence)) return null;
   let latest = null;
-  for (const event of context.events.values()) if (event.kind !== 'wait_closed' && (!latest || event.id > latest.id)) latest = event;
+  for (const event of context.events.values()) if (!latest || event.id > latest.id) latest = event;
   if (latest?.kind !== 'conversation_reply') return null;
   const text = latest.data.suggestions?.[0];
   if (typeof text !== 'string' || !text.trim()) return null;
@@ -294,7 +268,7 @@ export async function showConversationMessage(context, id, { bot, signal, prefer
       return;
     }
     const event = page.events.find((item) => item.id === id);
-    if (!event || event.kind === 'wait_closed' || event.kind === 'bot_message') {
+    if (!event || event.kind === 'bot_message') {
       error.textContent = 'That message is no longer in this conversation.';
       return;
     }
@@ -350,20 +324,6 @@ function runIcon(run) {
   link.replaceChildren(icon('open'));
   return link;
 }
-function verificationLine(run, showLink) {
-  const status = Object.hasOwn(stateLabels, run.state) ? stateLabels[run.state] : run.state;
-  const line = node('p', 'event-reason', [run.name, status].filter(Boolean).join(' · '));
-  if (run.commit) line.append(' · ', node('code', null, run.commit));
-  if (showLink) {
-    const link = runIcon(run);
-    if (link) {
-      link.setAttribute('aria-label', `Open ${run.name} in T3`);
-      line.append(link);
-    }
-  }
-  return line;
-}
-
 function memoryUndo(event, context, status) {
   const { data } = event;
   const undo = button('Undo', 'text-button', async () => {
@@ -562,33 +522,8 @@ function eventCard(event, context, place, report, dmLink, sender) {
   let quote = null;
   let replyTarget = null;
   let copy = data.text ?? '';
-  const pendingWait = event.kind === 'waiting' && !context.readOnly ? context.waits.get(data.id) : null;
 
-  if (event.kind === 'waiting') {
-    copy = waitText(data, { spokenByBot: true });
-    text.textContent = copy;
-    bubble.append(text);
-    const choices = pendingWait?.wait.choices ?? data.choices;
-    if (!context.canDecide && choices?.length) bubble.append(readOnlyChoices(choices));
-    if (context.canDecide && pendingWait?.wait.reason === 'user_question') extras.push(questionActions(view, pendingWait));
-    else if (pendingWait) {
-      if (pendingWait.wait.reason !== 'policy_approval') {
-        const open = node('div', 'event-actions question-actions');
-        const label = pendingActionLabels[pendingWait.wait.reason] ?? 'View request…';
-        open.append(button(label, 'button', () => openDetail({ kind: 'wait', taskId: pendingWait.id, waitId: data.id })));
-        extras.push(open);
-      }
-    } else if (!context.readOnly || context.closed.has(data.id)) {
-      const resolution = node('p', 'msg-resolution');
-      resolution.append(icon('check'), document.createTextNode(closedLabels[context.closed.get(data.id)] ?? 'Request closed'));
-      extras.push(resolution);
-      if (data.reason === 'user_question' && view.composer?.textAt(event.id)) {
-        extras.push(button('View reply draft', 'text-button', () => beginReply({
-          kind: 'wait', messageId: event.id, summary: copy,
-        })));
-      }
-    }
-  } else if (event.kind === 'conversation_reply') {
+  if (event.kind === 'conversation_reply') {
     setMessageBody(text, data.textHtml, data.text);
     text.classList.add('foldable-text');
     bubble.append(text);
@@ -606,24 +541,16 @@ function eventCard(event, context, place, report, dmLink, sender) {
     if (link) appendTrailingIcon(text, link);
     bubble.append(text);
     if (data.report) replyTarget = ['Reply to this result', { kind: 'result', messageId: event.id, summary: data.report }];
-    if (data.destination) {
-      bubble.append(verificationLine({name: data.destination, state: data.status, commit: data.commit}, false));
-    } else if (typeof data.status === 'string' && data.status && data.status !== 'completed') {
+    if (data.destination) bubble.append(node('p', 'event-reason', data.destination));
+    if (typeof data.status === 'string' && data.status && !['completed', 'finished'].includes(data.status)) {
       const status = Object.hasOwn(stateLabels, data.status) ? stateLabels[data.status] : data.status;
       bubble.append(node('p', 'event-reason', `Work ${status.toLowerCase()}`));
     }
-    if ((data.evidenceStatus || data.destination) && data.detail) bubble.append(node('p', 'event-reason', data.detail));
+    if (data.detail) bubble.append(node('p', 'event-reason', data.detail));
     if (data.truncated) bubble.append(node('p', 'event-reason', 'Open T3 to read the full report.'));
   } else if (event.kind === 'completed') {
-    const outcome = data.runStatus;
     setMessageBody(text, data.textHtml, data.text);
-    const lead = inlineEdge(text, false);
-    if (outcome === 'completed') {
-      lead.prepend(icon('check', 'glyph kind-icon result-success'), node('span', 'sr-only', 'Work complete: '));
-    } else if (['failed', 'cancelled', 'interrupted', 'rolled_back'].includes(outcome)) {
-      const tone = outcome === 'failed' ? 'result-failed' : 'result-interrupted';
-      lead.prepend(icon('resultWarning', `glyph kind-icon ${tone}`), node('span', 'sr-only', `Work ${stateLabels[outcome].toLowerCase()}: `));
-    }
+    inlineEdge(text, false).prepend(icon('check', 'glyph kind-icon result-success'), node('span', 'sr-only', 'Work complete: '));
     const link = runIcon(data.run);
     if (link) appendTrailingIcon(text, link);
     bubble.append(text);
@@ -637,14 +564,6 @@ function eventCard(event, context, place, report, dmLink, sender) {
       const noun = count === data.imageAttachmentCount ? 'image' : 'file';
       if (data.files?.length) bubble.append(messageAttachments(bot.id, data.messageId, data.files));
       else if (count > 0) bubble.append(node('p', 'message-attachments', `${count} ${noun}${count === 1 ? '' : 's'} attached`));
-    }
-    if (event.kind === 'user_answer') {
-      const question = data.question;
-      if (question && !place.afterQuestion) {
-        quote = node('p', 'msg-quote');
-        quote.append(icon('reply'), node('span', null, question));
-        quote.dataset.tooltip = question;
-      }
     }
     if (event.kind === 'conversation_message' && place.replyQuote) {
       quote = button(null, 'msg-quote msg-quote-link', () => {
@@ -671,23 +590,6 @@ function eventCard(event, context, place, report, dmLink, sender) {
       const description = details.join(' · ');
       note.title = description;
       note.append(node('span', 'sr-only', `Full delivery timing: ${description}`));
-      extras.push(note);
-    }
-    if (['request', 'conversation_message'].includes(event.kind)) {
-      for (const run of context.parallelTasks.get(event.taskId) ?? []) {
-        bubble.append(verificationLine(run, true));
-        if (run.detail) bubble.append(node('p', 'event-reason', run.detail));
-      }
-    }
-    const blocker = ['request', 'conversation_message'].includes(event.kind) ? context.queued.get(event.taskId)?.blockedBy : null;
-    if (blocker) {
-      const note = node('p', 'msg-note msg-queued');
-      if (blocker.request) {
-        note.append(icon('clock'), node('span', null, 'Queued after'), node('span', 'msg-queued-request', `“${blocker.request}”`));
-        note.setAttribute('aria-description', `Starts when “${blocker.request}” finishes`);
-      } else {
-        note.append(icon('clock'), node('span', null, 'Waiting for another Bot to finish in this project'));
-      }
       extras.push(note);
     }
   }
@@ -883,8 +785,8 @@ export function renderTimeline(scroll = 'auto', previousScroll = timelineScrollP
     else scroller.scrollTop = previousScroll.top;
     updateJumpToLatest();
   };
-  if (changed('timeline', view?.id, bots, source ?? [sidebarViewer, data?.composerPerson, data?.bot, events, data?.waits, data?.queued,
-    decisions.pendingKeys(), listLoaded, data?.presence, data?.activeTasks, data?.parallelTasks, data?.sessionTasks,
+  if (changed('timeline', view?.id, bots, source ?? [sidebarViewer, data?.composerPerson, data?.bot, events,
+    decisions.pendingKeys(), listLoaded, data?.presence, data?.activeTasks, data?.sessionTasks,
     dayFormat.format(Date.now()),
     decisions.itemsFor(view?.id).filter(item => item.itemKind === 'policy_approval')])) {
     scroller.setAttribute('aria-label', 'Conversation history');
@@ -1008,26 +910,10 @@ function conversationRows(data, events, keep, source) {
     canDecide: !source && !!view?.composer,
     readOnly: !!source,
     revealedTimeRow: view?.revealedTimeRow,
-    waits: new Map((data?.waits ?? []).map((task) => [task.wait.id, task])),
-    queued: new Map((data?.queued ?? []).map((task) => [task.id, task])),
-    parallelTasks: new Map((data?.parallelTasks ?? []).map((task) => [task.id, task.runs])),
-    closed: new Map(events.filter((event) => event.kind === 'wait_closed').map((event) => [event.data.waitId, event.data.resolution])),
   };
   const bot = timeline.bot;
   const botVersion = JSON.stringify([bot?.id, bot?.name, bot?.avatar]);
-  const approvals = source ? [] : decisions.itemsFor(view?.id).filter(item => item.itemKind === 'policy_approval' &&
-    (item.status !== 'pending' || !timeline.closed.has(item.waitId)));
-  const pendingByWait = new Map(approvals.filter(item => item.status === 'pending').map(item => [item.waitId, item]));
-  const replacements = new Map();
-  const anchoredToWait = new Set();
-  for (const event of events) {
-    if (event.kind !== 'waiting' || event.data.reason !== 'policy_approval') continue;
-    const item = pendingByWait.get(event.data.id);
-    if (item && item.taskId === event.taskId) {
-      replacements.set(event.id, item);
-      anchoredToWait.add(item.itemId);
-    }
-  }
+  const approvals = source ? [] : decisions.itemsFor(view?.id).filter(item => item.itemKind === 'policy_approval');
   const shown = timelineMessages(orderSetupNotices(events), dayLabel);
   const eventsById = new Map(events.map((event) => [event.id, event]));
   const rows = [];
@@ -1045,34 +931,13 @@ function conversationRows(data, events, keep, source) {
     const replyId = event.kind === 'conversation_message' ? event.data.replyToMessageId : 0;
     place.replyQuote = replyId && ![previous?.id, previousReport?.id].includes(replyId) ? quotedText(eventsById.get(replyId)) : null;
     if (place.timeBreak) rows.push(keep(`gap-${event.id}`, event.time, () => chatTimeBreak(event)));
-    const approval = replacements.get(event.id);
-    if (approval) {
-      rows.push(keep(`event-${event.id}`, ['approval', approval, decisions.busy(approval)], () => {
-        const card = decisions.inlinePolicyCard(approval);
-        card.id = `event-${event.id}`;
-        card.tabIndex = -1;
-        return card;
-      }));
-      previous = event;
-      previousReport = null;
-      return;
-    }
-    const wait = event.kind === 'waiting' ? timeline.waits.get(event.data.id) : null;
-    const waitDecision = wait && taskWaitDecision(view.id, wait);
-    const request = ['request', 'conversation_message'].includes(event.kind);
-    const blocker = request ? timeline.queued.get(event.taskId)?.blockedBy : null;
     const fromBotId = event.data.botMessage?.fromBotId;
     const sender = fromBotId ? bots.find(({ id }) => id === fromBotId) : null;
     const dmLink = sender && bot ? botThreadUrl(bot.id, fromBotId, event.id) : null;
     const row = keep(`event-${report?.id ?? event.id}`,
       [event, report, botVersion, dmLink, sender && [sender.name, sender.avatar], timeline.canDecide, timeline.readOnly, event.id === timeline.latestWebMessageId,
-        place.groupStart, place.taskStart, place.afterQuestion, place.replyQuote, wait,
-        event.kind === 'waiting' ? timeline.closed.get(event.data.id) : null,
-        waitDecision && decisions.busy(waitDecision),
-        wait?.wait.reason === 'user_question' && decisions.choice(waitDecision), blocker,
-        request ? timeline.parallelTasks.get(event.taskId) : null,
-        isSystemNotice(event) && bot?.canDelete,
-        event.kind === 'waiting' && !!view.composer?.textAt(event.id)],
+        place.groupStart, place.taskStart, place.replyQuote,
+        isSystemNotice(event) && bot?.canDelete],
       () => eventCard(event, timeline, place, report, dmLink, sender));
     if (place.side === 'bot') syncTimelineAvatar(row, place.groupEnd && bot, bot);
     row.classList.toggle('group-continues', !place.groupEnd);
@@ -1090,7 +955,7 @@ function conversationRows(data, events, keep, source) {
       }
     }
     for (const item of approvals) {
-      if (!anchoredToWait.has(item.itemId) && item.conversationEventId === event.id)
+      if (item.conversationEventId === event.id)
         rows.push(keep(`policy-${item.itemId}`, [item, decisions.busy(item)], () => decisions.inlinePolicyCard(item)));
     }
     previous = event;

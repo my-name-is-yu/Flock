@@ -1,5 +1,5 @@
 import './tooltip.js';
-import { mountBoardInbox, taskWaitDecision } from './board-inbox.js';
+import { mountBoardInbox } from './board-inbox.js';
 import { mountBotDeletion } from './bot-deletion.js';
 import { createBotEditor } from './bot-editor.js';
 import { mountBotPause } from './bot-pause.js';
@@ -36,7 +36,6 @@ import {
   assignNotificationDestination,
   assignOpenDetail,
   assignOpenNewBot,
-  assignOperate,
   assignPickerTarget,
   assignReadState,
   assignRefreshBots,
@@ -58,7 +57,6 @@ import {
   bots,
   byId,
   byteLength,
-  closedQuestion,
   composerDrafts,
   composerLimit,
   composition,
@@ -157,7 +155,6 @@ import {
   selectSection,
   setBotPaused,
   setDetail,
-  showDetailError,
 } from './bot-detail.js';
 
 // The parts of the page reach these through app-state.js, so they do not import this script.
@@ -166,7 +163,6 @@ assignSelectBot(selectBot);
 assignCloseDetail(closeDetail);
 assignRenderComposer(renderComposer);
 assignSetNotice(setNotice);
-assignOperate(operate);
 assignRender(render);
 assignOpenNewBot(openNewBot);
 assignHeaderFocusTarget(headerFocusTarget);
@@ -397,11 +393,10 @@ function render(scroll, liveAfterId) {
   scheduleReadCheck();
 }
 
-function mergeSessionTasks(context, tasks) {
+function mergeSessionTasks(context, tasks, { live = true } = {}) {
   for (const task of tasks) {
-    // A history page can arrive after a live update for the same task.
-    if (task.generation >= (context.loadedSessions.get(task.id)?.generation ?? 0))
-      context.loadedSessions.set(task.id, task);
+    // A history page can arrive after a live update for the same task, so it only fills gaps.
+    if (live || !context.loadedSessions.has(task.id)) context.loadedSessions.set(task.id, task);
   }
 }
 
@@ -414,14 +409,8 @@ function mergeLatest(context, latest) {
   mergeSessionTasks(context, latest.sessionTasks);
   context.data = latest;
   if (!latest.bot.paused) delete context.resumeError;
-  const composer = context.composer = latest.canDecide === true && !latest.bot.paused
+  context.composer = latest.canDecide === true && !latest.bot.paused
     ? composerDrafts(context.id, latest.composerPerson) : null;
-  if (!composer) return;
-  if (!sendingMessages.has(composer) && closedQuestion(context, composer.reply) && !composer.text &&
-      !screenshotsFor(composer)?.get(screenshotAnchor(composer.reply))?.images.length) {
-    composer.closeReply();
-    setNotice(context, 'That question is no longer open, so your reply wasn’t sent.');
-  }
 }
 async function conversationPage(timeline, before) {
   return api(botQuery('conversation', timeline.id, before));
@@ -564,7 +553,7 @@ async function loadSessions() {
   try {
     const page = await api(botQuery('sessions', context.id, cursor));
     if (context !== view) return;
-    mergeSessionTasks(context, page.sessionTasks);
+    mergeSessionTasks(context, page.sessionTasks, { live: false });
     context.sessionsBefore = page.sessionsBefore;
   } catch { if (context === view) setNotice(context, 'Couldn’t load earlier requests.', true); }
   finally {
@@ -573,41 +562,10 @@ async function loadSessions() {
   }
 }
 
-function operate(context, task, operation, data) {
-  const current = context.data?.waits.find((entry) => entry.id === task.id && entry.wait.id === task.wait.id);
-  return submitConversationDecision(context, taskWaitDecision(context.id, task),
-    current && taskWaitDecision(context.id, current), operation, data);
-}
-function submitConversationDecision(context, item, active, operation, data) {
-  if (view !== context || !context.composer ||
-      (responseViewers.get(context.data) ?? null) !== sidebarViewer || !active) return;
-  const selection = detail;
-  const isOpen = () => !item.itemKind && view === context && detail === selection &&
-    detail?.taskId === item.taskId && detail?.waitId === item.waitId;
-  return decisions.submitConversation(item, operation, data, {
-    active: { ...active, canDecide: true },
-    start: () => setNotice(context, 'Submitting action…'),
-    finish(error, refreshInbox) {
-      if (error) {
-        const message = responseErrors[error.message] ?? 'Flock could not confirm the action. Check the conversation.';
-        setNotice(context, message, true);
-        if (isOpen()) showDetailError(message);
-      } else {
-        setNotice(context, operation === 'answer' ? 'Answer received.' : 'Action received.');
-        if (isOpen()) closeDetail();
-      }
-      if (view?.id === context.id) {
-        return Promise.all([view.refresh(), error || !liveUpdates.live ? refreshBots() : refreshInbox()]);
-      }
-      return refreshInbox();
-    },
-  });
-}
 async function submit(event) {
   event.preventDefault();
   const context = view;
   if (!context?.composer || elements.send.disabled) return;
-  if (decisions.composer()) return decisions.submitAnswer();
   botThread.dismiss();
   if (leaveConversationSource(context)) {
     render('bottom');
@@ -677,7 +635,6 @@ const decisions = mountBoardInbox({
   refreshConversation(item) {
     if (view && (view.id === item.botId || view.id === item.conversationBotId)) return view.refresh();
   },
-  canCompose: () => !!view?.composer && responseViewers.get(view.data) === sidebarViewer,
   canDismiss: () => !menu && !conversationActions.open && !workspace.classList.contains('nav-open'),
   focusComposer() {
     const target = elements.composer.hidden || elements['composer-container'].hidden ? headerFocusTarget() : elements.message;
@@ -883,11 +840,11 @@ elements['screenshot-input'].addEventListener('change', (event) => {
 elements['screenshot-input'].addEventListener('cancel', () => { assignPickerTarget(null); });
 elements.message.addEventListener('paste', (event) => {
   const files = Array.from(event.clipboardData?.files ?? []);
-  if (!files.length || elements.message.readOnly || decisions.composer()) return;
+  if (!files.length || elements.message.readOnly) return;
   event.preventDefault();
   void addScreenshots(view, view.composer, view.composer.reply, files);
 });
-const canDropScreenshots = (event) => !elements.message.readOnly && !decisions.composer() &&
+const canDropScreenshots = (event) => !elements.message.readOnly &&
   Array.from(event.dataTransfer?.types ?? []).includes('Files');
 elements.composer.addEventListener('dragenter', (event) => {
   if (!canDropScreenshots(event)) return;
@@ -915,19 +872,17 @@ elements.composer.addEventListener('drop', (event) => {
 });
 function updateDraft() {
   if (!view?.composer || elements.message.readOnly) return;
-  const decision = decisions.composer();
   const reply = view.composer.reply;
-  if (decision) decisions.edit(elements.message.value);
-  else view.composer.edit(elements.message.value, reply);
+  view.composer.edit(elements.message.value, reply);
   fitMessage();
   notices.delete(view.id);
-  const limit = composerLimit(view.data.limits, reply, decision);
+  const limit = composerLimit(view.data.limits);
   if (byteLength(elements.message.value) > limit) setNotice(view, `Messages can be up to ${limit.toLocaleString('en')} bytes.`, true);
   else renderComposer();
 }
 elements.message.addEventListener('compositionstart', () => {
   if (!view?.composer || elements.message.readOnly) return;
-  assignComposition({ composer: view.composer, anchor: decisions.composer()?.key ?? view.composer.reply?.messageId });
+  assignComposition({ composer: view.composer, anchor: view.composer.reply?.messageId });
   renderComposer();
 });
 elements.message.addEventListener('compositionend', () => {

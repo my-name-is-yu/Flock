@@ -58,7 +58,7 @@ export function timelineMessages(events, dayOf) {
     if (sameRunResult(event, next) && dayOf(event.time) === dayOf(next.time)) {
       messages.push({ event: next, report: event });
       index++;
-    } else if (event.kind !== 'wait_closed') {
+    } else {
       messages.push({ event });
     }
   }

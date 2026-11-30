@@ -66,8 +66,6 @@ if(BUILD_TESTING)
     add_test(NAME flock_web_composer_attachments COMMAND "${FLOCK_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/composer-attachments.mjs" "${FLOCK_CHROME_EXECUTABLE}")
     set_tests_properties(flock_web_composer_attachments PROPERTIES TIMEOUT 30)
-    add_test(NAME flock_web_question_choices_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/question-choices.mjs" "${FLOCK_CHROME_EXECUTABLE}")
     add_test(NAME flock_web_conversation_find_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/conversation-find.mjs" "${FLOCK_CHROME_EXECUTABLE}")
     add_test(NAME flock_web_recurring_requests_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
@@ -79,7 +77,7 @@ if(BUILD_TESTING)
     add_test(NAME flock_web_stop_requests_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/stop-requests.mjs" "${FLOCK_CHROME_EXECUTABLE}")
     set_tests_properties(flock_web_bot_access_dom flock_web_system_settings_dom flock_web_bot_pause_dom flock_web_board_inbox_dom flock_web_board_inbox_live_retry
-      flock_web_question_choices_dom flock_web_conversation_find_dom
+      flock_web_conversation_find_dom
       flock_web_conversation_handoff_navigation flock_web_recurring_requests_dom flock_web_bot_workspace_dom flock_web_backdrop_dismiss_dom flock_web_stop_requests_dom PROPERTIES TIMEOUT 30)
   endif()
   flock_test_executable(flock_web_tests SOURCES tests/http.cpp tests/board_inbox.cpp tests/channels_local.cpp LIBRARIES flock_web Threads::Threads)

@@ -13,7 +13,7 @@ export function messageSide(event) {
     return 'system';
   if (event.kind === 'conversation_message' && event.data.channel?.channelKind)
     return event.data.channel.fromViewer === true ? 'user' : 'external';
-  return ['conversation_message', 'user_answer'].includes(event.kind) || (event.kind === 'request' && event.data.source !== 'automation') ? 'user' : 'bot';
+  return event.kind === 'conversation_message' || (event.kind === 'request' && event.data.source !== 'automation') ? 'user' : 'bot';
 }
 
 function sameDay(first, second) {
@@ -43,7 +43,6 @@ export function messagePlacement(previous, event, next) {
     groupEnd: !joinsGroup(event, next, side),
     timeBreak: side !== 'system' && timeBreak(previous, event),
     taskStart: previous?.taskId !== event.taskId,
-    afterQuestion: previous?.kind === 'waiting' && previous.data.id === event.data.waitId,
   };
 }
 

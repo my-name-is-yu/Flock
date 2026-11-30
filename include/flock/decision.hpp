@@ -6,7 +6,6 @@
 #include <string_view>
 
 namespace flockv0 {
-inline constexpr int minExternalCheckMinutes = 5;
 
 struct Decision {
     std::string tool;
