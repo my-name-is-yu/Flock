@@ -786,9 +786,10 @@ void mismatch(Scenario& fixture) {
     fixture.mini.configure({{"multiStatus", "completed"}, {"multiActualCommit", otherCommit}});
     fixture.advanceUntil([](const TaskView& task) { return task.task.state == TaskState::completed; }, "both outcomes should settle");
     const auto task = fixture.task();
-    check(task.task.runOutcome() == RunOutcome::partial_failure, "a different verified commit must fail the Mini check");
+    // T3's status stays as reported, and the Bot sees which commit each Run checked.
+    check(task.task.runOutcome() == RunOutcome::all_completed, "a Run on another commit was not kept as T3 reported it");
     fixture.checkResult(fixture.local, Scenario::result(task, fixture.local), "completed", fixture.model.commit);
-    fixture.checkResult(fixture.mini, Scenario::result(task, fixture.mini), "failed", otherCommit);
+    fixture.checkResult(fixture.mini, Scenario::result(task, fixture.mini), "completed", otherCommit);
 }
 
 void commitEvidence(Scenario& fixture) {

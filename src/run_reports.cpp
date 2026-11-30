@@ -100,10 +100,6 @@ bool TaskRunReports::recordDestinationReport(TaskData& task, DestinationRun& run
     auto status = observed.status;
     if (status.empty()) status = "failed";
     auto detail = observed.detail;
-    if (status == "completed" && task.requestedCommit && observed.checkedCommit != *task.requestedCommit) {
-        status = "failed";
-        if (detail.empty()) detail = "The Run did not verify the requested commit.";
-    }
     std::optional<bool> stopRequested;
     if (status == "interrupted" || status == "cancelled") {
         const auto action = outboxStorage.outbox(task, run.actionId);

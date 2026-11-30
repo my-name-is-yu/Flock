@@ -3581,6 +3581,40 @@ void pinnedDestinationFollowupKeepsVerificationContract() {
           "the completed follow-up did not retain the requested commit evidence");
 }
 
+void otherCommitRunsReachTheBotAsReported() {
+    Fixture f;
+    f.requireT3Connection = true;
+    f.restart();
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    constexpr auto request = "Check the pinned commit";
+    constexpr auto commit = "0123456789abcdef0123456789abcdef01234567";
+    constexpr auto rebased = "fedcba9876543210fedcba9876543210fedcba98";
+    f.t3.linksByGateway["desktop"].links.push_back({{"cloud", "desktop"}, "Cloud", T3EnvironmentLink::Status::reachable});
+    f.t3.projectsByEnvironment["cloud"] = {{"cloud-project", "Cloud fixture", {}}};
+    f.script(request, {start({{"environments", {"cloud"}}, {"commit", commit}})});
+    ConversationIntake(*f.store).receive(localOwner, f.routing(request), "other-commit", request);
+    f.runtime->runConversations();
+    const auto taskId = f.lastTurn().front().at("result").at("taskId").get<Id>();
+    f.advanceUntil(
+        [&] {
+            const auto task = f.task(taskId);
+            return task.contains("runResults") && destinationRunFor(task, "cloud").value("status", "") == "running";
+        },
+        "the pinned destination Run did not start");
+    Json woken;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (input.event.at("turn").empty() && input.event.contains("task")) woken = input.event.at("task");
+        return Decision{"no_reply", Json::object(), {}};
+    };
+    f.t3.finish(destinationRunFor(f.task(taskId), "cloud").at("runId").get<std::string>(), "Checked after the rebase", true, "completed",
+                rebased);
+    f.advanceUntil([&] { return !woken.is_null(); }, "the settled Run did not wake the Bot");
+    const auto run = woken.at("runResults").at(0);
+    check(run.value("status", "") == "completed" && run.value("commit", "") == rebased && run.value("commitMatches", true) == false &&
+              woken.value("requestedCommit", "") == commit,
+          "the Bot did not see a Run on another commit as T3 reported it");
+}
+
 void savedSessionSendAfterAccessLoss(std::string_view sendState, std::string_view closeRoute = "session_access") {
     Fixture f;
     f.requireT3Connection = true;
@@ -4836,6 +4870,22 @@ void remindersReachTheBotFirst() {
     f.reach(tasks.front().task.id, "running");
 }
 
+void botChoosesWhetherASessionSeesTheWebhookPayload() {
+    const auto fire = [](Json startArgs) {
+        Fixture f;
+        Automations(*f.store).createAutomation(localOwner, f.routing(),
+                                               {{"kind", "trigger"}, {"source", "deploy"}, {"request", "Check the deploy"}}, f.now);
+        f.script("Check the deploy", {start(std::move(startArgs))});
+        Automations(*f.store).receiveWebhook(localOwner, "deploy", "evt-1", {{"status", "payload-marker"}}, f.now);
+        f.runtime->runConversations();
+        f.advanceUntil([&] { return !f.t3.sent.empty(); }, "the webhook work did not start");
+        return f.t3.sent.front().instruction;
+    };
+    check(fire({{"includeEvent", false}}).find("payload-marker") == std::string::npos &&
+              fire(Json::object()).find("payload-marker") != std::string::npos,
+          "the Bot could not keep the webhook payload out of the Session");
+}
+
 void clearedStandingContextSupersedesPriorDelivery() {
     Fixture f([](std::string_view) { return "Use the April results."; });
     f.role = "Use the integration runner.";
@@ -4944,6 +4994,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 2 && std::string_view(argv[1]) == "pinned-commit-followup") {
             pinnedDestinationFollowupKeepsVerificationContract();
+            otherCommitRunsReachTheBotAsReported();
             std::cout << "Pinned destination follow-up verification passed with simulated T3\n";
             return 0;
         }
@@ -5001,6 +5052,7 @@ int main(int argc, char** argv) {
         standingContextFollowsTheLastDelivery();
         scheduledWorkUsesCurrentStandingContext();
         remindersReachTheBotFirst();
+        botChoosesWhetherASessionSeesTheWebhookPayload();
         clearedStandingContextSupersedesPriorDelivery();
         protectedStandingContextBlocksDispatch();
         linkedResultStartsANewSession();

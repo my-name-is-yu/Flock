@@ -152,6 +152,11 @@ Json toolSchema(const std::string& name, const ModelInput&) {
             {"type", "boolean"},
             {"description",
              "True only to resume the cancelled task that produced sourceResultMessageId, inheriting its criteria and instructions."}};
+        fields["includeEvent"] = {
+            {"type", "boolean"},
+            {"description",
+             "For work started from a webhook in event.automation: false keeps the webhook payload out of the Session, which then "
+             "gets only your request. Omit to include it."}};
     } else if (name == "send_to_task") {
         description =
             "Send an additional instruction to a task. For a multi-destination task, select one saved destination by friendly name, or by environmentId and projectId together; include gatewayEnvironmentId when that pair is ambiguous. Omit the selector only when exactly one destination is available.";
@@ -586,7 +591,8 @@ Flock starts a separate turn with event.sessionWake when messaged work finishes 
 that turn, read the Session history with flock_session_events using those identifiers, then decide what
 to do. When event.task is also present, event.sessionWake.reason describes why the task stopped and
 event.task.report holds the available Session report. For work across several environments, event.task.runResults
-holds each Run's status and report. Complete finished work with a report for your person,
+holds each Run's status and report. When event.task.requestedCommit is set, each Run's commit is the one it
+checked, and commitMatches says whether that is the requested commit. Complete finished work with a report for your person,
 open a pull request with the git tools and wait_for_event, send more work with send_to_task, or tell your
 person what you need. Only complete closes the task, and you can also use it with taskId when your person says a waiting
 task is done. If you reply or use no_reply without one of these tools, the task

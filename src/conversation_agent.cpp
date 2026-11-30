@@ -359,6 +359,8 @@ Json ConversationTurns::taskState(const TaskData& task, const Message& message, 
         if (!task.runResults().empty()) {
             for (const auto& run : task.runResults()) {
                 auto summary = destinationRunSummaryJson(run);
+                // T3's status stays as reported. The Bot decides whether work on another commit counts.
+                if (task.requestedCommit && run.report) summary["commitMatches"] = run.report->commit == *task.requestedCommit;
                 if (fullContract && run.report) summary["report"] = bounded(run.report->text, 2000);
                 if (run.detail) summary["detail"] = bounded(*run.detail, 320);
                 results.push_back(std::move(summary));
@@ -733,7 +735,10 @@ WHERE j.id=?1 AND j.id<?2 AND (j.conversation_bot_id=?3 OR t.bot_id=?3)
                          {"request", bounded(scrub.text(woken->intent), 4000)},
                          {"doneWhen", bounded(scrub.text(effectiveDoneWhen(*woken)), 1600)},
                          {"report", bounded(scrub.text(taskRecords.latestReportText(woken->id)), 8000)}};
-        if (woken->hasDestinations()) event["task"]["runResults"] = conversationTurns.taskState(*woken, message, true).at("runResults");
+        if (woken->hasDestinations()) {
+            event["task"]["runResults"] = conversationTurns.taskState(*woken, message, true).at("runResults");
+            if (woken->requestedCommit) event["task"]["requestedCommit"] = *woken->requestedCommit;
+        }
         const auto current = TaskEvents(database).currentEvent(*woken);
         if (const auto answer = field(current, "userAnswer"); !answer.empty())
             event["task"]["userAnswer"] = bounded(scrub.text(answer), 8000);
@@ -853,6 +858,8 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
         auto files = attachments.selectForTask(message, args);
         const auto doneWhen = text(args, "doneWhen", limits::session_prompt::maxDecisionTextBytes, false);
         const bool resume = args.value("resume", false);
+        if (args.contains("includeEvent") && !args.at("includeEvent").is_boolean()) throw ToolError("includeEvent must be true or false");
+        const bool includeEvent = args.value("includeEvent", true);
         std::optional<SessionModelSelection> requestedSessionModel;
         if (const auto selected = args.find("sessionModel"); selected != args.end()) {
             const auto session = normalizeSessionSettings(*selected);
@@ -887,6 +894,9 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
             fired != message.routing.end() && !message.routing.contains("sessionWake")) {
             auto task = taskRecords.load(id);
             task.trigger = RecordDecoder("messages", std::to_string(message.id)).decodeClosed(*fired, decodeTaskTrigger);
+            // The Bot can keep the webhook payload out of the Session when its request already says what matters.
+            if (auto* webhook = std::get_if<WebhookTaskTrigger>(&task.trigger->details); webhook && !includeEvent)
+                webhook->event = Json::object();
             taskRecords.save(task);
         }
         Json receipt{{"ok", true}, {"effect", "started"}, {"taskId", id}};
