@@ -29,6 +29,5 @@ bool canReceiveMessages(const WebCallbacks&);
 // Post the person's message to the Bot conversation, or return the receipt of the same message sent earlier.
 Json personMessage(Store&, const WebCallbacks&, const Person&, const std::string& bot, const std::string& text,
                    const std::string& clientMessageId, Id replyTo, const Json& attachments = Json::array());
-std::string answerMessageId(Id task, Id wait, std::string_view text);
 std::string_view conversationMediaKind(std::string_view mime);
 }

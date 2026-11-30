@@ -58,8 +58,4 @@ bool canReceiveMessages(const WebCallbacks& callbacks) {
     return !hasWebIdentities(callbacks) || static_cast<bool>(callbacks.resolveIdentity);
 }
 
-std::string answerMessageId(Id task, Id wait, std::string_view text) {
-    // A retry of the same answer is the same message, and a new answer to a question still open is a new one.
-    return "card-answer:" + std::to_string(task) + ":" + std::to_string(wait) + ":" + sha256Hex(text).substr(0, 16);
-}
 }

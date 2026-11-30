@@ -5,6 +5,7 @@
 #include "record_decode.hpp"
 #include "task_context_storage.hpp"
 #include "task_interaction_storage.hpp"
+#include "flock/command.hpp"
 #include "flock/limits.hpp"
 #include "flock/t3.hpp"
 #include "flock/types.hpp"
@@ -28,6 +29,14 @@ constexpr std::array sessionStatuses{
     std::pair{TaskSessionStatus::question, "question"sv},       std::pair{TaskSessionStatus::finished, "finished"sv},
     std::pair{TaskSessionStatus::failed, "failed"sv},           std::pair{TaskSessionStatus::interrupted, "interrupted"sv},
     std::pair{TaskSessionStatus::unknown, "unknown"sv},
+};
+
+constexpr std::array commandTools{
+    std::pair{CommandTool::delegate, "delegate"sv},
+    std::pair{CommandTool::start_in_session, "start_in_session"sv},
+    std::pair{CommandTool::follow_up, "follow_up"sv},
+    std::pair{CommandTool::answer_session_question, "answer_session_question"sv},
+    std::pair{CommandTool::message_session, "message_session"sv},
 };
 
 constexpr auto taskColumns = "id,bot_id,state,request,done_when,source_message_id,trigger_data,origin_environment_id,origin_thread_id,"
@@ -82,6 +91,14 @@ std::string_view taskStateName(TaskState state) {
 
 std::optional<TaskState> taskStateFromName(std::string_view name) {
     return enumValue(taskStates, name);
+}
+
+std::string_view commandToolName(CommandTool tool) {
+    return tool == CommandTool::none ? std::string_view{} : enumName(commandTools, tool);
+}
+
+std::optional<CommandTool> commandToolFromName(std::string_view name) {
+    return enumValue(commandTools, name);
 }
 
 std::string_view taskSessionStatusName(TaskSessionStatus status) {

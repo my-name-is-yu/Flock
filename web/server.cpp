@@ -205,12 +205,6 @@ ParsedProfile parseBotProfile(const Json& body, bool creating) {
     return {std::move(profile), std::move(image)};
 }
 
-Json operationData(const Json& body, std::string_view operation) {
-    if (operation == "answer") return {{"text", requiredText(body, "text", limits::messages::maxWaitAnswerBytes)}};
-    if (operation != "cancel") throw InputError("invalid_operation");
-    return Json::object();
-}
-
 bool hasSingleHeaderValue(const Request& req, const std::string& name, std::string_view value) {
     return req.get_header_value_count(name) == 1 && req.get_header_value(name) == value;
 }
@@ -741,7 +735,7 @@ private:
         return data;
     }
 
-    Json readBotView(const Person& person, const std::string& id, const Json& bot, const std::vector<TaskView>* changedSessionTasks) {
+    Json readBotView(const Person& person, const std::string& id, const Json& bot, const std::vector<TaskData>* changedSessionTasks) {
         Policy policy{store_};
         if (const auto cached = changes_.cachedBotView(person, id, bot)) {
             auto view = cached->data;
@@ -805,21 +799,11 @@ private:
                     return error(res, 400, e.code, e.what());
                 }
             }
-            const auto operation = requiredText(body, "operation", 32);
+            // A person can stop a task here; everything else about a task goes through the Bot.
+            if (requiredText(body, "operation", 32) != "cancel") throw InputError("Unknown task operation");
             const auto id = bodyId(body, "taskId");
-            const auto wait = bodyId(body, "waitId", operation == "cancel" ? 0 : 1);
-            auto data = operationData(body, operation);
-            const auto task = Tasks(store_).task(id);
-            if (task.task.botId != bot) return error(res, 404, "task_not_found");
-            const TaskTarget target{bot, id, wait, bodyId(body, "targetRevision", 0), bodyId(body, "targetGeneration", 0)};
-            // The person's answer goes to the Bot as their reply to its question.
-            if (const auto anchor =
-                    operation == "answer" && web::canReceiveMessages(callbacks_) ? TaskControl(store_).answerAnchor(actor, target) : 0) {
-                web::personMessage(store_, callbacks_, actor, bot, data.at("text"),
-                                   web::answerMessageId(id, wait, data.at("text").get<std::string>()), anchor);
-                return reply(res, 200, {{"accepted", true}});
-            }
-            TaskControl(store_).operate(actor, target, operation, data);
+            if (Tasks(store_).task(id).botId != bot) return error(res, 404, "task_not_found");
+            TaskControl(store_).cancel(actor, id);
             reply(res, 200, {{"accepted", true}});
         } catch (const InputError& e) {
             error(res, 400, e.what());
