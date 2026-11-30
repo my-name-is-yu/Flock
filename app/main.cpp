@@ -246,6 +246,18 @@ int externalMcpCommand(Arguments& args, const std::filesystem::path& home, const
     return 0;
 }
 
+// Whether a settings view shows a saved value that the running Flock does not use yet.
+bool unapplied(const Json& view) {
+    if (!view.is_object()) return false;
+    for (const auto& [key, value] : view.items()) {
+        if (key == "pending"
+                ? value == true || (value.is_object() && std::ranges::any_of(value, [](const Json& item) { return item == true; }))
+                : unapplied(value))
+            return true;
+    }
+    return false;
+}
+
 volatile std::sig_atomic_t stopRequested = 0;
 void requestStop(int) {
     stopRequested = 1;
@@ -254,7 +266,6 @@ void requestStop(int) {
 void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
     bool fixed = false, web = true;
     std::optional<unsigned> port;
-    RuntimeOptions options;
     while (!args.empty()) {
         const auto option = args.pop("run option");
         if (option == "--fixed")
@@ -278,166 +289,205 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
             return Json::array();
         }
     };
-    std::atomic<bool> skillsChanged = false;
-    Store store(home / "flock.sqlite3", {.memorySeed = [&](std::string_view id) { return bots.initialMemory(id); },
-                                         .saveBotSetup =
-                                             [&](Store& target, std::string_view id, const BotSetupEdit& edit, const Json& catalog) {
-                                                 bots.saveSetup(&target, id, edit, options.clock(), reportSchedule, catalog,
-                                                                edit.image ? std::optional(*edit.image) : std::nullopt);
-                                                 skillsChanged = true;
-                                             },
-                                         .botSetupCatalog = loadSetupModelCatalog});
-    SettingsSystem system(home, port);
-    SettingsConnections connections(home);
-    SettingsAccess access(store, std::getenv(environment::webIdentitiesFile));
-    const auto identities = access.identities();
-    const auto syncBotSkills = [&] {
-        if (web && !fixed) syncT3BotSkills(home, store, bots, identities.resolveRoot);
-    };
-    const auto savedPort = T3Connections(store).port();
-    if (savedPort && !web)
-        std::cerr << "Warning: Flock Session tools cannot reach Flock in headless mode. Start 'flock run' with Web enabled.\n";
-    if (const auto token = connections.githubToken(); !token.empty()) {
-        options.gitHost = makeGitHubHost(token);
-        GitEvents(store).protectGitCredential(token);
-    }
-    std::unique_ptr<Model> model;
-    std::unique_ptr<T3> t3;
-    std::optional<ChatGPTWeb> chatgptWeb;
-    if (fixed) {
-        model = makeDemoModel();
-        t3 = makeDemoT3();
-    } else {
-        auto chatgpt = std::make_unique<ChatGPTModel>(home / "credentials" / "chatgpt");
-        chatgptWeb.emplace(*chatgpt, access);
-        model = std::move(chatgpt);
-        t3 = makeT3Mcp(home / "credentials" / "t3");
-    }
-    options.requireT3Connection = !fixed;
-    options.botTools = connections.loadTools();
-    options.peers = [&](std::string_view botId) { return bots.peers(store, botId); };
-    options.automationError = [](std::string_view error) { std::cerr << "Unable to fire automations: " << error << '\n'; };
-    options.storageContention = [](std::string_view error) { std::cerr << "Flock storage busy: " << error << '\n'; };
-    options.intake = intake;
-    options.modelCatalog = loadSetupModelCatalog;
-    const SoulLoader soul = [&](std::string_view botId) { return bots.soul(botId); };
-    options.applyBotChange = [&](const BotChange& change, const Json& catalog) {
-        bots.apply(change, catalog);
-        skillsChanged = true;
-    };
-    options.reconcileBotCreation = [&](const BotChange& change) { return bots.reconcileCreation(change); };
-    Runtime runtime(store, *model, *t3, soul, options);
-    bots.syncSchedules(store, options.clock(), reportSchedule);
-    WebCallbacks callbacks{
-        [&] { return activeBotCards(store, bots.cards()); },
-        intake,
-        [&](const Person& creator, const Json& profile, const std::optional<AvatarImage>& image) {
-            const auto catalog = profile.is_object() ? loadSetupModelCatalog() : Json::array();
-            auto created = BotAccess{store}.createOwnedBot(creator, [&](const auto& publishOwned) {
-                return bots.create(profile, image, publishOwned, [&](auto bot, auto environment, auto project) {
-                    BotAccess{store}.rememberProjectAssignment(creator, bot, environment, project);
-                }, catalog);
-            });
-            syncBotSkills();
-            return created;
-        },
-        {},
-        [&](std::string_view botId) { return bots.avatarImage(botId); },
-        identities.authenticate,
-        options.clock,
-    };
-    callbacks.resolveIdentity = identities.resolveRoot;
-    callbacks.configuredPerson = identities.resolvePerson;
-    callbacks.identityRequired = [&access] { return access.enabled(); };
-    connections.configureChannels(store, callbacks);
-    callbacks.sessionT3 = t3.get();
-    callbacks.demoMode = fixed;
-    callbacks.botDeleted = syncBotSkills;
-    if (chatgptWeb)
-        chatgptWeb->configure(callbacks);
-    else {
-        callbacks.modelStatus = [] { return Json{{"connected", true}, {"demo", true}}; };
-        callbacks.modelCatalog = [] { return Json::array({{{"slug", "demo"}, {"displayName", "Demo"}}}); };
-    }
-    setupModelCatalog = callbacks.modelCatalog;
-    callbacks.updateBot = [&](const Person& editor, std::string_view botId, const Json& profile, const std::optional<AvatarImage>& image) {
-        const auto catalog = field(profile, "reasoningEffort").empty() ? Json::array() : loadSetupModelCatalog();
-        if (profile.contains("sessionModel") || profile.contains("workspaceStrategy"))
-            return bots.saveSetup(&store, botId, {profile, {}}, options.clock(), reportSchedule, catalog);
-        if (botRunSettingCount(profile))
-            return bots.updateRunSettings(store, botId, profile, options.clock(), reportSchedule, catalog, &editor);
-        auto saved = bots.updateProfile(botId, profile, image);
-        if (profile.contains("name")) syncBotSkills();
-        return saved;
-    };
-    callbacks.installationSettings = [&](const Person& actor) {
-        auto availableConnections = connections.view();
-        availableConnections.at("channels")["canManageHost"] = actor == localOwner;
-        return Json{{"access", access.view(actor)},
-                    {"system", system.view(T3Connections(store).port())},
-                    {"connections", std::move(availableConnections)}};
-    };
-    callbacks.changeInstallationSettings = [&](const Person& actor, std::string_view section, const Json& args) {
-        if (section == "access") return access.change(actor, args);
-        if (section == "system") return system.change(args, T3Connections(store).port());
-        if (section == "channels" && actor != localOwner) {
-            const auto action = args.value("action", "");
-            if (action == "saveMachine" || action == "removeMachine" || (action == "options" && args.contains("sessionCredential")))
-                throw AccessDenied{};
-        }
-        return connections.change(section, args);
-    };
-    callbacks.botChannels = [&](std::string_view bot) { return connections.botChannels(bot); };
-    callbacks.changeBotChannel = [&](std::string_view bot, const Json& args) { return connections.changeBotChannel(bot, args, store); };
-    T3WebSetup t3Setup(home);
-    t3Setup.configure(callbacks, store, !fixed);
-    std::mutex remoteUrlMutex;
-    std::string remoteUrl;
-    callbacks.remoteSessionMcpUrl = [&] {
-        std::lock_guard lock(remoteUrlMutex);
-        return remoteUrl;
-    };
-    const auto remoteCallbacks = callbacks;
-    std::unique_ptr<WebServer> server, remoteServer;
-    if (web) {
-        callbacks.githubWebhookSecret = connections.githubWebhookSecret();
-        const auto firstPort = system.startupPort(savedPort);
-        const auto onBound = [&](unsigned boundPort) {
-            rebindT3Port(store, boundPort);
-            system.listenerStarted(boundPort);
-            t3Setup.listeningOn(boundPort);
+    unsigned boundPort = 0;
+    std::atomic<bool> portChange = true;
+    for (bool reload = true; reload && !stopRequested;) {
+        // A saved setting rebuilds the running Flock instead of waiting for a restart.
+        RuntimeOptions options;
+        std::atomic<bool> reloadRequested = false;
+        std::atomic<bool> skillsChanged = false;
+        Store store(home / "flock.sqlite3", {.memorySeed = [&](std::string_view id) { return bots.initialMemory(id); },
+                                             .saveBotSetup =
+                                                 [&](Store& target, std::string_view id, const BotSetupEdit& edit, const Json& catalog) {
+                                                     bots.saveSetup(&target, id, edit, options.clock(), reportSchedule, catalog,
+                                                                    edit.image ? std::optional(*edit.image) : std::nullopt);
+                                                     skillsChanged = true;
+                                                 },
+                                             .botSetupCatalog = loadSetupModelCatalog});
+        // A launch with an automatic port keeps the port it got when settings rebuild Flock.
+        SettingsSystem system(home, port == 0u && boundPort ? std::optional(boundPort) : port);
+        const auto startedAt =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        SettingsConnections connections(home);
+        SettingsAccess access(store, std::getenv(environment::webIdentitiesFile));
+        const auto identities = access.identities();
+        const auto syncBotSkills = [&] {
+            if (web && !fixed) syncT3BotSkills(home, store, bots, identities.resolveRoot);
         };
-        try {
-            server = startWeb(store, firstPort, callbacks, onBound);
-        } catch (const std::exception&) {
-            const auto recovery = system.recoveryPort(savedPort);
-            if (!recovery || *recovery == firstPort) throw;
-            std::cerr << "Could not apply the saved Web port. Starting Flock on its previous port.\n";
-            server = startWeb(store, *recovery, std::move(callbacks), onBound);
+        const auto savedPort = T3Connections(store).port();
+        if (savedPort && !web)
+            std::cerr << "Warning: Flock Session tools cannot reach Flock in headless mode. Start 'flock run' with Web enabled.\n";
+        if (const auto token = connections.githubToken(); !token.empty()) {
+            options.gitHost = makeGitHubHost(token);
+            GitEvents(store).protectGitCredential(token);
         }
-        syncBotSkills();
-        std::cout << "Flock Web UI at http://127.0.0.1:" << server->port() << std::endl;
-        if (const auto& address = system.remoteAddress()) {
+        std::unique_ptr<Model> model;
+        std::unique_ptr<T3> t3;
+        std::optional<ChatGPTWeb> chatgptWeb;
+        if (fixed) {
+            model = makeDemoModel();
+            t3 = makeDemoT3();
+        } else {
+            auto chatgpt = std::make_unique<ChatGPTModel>(home / "credentials" / "chatgpt");
+            chatgptWeb.emplace(*chatgpt, access);
+            model = std::move(chatgpt);
+            t3 = makeT3Mcp(home / "credentials" / "t3");
+        }
+        options.requireT3Connection = !fixed;
+        options.botTools = connections.loadTools();
+        options.peers = [&](std::string_view botId) { return bots.peers(store, botId); };
+        options.automationError = [](std::string_view error) { std::cerr << "Unable to fire automations: " << error << '\n'; };
+        options.storageContention = [](std::string_view error) { std::cerr << "Flock storage busy: " << error << '\n'; };
+        options.intake = intake;
+        options.modelCatalog = loadSetupModelCatalog;
+        const SoulLoader soul = [&](std::string_view botId) { return bots.soul(botId); };
+        options.applyBotChange = [&](const BotChange& change, const Json& catalog) {
+            bots.apply(change, catalog);
+            skillsChanged = true;
+        };
+        options.reconcileBotCreation = [&](const BotChange& change) { return bots.reconcileCreation(change); };
+        std::optional<Runtime> runtime;
+        runtime.emplace(store, *model, *t3, soul, options);
+        bots.syncSchedules(store, options.clock(), reportSchedule);
+        WebCallbacks callbacks{
+            [&] { return activeBotCards(store, bots.cards()); },
+            intake,
+            [&](const Person& creator, const Json& profile, const std::optional<AvatarImage>& image) {
+                const auto catalog = profile.is_object() ? loadSetupModelCatalog() : Json::array();
+                auto created = BotAccess{store}.createOwnedBot(creator, [&](const auto& publishOwned) {
+                    return bots.create(
+                        profile, image, publishOwned,
+                        [&](auto bot, auto environment, auto project) {
+                            BotAccess{store}.rememberProjectAssignment(creator, bot, environment, project);
+                        },
+                        catalog);
+                });
+                syncBotSkills();
+                return created;
+            },
+            {},
+            [&](std::string_view botId) { return bots.avatarImage(botId); },
+            identities.authenticate,
+            options.clock,
+        };
+        callbacks.resolveIdentity = identities.resolveRoot;
+        callbacks.configuredPerson = identities.resolvePerson;
+        callbacks.identityRequired = [&access] { return access.enabled(); };
+        connections.configureChannels(store, callbacks);
+        callbacks.sessionT3 = t3.get();
+        callbacks.demoMode = fixed;
+        callbacks.botDeleted = syncBotSkills;
+        if (chatgptWeb)
+            chatgptWeb->configure(callbacks);
+        else {
+            callbacks.modelStatus = [] { return Json{{"connected", true}, {"demo", true}}; };
+            callbacks.modelCatalog = [] { return Json::array({{{"slug", "demo"}, {"displayName", "Demo"}}}); };
+        }
+        setupModelCatalog = callbacks.modelCatalog;
+        callbacks.updateBot = [&](const Person& editor, std::string_view botId, const Json& profile,
+                                  const std::optional<AvatarImage>& image) {
+            const auto catalog = field(profile, "reasoningEffort").empty() ? Json::array() : loadSetupModelCatalog();
+            if (profile.contains("sessionModel") || profile.contains("workspaceStrategy"))
+                return bots.saveSetup(&store, botId, {profile, {}}, options.clock(), reportSchedule, catalog);
+            if (botRunSettingCount(profile))
+                return bots.updateRunSettings(store, botId, profile, options.clock(), reportSchedule, catalog, &editor);
+            auto saved = bots.updateProfile(botId, profile, image);
+            if (profile.contains("name")) syncBotSkills();
+            return saved;
+        };
+        callbacks.installationSettings = [&](const Person& actor) {
+            auto availableConnections = connections.view();
+            availableConnections.at("channels")["canManageHost"] = actor == localOwner;
+            return Json{{"startedAt", startedAt},
+                        {"access", access.view(actor)},
+                        {"system", system.view(T3Connections(store).port())},
+                        {"connections", std::move(availableConnections)}};
+        };
+        callbacks.changeInstallationSettings = [&](const Person& actor, std::string_view section, const Json& args) {
+            if (section == "access") return access.change(actor, args);
+            if (section == "channels" && actor != localOwner) {
+                const auto action = args.value("action", "");
+                if (action == "saveMachine" || action == "removeMachine" || (action == "options" && args.contains("sessionCredential")))
+                    throw AccessDenied{};
+            }
+            auto result = section == "system" ? system.change(args, T3Connections(store).port()) : connections.change(section, args);
+            if (unapplied(result) && result.is_object()) {
+                reloadRequested = true;
+                if (section == "system" && args.contains("port")) portChange = true;
+                unsigned target = 0;
+                try {
+                    if (portChange)
+                        target = SettingsSystem(home, port == 0u && boundPort ? std::optional(boundPort) : port)
+                                     .startupPort(T3Connections(store).port());
+                } catch (const std::exception&) {
+                }
+                result["reload"] = {{"startedAt", startedAt}, {"port", target ? target : boundPort}};
+            }
+            return result;
+        };
+        callbacks.botChannels = [&](std::string_view bot) { return connections.botChannels(bot); };
+        callbacks.changeBotChannel = [&](std::string_view bot, const Json& args) {
+            auto result = connections.changeBotChannel(bot, args, store);
+            if (unapplied(connections.view())) reloadRequested = true;
+            return result;
+        };
+        T3WebSetup t3Setup(home);
+        t3Setup.configure(callbacks, store, !fixed);
+        std::mutex remoteUrlMutex;
+        std::string remoteUrl;
+        callbacks.remoteSessionMcpUrl = [&] {
+            std::lock_guard lock(remoteUrlMutex);
+            return remoteUrl;
+        };
+        const auto remoteCallbacks = callbacks;
+        std::unique_ptr<WebServer> server, remoteServer;
+        if (web) {
+            callbacks.githubWebhookSecret = connections.githubWebhookSecret();
+            // Only a port save moves Flock. Other settings rebuild it on the port it already serves.
+            const auto chosenPort = portChange || !boundPort ? system.startupPort(savedPort) : 0u;
+            const auto firstPort = chosenPort ? chosenPort : boundPort;
+            portChange = false;
+            const auto onBound = [&](unsigned bound) {
+                boundPort = bound;
+                rebindT3Port(store, bound);
+                system.listenerStarted(bound);
+                t3Setup.listeningOn(bound);
+            };
             try {
-                remoteServer = startRemoteSessionMcp(store, *address, server->port(), remoteCallbacks);
-                std::lock_guard lock(remoteUrlMutex);
-                remoteUrl = remoteSessionMcpUrl(*address, server->port());
-                std::cout << "Flock Session tools for other computers at " << remoteUrl << std::endl;
-            } catch (const std::exception& error) {
-                std::cerr << error.what() << ". Check the address for other computers in Flock settings.\n";
+                server = startWeb(store, firstPort, callbacks, onBound);
+            } catch (const std::exception&) {
+                const auto recovery = system.recoveryPort(savedPort);
+                if (!recovery || *recovery == firstPort) throw;
+                std::cerr << "Could not apply the saved Web port. Starting Flock on its previous port.\n";
+                server = startWeb(store, *recovery, std::move(callbacks), onBound);
+            }
+            syncBotSkills();
+            std::cout << "Flock Web UI at http://127.0.0.1:" << server->port() << std::endl;
+            if (const auto& address = system.remoteAddress()) {
+                try {
+                    remoteServer = startRemoteSessionMcp(store, *address, server->port(), remoteCallbacks);
+                    std::lock_guard lock(remoteUrlMutex);
+                    remoteUrl = remoteSessionMcpUrl(*address, server->port());
+                    std::cout << "Flock Session tools for other computers at " << remoteUrl << std::endl;
+                } catch (const std::exception& error) {
+                    std::cerr << error.what() << ". Check the address for other computers in Flock settings.\n";
+                }
             }
         }
-    }
-    std::signal(SIGINT, requestStop);
-    std::signal(SIGTERM, requestStop);
-    if (!web) std::cout << "Flock Runtime is running in headless mode." << std::endl;
+        std::signal(SIGINT, requestStop);
+        std::signal(SIGTERM, requestStop);
+        if (!web) std::cout << "Flock Runtime is running in headless mode." << std::endl;
 
-    while (!stopRequested) {
-        if (skillsChanged.exchange(false)) syncBotSkills();
-        runtime.tickConcurrent();
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        while (!stopRequested && !reloadRequested) {
+            if (skillsChanged.exchange(false)) syncBotSkills();
+            runtime->tickConcurrent();
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+        // Finish the running work while the Web listener still serves, then rebuild.
+        runtime->requestStop();
+        runtime.reset();
+        reload = reloadRequested;
     }
-    runtime.requestStop();
 }
 
 void operate(const std::filesystem::path& home, const std::string& operation, Arguments& args) {

@@ -207,7 +207,6 @@ main.settings-page { width: 100%; max-width: 46rem; margin: 0 auto; padding: var
 .setting-state[data-state="error"] { color: var(--danger); }
 .row-label .system-values { display: inline; }
 .system-values b { font-weight: 500; }
-.restart-notice .row-label strong { color: var(--warning); }
 
 .installation-dialog {
   width: min(34rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); margin: auto;
