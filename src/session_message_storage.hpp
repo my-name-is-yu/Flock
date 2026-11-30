@@ -58,7 +58,6 @@ private:
     std::optional<CallOutcome> prepareSessionSend(SessionSend&);
     void probeSessionSendTarget(SessionSend&);
     std::optional<CallOutcome> approveSessionSend(SessionSend&);
-    std::optional<CallOutcome> startSessionSend(SessionSend&);
     void deliverSessionSend(SessionSend&);
     Database& database;
     BotLifecycleStorage& botLifecycle;

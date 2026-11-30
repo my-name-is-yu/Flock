@@ -37,7 +37,6 @@ VALUES
     ('index', 'session_message_sends_due', 'session_message_sends', 'CREATE INDEX session_message_sends_due ON session_message_sends(interrupt_at) WHERE interrupt_at IS NOT NULL'),
     ('index', 'session_message_sends_retry', 'session_message_sends', 'CREATE INDEX session_message_sends_retry ON session_message_sends(retry_at) WHERE retry_at IS NOT NULL'),
     ('index', 'session_message_waits_participation', 'session_message_waits', 'CREATE INDEX session_message_waits_participation ON session_message_waits(bot,environment,thread)'),
-    ('index', 'session_queue_cancellations_due', 'session_queue_cancellations', 'CREATE INDEX session_queue_cancellations_due ON session_queue_cancellations(retry_at) WHERE state=''pending'''),
     ('index', 'sqlite_autoindex_automation_firings_1', 'automation_firings', NULL),
     ('index', 'sqlite_autoindex_automations_1', 'automations', NULL),
     ('index', 'sqlite_autoindex_bot_creation_intents_1', 'bot_creation_intents', NULL),
@@ -90,7 +89,6 @@ VALUES
     ('index', 'sqlite_autoindex_session_message_sends_1', 'session_message_sends', NULL),
     ('index', 'sqlite_autoindex_session_message_waits_1', 'session_message_waits', NULL),
     ('index', 'sqlite_autoindex_session_participations_1', 'session_participations', NULL),
-    ('index', 'sqlite_autoindex_session_queue_cancellations_1', 'session_queue_cancellations', NULL),
     ('index', 'sqlite_autoindex_session_read_refs_1', 'session_read_refs', NULL),
     ('index', 'sqlite_autoindex_session_read_refs_2', 'session_read_refs', NULL),
     ('index', 'sqlite_autoindex_t3_connected_environments_1', 't3_connected_environments', NULL),
@@ -220,7 +218,6 @@ VALUES
   result_run_id TEXT, run_status TEXT, message_id INTEGER,
   git_event_id TEXT, operation_id TEXT,
   reply_to_message_id INTEGER, conversation_route TEXT, conversation_status TEXT,
-  session_participation_id INTEGER, session_stop_id INTEGER,
   CHECK(task_id IS NOT NULL OR conversation_bot_id IS NOT NULL))'),
     ('table', 'local_machine_connections', 'local_machine_connections', 'CREATE TABLE local_machine_connections(
       id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, task_id INTEGER NOT NULL REFERENCES tasks(id),
@@ -321,12 +318,6 @@ VALUES
  state TEXT NOT NULL CHECK(state IN (''active'',''removed'',''left'')),
  stopped_through INTEGER NOT NULL DEFAULT 0,
  UNIQUE(bot_id,environment_id,thread_id))'),
-    ('table', 'session_queue_cancellations', 'session_queue_cancellations', 'CREATE TABLE session_queue_cancellations(
- participation_id INTEGER NOT NULL REFERENCES session_participations(id), run TEXT NOT NULL,
- stop_id INTEGER NOT NULL REFERENCES journal(id),
- state TEXT NOT NULL DEFAULT ''pending'' CHECK(state IN (''pending'',''cancelled'',''started'',''unavailable'')),
- retry_at INTEGER NOT NULL DEFAULT 0,
- PRIMARY KEY(participation_id,run))'),
     ('table', 'session_read_refs', 'session_read_refs', 'CREATE TABLE session_read_refs(
   ref TEXT PRIMARY KEY, bot TEXT NOT NULL, kind INTEGER NOT NULL,
   environment TEXT NOT NULL, thread TEXT NOT NULL, payload TEXT NOT NULL,

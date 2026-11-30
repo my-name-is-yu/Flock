@@ -9,7 +9,7 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 33;
+constexpr Id schemaVersion = 34;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
@@ -37,7 +37,6 @@ CREATE TABLE journal(
   result_run_id TEXT, run_status TEXT, message_id INTEGER,
   git_event_id TEXT, operation_id TEXT,
   reply_to_message_id INTEGER, conversation_route TEXT, conversation_status TEXT,
-  session_participation_id INTEGER, session_stop_id INTEGER,
   CHECK(task_id IS NOT NULL OR conversation_bot_id IS NOT NULL));
 CREATE INDEX journal_task ON journal(task_id,id);
 CREATE UNIQUE INDEX bot_setup_operation ON journal(operation_id) WHERE kind='bot_setup_updated';
@@ -162,13 +161,6 @@ CREATE TABLE session_invitations(
  FOREIGN KEY(source_message_id,step) REFERENCES conversation_steps(message_id,step));
 CREATE INDEX session_invitations_inviter ON session_invitations(inviter_participation_id);
 CREATE INDEX session_message_waits_participation ON session_message_waits(bot,environment,thread);
-CREATE TABLE session_queue_cancellations(
- participation_id INTEGER NOT NULL REFERENCES session_participations(id), run TEXT NOT NULL,
- stop_id INTEGER NOT NULL REFERENCES journal(id),
- state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','cancelled','started','unavailable')),
- retry_at INTEGER NOT NULL DEFAULT 0,
- PRIMARY KEY(participation_id,run));
-CREATE INDEX session_queue_cancellations_due ON session_queue_cancellations(retry_at) WHERE state='pending';
 CREATE TABLE t3_connector(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, person_id TEXT NOT NULL,
  token_digest TEXT NOT NULL, port INTEGER NOT NULL);

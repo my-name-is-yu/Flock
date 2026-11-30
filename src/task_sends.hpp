@@ -17,6 +17,7 @@ class BotLifecycleStorage;
 class ConversationMessages;
 class ConversationTurns;
 class Database;
+class Transaction;
 class MemoryStorage;
 class Policy;
 class PolicyApprovals;
@@ -73,7 +74,7 @@ private:
     void address(Send&);
     void probe(Send&);
     std::optional<CallOutcome> approve(Send&);
-    std::optional<CallOutcome> start(Send&);
+    std::optional<CallOutcome> start(Send&, Transaction&);
     void deliver(Send&);
     std::string workPrompt(const Send&, const Target&, Seconds now) const;
     void fail(const Send&, Json result);

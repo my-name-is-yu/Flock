@@ -348,15 +348,11 @@ std::optional<CallOutcome> SessionMessageStorage::prepareSessionSend(SessionSend
     auto row = database.query("SELECT effect FROM conversation_steps WHERE message_id=? AND step=? AND result IS NULL", {id, send.step});
     if (!row.next()) return stop;
     if (!row.string(0).empty()) {
-        if (field(row.json(0), "sendState") == "prepared") {
-            saveSessionSendStep(send, {{"ok", false}, {"delivery", "not_accepted"}, {"error", "The T3 Session message was not sent."}});
-        } else {
-            receipts.saveResult(message.bot, id, send.step,
-                                {{"ok", false},
-                                 {"delivery", "unknown"},
-                                 {"error", "Flock restarted while sending this. Check the Session before sending again."},
-                                 {"attachments", row.json(0).value("attachments", Json::array())}});
-        }
+        receipts.saveResult(message.bot, id, send.step,
+                            {{"ok", false},
+                             {"delivery", "unknown"},
+                             {"error", "Flock restarted while sending this. Check the Session before sending again."},
+                             {"attachments", row.json(0).value("attachments", Json::array())}});
         transaction.commit();
         return advance;
     }
@@ -425,11 +421,10 @@ std::optional<CallOutcome> SessionMessageStorage::approveSessionSend(SessionSend
         transaction.commit();
         return gate == ApprovalGate::waiting ? waiting : advance;
     }
-    Json effect{{"kind", "message_session"}, {"sendState", "prepared"}};
-    database.exec("UPDATE conversation_steps SET effect=? WHERE message_id=? AND step=? "
-                  "AND result IS NULL AND effect IS NULL",
-                  {effect, id, send.step});
-    if (!sqlite3_changes(database.db)) return stop;
+    if (!database.query("SELECT 1 FROM conversation_steps WHERE message_id=? AND step=? AND result IS NULL AND effect IS NULL",
+                        {id, send.step})
+             .next())
+        return stop;
     const auto read = Resource::sessionRead(target.environmentId, target.threadId);
     if (!message.channelScope.empty() || !permissions.allows(message.bot, read)) send.title.clear();
     send.title = bounded(redactT3Tokens(secretStorage.redactor(message.bot).text(send.title)), 512);
@@ -439,32 +434,8 @@ SELECT ?,?,?,person_id,'active' FROM t3_connector WHERE singleton=1
 ON CONFLICT(bot_id,environment_id,thread_id) DO NOTHING
 )SQL",
                   {message.bot, target.environmentId, target.threadId});
-    transaction.commit();
-    return std::nullopt;
-}
-
-std::optional<CallOutcome> SessionMessageStorage::startSessionSend(SessionSend& send) {
-    using enum CallOutcome;
-    const auto& message = send.message;
-    const auto& target = send.target;
-    const auto id = message.id;
-    std::lock_guard lock(database.mutex);
-    Transaction transaction(database.db);
-    if (send.ctx.shutdown.stop_requested()) return stop;
-    if (!conversationTurns.authorizeTurn(message)) {
-        transaction.commit();
-        return stop;
-    }
-    auto row = database.query("SELECT effect FROM conversation_steps WHERE message_id=? AND step=? AND result IS NULL", {id, send.step});
-    if (!row.next()) {
-        transaction.commit();
-        return stop;
-    }
-    auto effect = row.json(0);
-    if (effect.value("sendState", std::string{}) != "prepared") {
-        transaction.commit();
-        return stop;
-    }
+    // The approved send is recorded in the same transaction, so a restart sees either nothing or a send in progress.
+    Json effect{{"kind", "message_session"}};
     if (send.fixesPullRequest()) {
         const auto current = send.availableFollowup(gitStorage);
         if (!current) {
@@ -527,7 +498,6 @@ CallOutcome SessionMessageStorage::sendSessionMessage(const conversation::Messag
     probeSessionSendTarget(send);
     const SessionDispatchFileLock dispatch(path, SessionDispatchFileLock::Mode::shared);
     if (const auto settled = approveSessionSend(send)) return *settled;
-    if (const auto settled = startSessionSend(send)) return *settled;
     deliverSessionSend(send);
     return CallOutcome::advance;
 }

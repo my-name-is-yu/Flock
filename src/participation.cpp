@@ -567,7 +567,9 @@ std::string SessionStopResult::summary() const {
     if (notCancellable)
         text += " Flock couldn’t check " + std::to_string(notCancellable) +
                 (notCancellable == 1 ? " Run's queue status." : " Runs' queue status.");
-    if (pending) text += " Flock will retry cancellation for " + std::to_string(pending) + (pending == 1 ? " message." : " messages.");
+    if (pending)
+        text += " Flock couldn’t cancel " + std::to_string(pending) + (pending == 1 ? " message, which" : " messages, which") +
+                " may still run.";
     return text;
 }
 
@@ -584,7 +586,7 @@ SessionStopResult SessionParticipation::stop(const T3Connection& connection, std
                                                                                {"", std::string(thread)}, SessionExit::removed);
         transaction.commit();
     }
-    return storage.sessionParticipationStorage.settleSessionQueueCancellations(t3_, {}, stopped);
+    return storage.sessionParticipationStorage.cancelQueuedRuns(t3_, {}, stopped);
 }
 
 // Both entry points hold the exclusive dispatch lock and a write transaction here.
@@ -613,6 +615,7 @@ WHERE (? OR p.person_id=?) AND p.bot_id=? AND p.thread_id=? AND (?='' OR p.envir
     // A retried leave from an earlier turn must not stop a newly reactivated participation.
     if ((message && message <= stoppedThrough) || current == "removed" || (current == "left" && exit == SessionExit::left))
         return {id, stoppedThrough};
+    SessionStop stop{id};
 
     // The journal ID identifies this stop and fences out all previously admitted turns.
     const auto state = exit == SessionExit::removed ? "removed" : "left";
@@ -624,13 +627,15 @@ WHERE id IN stopping AND state<>'removed'
 )SQL")
                       .c_str(),
                   {id, cutoff, state});
-    database.exec((stopCascade + R"SQL(
-INSERT OR IGNORE INTO session_queue_cancellations(participation_id,run,stop_id)
-SELECT p.id,w.run,?2 FROM stopping s JOIN session_participations p ON p.id=s.id
+    stop.cutoff = cutoff;
+    auto queued = database.query((stopCascade + R"SQL(
+SELECT DISTINCT p.id,p.environment_id,p.thread_id,w.run FROM stopping s JOIN session_participations p ON p.id=s.id
 JOIN session_message_waits w ON w.bot=p.bot_id AND w.environment=p.environment_id AND w.thread=p.thread_id
+ORDER BY p.id,w.run
 )SQL")
-                      .c_str(),
-                  {id, cutoff});
+                                     .c_str(),
+                                 {id, cutoff});
+    while (queued.next()) stop.queued.push_back({queued.number(0), {queued.string(1), queued.string(2)}, queued.string(3)});
     // A send whose receipt was lost has no recorded Run yet: reconcile it with T3 and interrupt what it started.
     database.exec((stopCascade + R"SQL(
 UPDATE session_message_sends SET interrupt_at=coalesce(interrupt_at,?3) WHERE rowid IN (
@@ -683,15 +688,16 @@ ORDER BY t.id
     std::vector<std::pair<Id, Id>> cancellations;
     while (children.next()) cancellations.emplace_back(children.number(0), children.number(1));
     for (const auto [taskId, participant] : cancellations) {
-        auto task = taskRecords.load(taskId);
-        const auto cancelled = taskRecords.cancel(task, "The T3 Session participation has ended.");
         // The stop result counts tasks that ran in Sessions of their own as the child Sessions it stopped.
-        database.exec(R"SQL(
-UPDATE journal SET session_participation_id=?1,session_stop_id=?2 WHERE id=?3 AND EXISTS (
- SELECT 1 FROM task_sessions x JOIN tasks t ON t.id=x.task_id
- WHERE x.task_id=?4 AND x.run_id<>'' AND NOT (x.environment_id=t.origin_environment_id AND x.thread_id=t.origin_thread_id))
+        stop.stoppedChildSessions += database
+                                         .query(R"SQL(
+SELECT 1 FROM task_sessions x JOIN tasks t ON t.id=x.task_id
+WHERE x.task_id=? AND x.run_id<>'' AND NOT (x.environment_id=t.origin_environment_id AND x.thread_id=t.origin_thread_id) LIMIT 1
 )SQL",
-                      {participant, cutoff, cancelled, taskId});
+                                                {taskId})
+                                         .next();
+        auto task = taskRecords.load(taskId);
+        taskRecords.cancel(task, "The T3 Session participation has ended.");
         taskRecords.stopRuns(taskId, std::nullopt, cutoff);
     }
     // Work the Bot sent into the ended Session is no longer watched.
@@ -717,103 +723,44 @@ UPDATE policy_approvals SET status='stale' WHERE status IN ('pending','approved'
     while (approvals.next()) released.push_back(approvals.number(0));
     for (const auto turn : released) policyApprovals.releasePolicyTurn(turn);
     policyApprovals.settlePolicyApprovals();
-    return {id, cutoff};
+    return stop;
 }
 
-SessionStopResult SessionParticipationStorage::settleSessionQueueCancellations(T3& t3, std::stop_token shutdown, SessionStop stop) {
-    // Serialize immediate tool results and background retries. Never hold the database
-    // or dispatch lock across T3 cancellation calls.
-    std::lock_guard cancellation(sessionQueueCancellationMutex);
-    struct Pending {
-        Id participant;
-        SessionTarget target;
-        std::string run;
-    };
-    std::vector<Pending> pending;
-    {
-        std::lock_guard lock(database.mutex);
-        auto rows = database.query((stopCascade + R"SQL(
-SELECT c.participation_id,p.environment_id,p.thread_id,c.run
-FROM session_queue_cancellations c JOIN session_participations p ON p.id=c.participation_id
-JOIN t3_connector t ON t.person_id=p.person_id
-JOIN t3_connected_environments e ON e.environment_id=p.environment_id
-WHERE c.state='pending' AND c.retry_at<=?3 AND (?1=0 OR (c.stop_id=?2 AND c.participation_id IN stopping))
-ORDER BY c.participation_id,c.run
-)SQL")
-                                       .c_str(),
-                                   {stop.participation, stop.cutoff, policyApprovals.now()});
-        while (rows.next()) pending.push_back({rows.number(0), {rows.string(1), rows.string(2)}, rows.string(3)});
-    }
-    for (const auto& item : pending) {
-        if (shutdown.stop_requested()) break;
+SessionStopResult SessionParticipationStorage::cancelQueuedRuns(T3& t3, std::stop_token shutdown, const SessionStop& stop) {
+    // Never hold the database or dispatch lock across T3 cancellation calls.
+    SessionStopResult result{.stoppedChildSessions = stop.stoppedChildSessions};
+    for (const auto& item : stop.queued) {
         auto outcome = QueueCancelOutcome::Retry;
         try {
-            outcome = t3.cancelQueuedSessionMessage(item.target, item.run);
+            if (!shutdown.stop_requested()) outcome = t3.cancelQueuedSessionMessage(item.target, item.run);
         } catch (const std::exception&) {
-            // A lost reply can be retried for this exact Run.
+            // Reported as not cancelled; the Bot or person can stop the Run in T3.
         }
-        std::lock_guard lock(database.mutex);
-        Transaction transaction(database.db);
         switch (outcome) {
-        case QueueCancelOutcome::Retry:
-            database.exec("UPDATE session_queue_cancellations SET retry_at=? WHERE participation_id=? AND run=?",
-                          {policyApprovals.now() + 5, item.participant, item.run});
-            break;
-        case QueueCancelOutcome::Cancelled:
-        case QueueCancelOutcome::AlreadyStarted:
-        case QueueCancelOutcome::NotCancellable:
-            const auto state = outcome == QueueCancelOutcome::Cancelled        ? "cancelled"
-                               : outcome == QueueCancelOutcome::AlreadyStarted ? "started"
-                                                                               : "unavailable";
-            database.exec("UPDATE session_queue_cancellations SET state=? WHERE participation_id=? AND run=?",
-                          {state, item.participant, item.run});
-            if (outcome == QueueCancelOutcome::Cancelled) {
-                database.exec(R"SQL(
+        case QueueCancelOutcome::Retry: ++result.pending; break;
+        case QueueCancelOutcome::AlreadyStarted: ++result.alreadyStarted; break;
+        case QueueCancelOutcome::NotCancellable: ++result.notCancellable; break;
+        case QueueCancelOutcome::Cancelled: {
+            ++result.cancelled;
+            std::lock_guard lock(database.mutex);
+            Transaction transaction(database.db);
+            database.exec(R"SQL(
 UPDATE session_message_waits SET notified=1,run_finished=1,interrupt_at=NULL
 WHERE bot=(SELECT bot_id FROM session_participations WHERE id=?) AND environment=? AND thread=? AND run=?
 )SQL",
-                              {item.participant, item.target.environmentId, item.target.threadId, item.run});
-                // Queue cancellation confirms this Run never started.
-                database.exec(R"SQL(
+                          {item.participant, item.target.environmentId, item.target.threadId, item.run});
+            // Queue cancellation confirms this Run never started.
+            database.exec(R"SQL(
 UPDATE task_sessions SET status='interrupted' WHERE status IN ('sending','running','question') AND id IN (
  SELECT r.session_id FROM runs r JOIN tasks t ON t.id=r.task_id AND t.state='open'
  WHERE r.environment_id=? AND r.thread_id=? AND r.run_id=?)
 )SQL",
-                              {item.target.environmentId, item.target.threadId, item.run});
-            }
+                          {item.target.environmentId, item.target.threadId, item.run});
+            transaction.commit();
             break;
         }
-        transaction.commit();
+        }
     }
-    if (!stop.participation) {
-        interruptPausedSessionRuns(t3, shutdown);
-        return {};
-    }
-    SessionStopResult result;
-    std::lock_guard lock(database.mutex);
-    auto rows = database.query((stopCascade + R"SQL(
-SELECT state,count(*) FROM session_queue_cancellations WHERE stop_id=?2 AND participation_id IN stopping GROUP BY state
-)SQL")
-                                   .c_str(),
-                               {stop.participation, stop.cutoff});
-    while (rows.next()) {
-        const auto state = rows.string(0);
-        if (state == "cancelled")
-            result.cancelled = rows.number(1);
-        else if (state == "started")
-            result.alreadyStarted = rows.number(1);
-        else if (state == "unavailable")
-            result.notCancellable = rows.number(1);
-        else
-            result.pending = rows.number(1);
-    }
-    auto children = database.query((stopCascade + R"SQL(
-SELECT count(*) FROM journal WHERE kind='cancelled'
- AND session_stop_id=?2 AND session_participation_id IN stopping
-)SQL")
-                                       .c_str(),
-                                   {stop.participation, stop.cutoff});
-    if (children.next()) result.stoppedChildSessions = children.number(0);
     return result;
 }
 
@@ -847,7 +794,7 @@ bool SessionParticipationStorage::leaveSession(SessionReadStorage& sessionReadSt
         transaction.commit();
     }
     if (!stop.participation) return true;
-    const auto stopped = settleSessionQueueCancellations(t3, shutdown, stop);
+    const auto stopped = cancelQueuedRuns(t3, shutdown, stop);
     std::lock_guard lock(database.mutex);
     Transaction transaction(database.db);
     auto result = stopped.data();
