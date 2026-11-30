@@ -177,8 +177,8 @@ class DemoT3 final : public T3 {
 
     InterruptOutcome interrupt(const std::string&, const Json&, const RunRef& run) override {
         std::lock_guard lock(mutex);
-        interrupted.insert(run.runId);
-        return InterruptOutcome::Requested;
+        // Like T3, a repeated interrupt finds the Run already stopped.
+        return interrupted.insert(run.runId).second ? InterruptOutcome::Requested : InterruptOutcome::AlreadyTerminal;
     }
 
     std::mutex mutex;

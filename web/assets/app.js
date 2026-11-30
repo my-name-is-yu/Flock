@@ -143,7 +143,6 @@ import { addScreenshots, clearScreenshots, fitMessage, renderComposer, setNotice
 import {
   clearDetailSectionTransition,
   closeDetail,
-  detail,
   detailWorkspace,
   focusAfterBotDeletion,
   followNotification,

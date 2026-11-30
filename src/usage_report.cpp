@@ -182,11 +182,7 @@ WHERE t.source_message_id IS NOT NULL ORDER BY r.rowid
     while (tasks.next())
         if (auto* request = requestFor(tasks.number(0))) {
             ++request->tasks;
-            const auto state = tasks.string(1);
-            if (state == "waiting" || state == "external_waiting")
-                request->waiting = true;
-            else if (state != "completed" && state != "cancelled")
-                request->running = true;
+            if (tasks.string(1) == "open") request->running = true;
         }
 
     auto rows = Json::array();
