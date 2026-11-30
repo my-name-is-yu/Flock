@@ -4870,6 +4870,22 @@ void remindersReachTheBotFirst() {
     f.reach(tasks.front().task.id, "running");
 }
 
+void botChoosesWhetherASessionSeesTheWebhookPayload() {
+    const auto fire = [](Json startArgs) {
+        Fixture f;
+        Automations(*f.store).createAutomation(localOwner, f.routing(),
+                                               {{"kind", "trigger"}, {"source", "deploy"}, {"request", "Check the deploy"}}, f.now);
+        f.script("Check the deploy", {start(std::move(startArgs))});
+        Automations(*f.store).receiveWebhook(localOwner, "deploy", "evt-1", {{"status", "payload-marker"}}, f.now);
+        f.runtime->runConversations();
+        f.advanceUntil([&] { return !f.t3.sent.empty(); }, "the webhook work did not start");
+        return f.t3.sent.front().instruction;
+    };
+    check(fire({{"includeEvent", false}}).find("payload-marker") == std::string::npos &&
+              fire(Json::object()).find("payload-marker") != std::string::npos,
+          "the Bot could not keep the webhook payload out of the Session");
+}
+
 void clearedStandingContextSupersedesPriorDelivery() {
     Fixture f([](std::string_view) { return "Use the April results."; });
     f.role = "Use the integration runner.";
@@ -5036,6 +5052,7 @@ int main(int argc, char** argv) {
         standingContextFollowsTheLastDelivery();
         scheduledWorkUsesCurrentStandingContext();
         remindersReachTheBotFirst();
+        botChoosesWhetherASessionSeesTheWebhookPayload();
         clearedStandingContextSupersedesPriorDelivery();
         protectedStandingContextBlocksDispatch();
         linkedResultStartsANewSession();

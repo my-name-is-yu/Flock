@@ -858,6 +858,8 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
         auto files = attachments.selectForTask(message, args);
         const auto doneWhen = text(args, "doneWhen", limits::session_prompt::maxDecisionTextBytes, false);
         const bool resume = args.value("resume", false);
+        if (args.contains("includeEvent") && !args.at("includeEvent").is_boolean()) throw ToolError("includeEvent must be true or false");
+        const bool includeEvent = args.value("includeEvent", true);
         std::optional<SessionModelSelection> requestedSessionModel;
         if (const auto selected = args.find("sessionModel"); selected != args.end()) {
             const auto session = normalizeSessionSettings(*selected);
@@ -892,6 +894,9 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
             fired != message.routing.end() && !message.routing.contains("sessionWake")) {
             auto task = taskRecords.load(id);
             task.trigger = RecordDecoder("messages", std::to_string(message.id)).decodeClosed(*fired, decodeTaskTrigger);
+            // The Bot can keep the webhook payload out of the Session when its request already says what matters.
+            if (auto* webhook = std::get_if<WebhookTaskTrigger>(&task.trigger->details); webhook && !includeEvent)
+                webhook->event = Json::object();
             taskRecords.save(task);
         }
         Json receipt{{"ok", true}, {"effect", "started"}, {"taskId", id}};

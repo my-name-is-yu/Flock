@@ -152,6 +152,11 @@ Json toolSchema(const std::string& name, const ModelInput&) {
             {"type", "boolean"},
             {"description",
              "True only to resume the cancelled task that produced sourceResultMessageId, inheriting its criteria and instructions."}};
+        fields["includeEvent"] = {
+            {"type", "boolean"},
+            {"description",
+             "For work started from a webhook in event.automation: false keeps the webhook payload out of the Session, which then "
+             "gets only your request. Omit to include it."}};
     } else if (name == "send_to_task") {
         description =
             "Send an additional instruction to a task. For a multi-destination task, select one saved destination by friendly name, or by environmentId and projectId together; include gatewayEnvironmentId when that pair is ambiguous. Omit the selector only when exactly one destination is available.";
