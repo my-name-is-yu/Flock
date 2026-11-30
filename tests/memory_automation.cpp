@@ -766,7 +766,7 @@ void webhookRechecksSavedMetadata(const std::filesystem::path& db) {
               !containsMetadata(seen.history),
           "The Bot did not see the webhook payload or saw protected metadata");
     check(adapter.launches.size() == 1, "The task the Bot started did not launch");
-    const auto task = TaskList(store).tasks(alpha.botId).at(0).task;
+    const auto task = TaskList(store).tasks(alpha.botId).at(0);
     check(task.trigger && std::get<WebhookTaskTrigger>(task.trigger->details).source == "[redacted]" &&
               !containsMetadata(TaskHistory(store).history(task.id)),
           "The started task lost the webhook or retained protected metadata");

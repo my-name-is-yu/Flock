@@ -1,5 +1,6 @@
 #include "flock/conversation_intake.hpp"
 #include "support.hpp"
+#include "flock/task_list.hpp"
 #include "flock/task_history.hpp"
 #include "flock/notifications.hpp"
 #include "flock/tasks.hpp"
@@ -99,7 +100,8 @@ struct Bot : Model {
         if (conversation) return conversation(input);
         if (input.event.contains("sessionWake")) {
             if (input.event.contains("task") && input.event.at("turn").empty() && input.event.at("sessionWake").at("reason") == "finished")
-                return {"complete", {{"report", input.event.at("task").value("report", "The work finished")}}, "Close the finished task"};
+                return {"complete_task", {{"taskId", input.event.at("task").at("taskId")}, {"report", "The work finished"}},
+                        "Close the finished task"};
             return {"reply", {{"text", "The work finished"}}, "Tell the person"};
         }
         if (!action.tool.empty())
@@ -149,36 +151,30 @@ struct Fixture {
         return bot.result;
     }
     Id start(std::string request) { return call("start_task", {{"request", std::move(request)}}).at("taskId"); }
-    void cancel(Id task) { call("cancel_task", {{"taskId", task}, {"generation", Tasks(*store).task(task).task.generation}}); }
+    void cancel(Id task) { call("cancel_task", {{"taskId", task}, {"reason", "Not needed"}}); }
     void ticks(int count) {
         for (int i = 0; i < count; ++i) runtime->tick();
     }
 };
 
-void taskLaunchUsesPolicyAndRedactsQueuedPrompt() {
+void taskLaunchHonorsNeverAndProtectedText() {
     Fixture f;
     PolicyRules policyRules{*f.store};
     SecretRequests secretRequests{*f.store};
     const Person owner{"owner", true};
     policyRules.changeNeverRule(owner, Action::environment_launch, "env", true);
-    const std::string secret = "credential-registered-after-queueing";
-    const auto task = f.start("Collect the release notes " + secret);
-    f.ticks(3);
-    const auto wait = taskJson(Tasks(*f.store).task(task)).at("wait");
-    require(wait.at("reason") == "settings" && f.t3.commands.empty(), "denied task launch reached T3");
-    const auto input = secretRequests.requestSecret("bot", {"release-credential"});
-    secretRequests.submitSecret(owner, "bot", input, secret);
+    f.turn("Start the notes", "start_task", {{"request", "Collect the release notes"}});
+    require(f.bot.result.at("ok") == false && f.t3.commands.empty() && TaskList(*f.store).tasks("bot").empty(),
+            "denied task launch reached T3 or saved a task");
     policyRules.changeNeverRule(owner, Action::environment_launch, "env", false);
-    f.now += 5;
-    f.t3.loseReceipt = true;
-    f.ticks(1);
-    require(f.t3.commands.size() == 1 && f.t3.commands[0].instruction.find(secret) == std::string::npos &&
-                f.t3.commands[0].instruction.find("Collect the release notes [redacted]") != std::string::npos,
-            "the task prompt included newly protected text or lost the request");
-    f.now += 5;
-    f.ticks(2);
-    require(f.t3.commands.size() == 1 && Tasks(*f.store).task(task).task.state == TaskState::running,
-            "the redacted task launch was not reconciled");
+    const std::string secret = "credential-registered-before-launch";
+    secretRequests.submitSecret(owner, "bot", secretRequests.requestSecret("bot", {"release-credential"}), secret);
+    f.turn("Start the notes", "start_task", {{"request", "Collect the release notes " + secret}});
+    require(f.bot.result.at("ok") == false && f.t3.commands.empty(), "protected text reached a Session prompt");
+    const auto task = f.start("Collect the release notes");
+    require(f.t3.commands.size() == 1 && f.t3.commands[0].instruction.find("Collect the release notes") != std::string::npos &&
+                Tasks(*f.store).task(task).sessions.at(0).status == TaskSessionStatus::running,
+            "the allowed task did not reach T3 in the same turn");
 }
 
 void expansionRedactsBeforeSearchAndPaging() {
@@ -286,37 +282,31 @@ void overlapKeepsEachSearchFilter() {
             "the overlapping searches lost their own filters");
 }
 
-void freshStandaloneSessionIncludesEarlierEvidence() {
+void freshSessionIncludesTheReferencedResult() {
     Fixture f;
     const auto sourceTask = f.start("Compare the options");
-    f.ticks(3);
     f.t3.finish("run-1", "Option B must preserve the retry window");
     f.ticks(2);
+    f.runtime->runConversations();
     const auto history = TaskHistory(*f.store).history(sourceTask);
     const auto report = std::ranges::find_if(history, [](const Json& item) { return item.at("kind") == "report"; });
-    require(report != history.end(), "fixture did not save the source report");
+    require(report != history.end() && Tasks(*f.store).task(sourceTask).state == TaskState::completed,
+            "fixture did not save the source report or close its task");
     const Id task =
         f.call("start_task",
                {{"request", "Implement the chosen option"}, {"doneWhen", "Tests pass"}, {"sourceResultMessageId", report->at("id")}})
             .at("taskId");
-    for (int i = 0; i < 12 && !Tasks(*f.store).task(task).task.activeRun; ++i) f.ticks(1);
-    const auto before = Tasks(*f.store).task(task).task;
-    const auto earlierHistory = TaskHistory(*f.store).history(task);
-    f.call("continue_fresh_session", {{"taskId", task}, {"instruction", "Repeat checks with fresh context"}});
-    f.ticks(3);
-    require(f.t3.commands.size() == 2 && f.t3.interrupts.contains("run-2"), "fresh handoff bypassed settlement");
-    f.t3.finish("run-2", "Latest report: " + std::string(9000, 'z'), "interrupted");
-    f.ticks(5);
+    require(f.t3.commands.size() == 2 && f.t3.commands.back().instruction.find("Option B must preserve the retry window") != std::string::npos,
+            "the new task lost the referenced result");
+    f.call("send_to_task", {{"taskId", task}, {"newSession", true}, {"instruction", "Repeat checks with fresh context"}});
     const auto& next = f.t3.commands.back();
-    const auto after = Tasks(*f.store).task(task).task;
+    const auto after = Tasks(*f.store).task(task);
     require(f.t3.commands.size() == 3 && next.tool == CommandTool::delegate &&
-                next.instruction.find("Option B must preserve the retry window") != std::string::npos &&
-                next.instruction.find("Latest report:") == std::string::npos,
-            "fresh Session lost the linked result or got a report the Bot did not send");
-    require(after.doneWhen == before.doneWhen && after.currentRevision == before.currentRevision &&
-                after.activeRun.value().ref.threadId == "thread-3" &&
-                TaskHistory(*f.store).history(task, 0, static_cast<unsigned>(earlierHistory.size())) == earlierHistory,
-            "fresh continuation lost the task's criteria, revision, or history");
+                next.instruction.find("Repeat checks with fresh context") != std::string::npos &&
+                next.instruction.find("Option B must preserve the retry window") == std::string::npos,
+            "the fresh Session got a result the Bot did not send");
+    require(after.doneWhen == "Tests pass" && after.sessions.size() == 2 && after.sessions.back().threadId == "thread-3",
+            "the fresh Session lost the task's criteria or was not added to the task");
 }
 
 void taskRequestKeepsEmbeddedNul() {
@@ -324,104 +314,60 @@ void taskRequestKeepsEmbeddedNul() {
     std::string request(1, '\0');
     request += "Compare the bytes after the marker";
     const Id id = f.call("start_task", {{"request", request}, {"doneWhen", request}}).at("taskId");
-    f.ticks(3);
     const auto task = taskJson(Tasks(*f.store).task(id));
-    require(task["request"] == request && task["intent"] == request && task["doneWhen"] == request,
-            "task request changed before the first revision was saved");
-    require(f.t3.commands.size() == 1 && f.t3.commands.front().instruction.find("Task intent:\n" + request + "\n\nCompletion criteria:\n" +
-                                                                                request) != std::string::npos,
+    require(task["request"] == request && task["doneWhen"] == request, "task request changed when it was saved");
+    require(f.t3.commands.size() == 1 &&
+                f.t3.commands.front().instruction.find(request + "\n\nCompletion criteria:\n" + request) != std::string::npos,
             "task dispatch lost the request bytes after the marker");
 }
 
-void cancelledTaskNotificationsDistinguishFailures() {
+void cancelStopsTheRunWithoutAlerts() {
     for (const auto status : {"interrupted", "failed"}) {
         Fixture f;
         const auto id = f.start("Implement feature");
-        f.ticks(3);
         f.cancel(id);
         const auto cursor = Notifications(*f.store).notificationEventsSince(localOwner, {"bot"}, std::nullopt, {});
+        f.ticks(2);
         f.t3.finish("run-1", "The Session ended", status);
         f.ticks(3);
-        require(f.t3.interrupts.empty() && Tasks(*f.store).task(id).task.state == TaskState::cancelled,
-                "the stop-race fixture did not settle before an interrupt acknowledgement");
+        require(f.t3.interrupts.contains("run-1") && Tasks(*f.store).task(id).state == TaskState::cancelled,
+                "cancelling did not stop the task's Run");
         const auto page = Notifications(*f.store).notificationEventsSince(localOwner, {"bot"}, cursor.through, cursor.scope);
-        if (std::string_view(status) == "interrupted")
-            require(page.events.empty(), "an interrupted task emitted a failure alert before the stop was acknowledged");
-        else
-            require(page.events.size() == 1 && page.events[0]["kind"] == "failure", "a pending stop hid a genuine task failure");
+        require(page.events.empty(), "a cancelled task alerted the person about its stopped Run");
     }
 }
 
-void settledWhileReadingInstruction() {
-    Fixture f;
-    const auto task = f.start("Preserve duplicate input rows");
-    f.ticks(3);
-    f.t3.finish("run-1", "Keep the original row count");
-    f.t3.onObserve = [&] {
-        ConversationIntake(*f.store).receive({"owner", true}, {"bot", "", "env", "project", Json::object()}, "fresh",
-                                             "Continue in a fresh Session");
-        f.bot.action = {
-            "continue_fresh_session", {{"taskId", task}, {"instruction", "The row count must stay as it was"}}, "Continue the same task"};
-    };
-    f.ticks(1);
-    require(Tasks(*f.store).task(task).task.state == TaskState::deciding, "the task closed before the pending message was read");
-    f.restart();
-    f.ticks(6);
-    const auto& next = f.t3.commands.back();
-    require(f.t3.commands.size() == 2 && next.tool == CommandTool::delegate && Tasks(*f.store).task(task).runs.size() == 2 &&
-                next.instruction.find("The row count must stay as it was") != std::string::npos &&
-                next.instruction.find("Keep the original row count") == std::string::npos &&
-                next.instruction.find("Preserve duplicate input rows") != std::string::npos,
-            "fresh Session lost the Bot's handoff or original intent, or got a report the Bot did not send");
-    f.t3.finish("run-2", "The input rows were preserved");
-    f.ticks(2);
-    f.runtime->runConversations();
-    require(Tasks(*f.store).task(task).task.state == TaskState::completed, "the fresh Session's result did not finish the task");
-}
-
-void sessionQuestionReachesThePerson() {
+void sessionQuestionWakesTheBot() {
     Fixture f;
     const auto task = f.start("Ask for the output format");
     std::vector<std::string> reasons;
+    Json question;
     f.bot.conversation = [&](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake") && input.event.at("turn").empty())
+        if (input.event.contains("sessionWake") && input.event.at("turn").empty()) {
             reasons.push_back(input.event.at("sessionWake").at("reason"));
-        if (reasons.size() == 1 && reasons.back() == "question") return {"no_reply", Json::object(), {}};
-        if (input.event.at("turn").empty()) return {"complete", {{"report", "Used the default format"}}, "The Session finished"};
+            if (reasons.back() == "question") {
+                question = input.event.at("task").at("sessions").at(0);
+                return {"reply", {{"text", "Which format should it use?"}}, "Ask the person"};
+            }
+            return {"complete_task", {{"taskId", task}, {"report", "Used the default format"}}, "The Session finished"};
+        }
         return {"reply", {{"text", "Noted"}}, "Tell the person"};
     };
-    f.ticks(3);
     auto& run = f.t3.observations["run-1"];
     run.kind = Observation::Kind::Question;
     run.question = {"q", {{.id = "choice", .prompt = "Which format?"}}};
-    f.ticks(3);
-    const auto asked = Tasks(*f.store).task(task);
-    require(asked.wait && asked.wait->reason() == WaitReason::user_question && asked.wait->text == "Which format?" &&
-                f.t3.commands.size() == 1 && reasons == std::vector<std::string>{"question"},
-            "a Session question did not reach the person as the Session asked it");
+    f.ticks(2);
+    f.runtime->runConversations();
+    require(reasons == std::vector<std::string>{"question"} && question.at("status") == "question" &&
+                question.at("question").dump().find("Which format?") != std::string::npos && f.t3.commands.size() == 1 &&
+                Tasks(*f.store).task(task).sessions.at(0).status == TaskSessionStatus::question,
+            "a Session question did not reach the Bot as the Session asked it");
     f.t3.finish("run-1", "Used the default format");
     f.ticks(3);
     f.runtime->runConversations();
-    require(reasons == std::vector<std::string>{"question", "finished"} && Tasks(*f.store).task(task).task.state == TaskState::completed &&
+    require(reasons == std::vector<std::string>{"question", "finished"} && Tasks(*f.store).task(task).state == TaskState::completed &&
                 f.t3.commands.size() == 1,
             "the finished Run did not wake the conversation and close the task");
-}
-
-void stopBeforeFirstSend() {
-    for (const bool prepared : {false, true}) {
-        Fixture f;
-        const auto id = f.start("Pending launch");
-        if (prepared) {
-            f.ticks(2);
-            const auto action = Tasks(*f.store).task(id).pendingAction;
-            require(action && action->phase == OutboxPhase::ready, "the fixture did not prepare a launch");
-        }
-        f.cancel(id);
-        f.restart();
-        f.ticks(3);
-        require(f.t3.commands.empty() && Tasks(*f.store).task(id).task.state == TaskState::cancelled,
-                "cancellation admitted pending or prepared work");
-    }
 }
 
 void scopedCompactionPages() {
@@ -531,17 +477,15 @@ void compactConversationAcrossRestart() {
 
 int main() {
     try {
-        taskLaunchUsesPolicyAndRedactsQueuedPrompt();
+        taskLaunchHonorsNeverAndProtectedText();
         expansionRedactsBeforeSearchAndPaging();
         expansionRejectsStaleCursors();
         expansionCursorKeepsItsSearchRange();
         overlapKeepsEachSearchFilter();
-        freshStandaloneSessionIncludesEarlierEvidence();
+        freshSessionIncludesTheReferencedResult();
         taskRequestKeepsEmbeddedNul();
-        cancelledTaskNotificationsDistinguishFailures();
-        settledWhileReadingInstruction();
-        sessionQuestionReachesThePerson();
-        stopBeforeFirstSend();
+        cancelStopsTheRunWithoutAlerts();
+        sessionQuestionWakesTheBot();
         scopedCompactionPages();
         historyKeepsWholeEntriesWithinItsBudget();
         compactConversationAcrossRestart();

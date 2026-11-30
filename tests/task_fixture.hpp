@@ -3,6 +3,7 @@
 #include "../src/store_access.hpp"
 
 #include "flock/store.hpp"
+#include "flock/t3.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
 
@@ -28,6 +29,29 @@ inline Id saveTask(Store& store, TaskData task, std::vector<TaskSession> session
 
 inline Id saveTask(Store& store, std::string bot, std::string request, std::vector<TaskSession> sessions = {}) {
     return saveTask(store, TaskData{.botId = std::move(bot), .request = std::move(request)}, std::move(sessions));
+}
+
+// Records the latest Session's report and closes the task the way the Bot's complete_task does. Returns the completion's id.
+inline Id completeTask(Store& store, Id id, std::string report) {
+    auto& impl = StoreAccess::get(store);
+    std::lock_guard lock(impl.database.mutex);
+    auto task = impl.taskRecords.load(id);
+    if (!task.sessions.empty()) {
+        auto& session = task.sessions.back();
+        Observation observed{.kind = Observation::Kind::Finished, .status = "completed", .report = report, .resultRunId = session.runId};
+        impl.taskRecords.recordReport(id, session, observed);
+        session.status = TaskSessionStatus::finished;
+        impl.taskRecords.saveSession(id, session);
+    }
+    return impl.taskRecords.complete(task, std::move(report));
+}
+
+// Cancels a task the way the Bot's cancel_task does, without stopping Runs. Returns the cancellation's id.
+inline Id cancelTask(Store& store, Id id, std::string reason) {
+    auto& impl = StoreAccess::get(store);
+    std::lock_guard lock(impl.database.mutex);
+    auto task = impl.taskRecords.load(id);
+    return impl.taskRecords.cancel(task, std::move(reason));
 }
 
 // A running Session in one T3 thread.
