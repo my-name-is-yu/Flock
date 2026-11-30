@@ -1,7 +1,9 @@
 #include "fixtures.hpp"
 #include "../../t3/internal.hpp"
 #include "../bots.hpp"
-#include "flock/tasks.hpp"
+#include "flock/conversation_intake.hpp"
+#include "flock/person.hpp"
+#include "flock/task_list.hpp"
 #include "flock/command.hpp"
 #include "flock/json.hpp"
 #include "flock/model.hpp"
@@ -29,8 +31,13 @@ using flockv0::t3detail::http;
 
 namespace {
 class LaunchModel final : public Model {
-    ModelTurn decide(const ModelInput&) override {
-        return {{{"delegate", {{"instruction", "Verify the fixture"}, {"doneWhen", "T3 reports the evidence"}}, "Run the verifier"}}};
+public:
+    Json steps;
+    ModelTurn decide(const ModelInput& input) override {
+        steps = input.event.at("turn");
+        if (input.event.at("turn").empty())
+            return {{{"start_task", {{"request", "Verify the fixture"}, {"doneWhen", "T3 reports the evidence"}}, "Run the verifier"}}};
+        return {{{"reply", {{"text", "Started the verifier."}}, "Tell the person"}}};
     }
 };
 
@@ -74,37 +81,24 @@ void checkSessionSettings(const std::string& origin, const std::filesystem::path
         rejects<Conflict>([&] { intake("release", "Verify the fixture"); }, "Bot intake accepted " + session.dump());
     }
 
-    Id id;
-    {
-        Store store(database);
-        auto saved = config;
-        saved["session"] = legacy;
-        id = TaskIntake(store).submit({"release", "Verify the fixture", "env-1", "project", saved});
-    }
     Store store(database);
     auto adapter = makeT3Mcp(credentials);
     LaunchModel model;
-    Seconds now = unixTime();
-    RuntimeOptions options;
-    options.clock = [&] { return now; };
-    options.intake = intake;
-    Runtime runtime(store, model, *adapter, {}, options);
-    for (int i = 0; i < 3; ++i) runtime.tick();
-    const auto waiting = Tasks(store).task(id);
-    check(waiting.task.state == TaskState::waiting && waiting.wait && waiting.wait->reason() == WaitReason::settings,
-          "invalid Session settings did not remain visible");
-    check(effects().empty(), "invalid persisted settings reached T3");
-
-    now += 5;
-    runtime.tick();
-    check(taskJson(Tasks(store).task(id)).at("wait") == taskJson(waiting).at("wait") && effects().empty(),
-          "Checking unchanged settings repeated the notice or sent work");
+    Runtime runtime(store, model, *adapter, {});
+    // A message saved while the Bot had settings T3 rejects.
+    auto saved = config;
+    saved["session"] = legacy;
+    ConversationIntake(store).receive(localOwner, {"release", "Verify the fixture", "env-1", "project", saved}, "invalid",
+                                      "Verify the fixture");
+    runtime.runConversations();
+    check(model.steps.at(0).at("result").value("ok", true) == false && TaskList(store).tasks().empty() && effects().empty(),
+          "invalid saved settings reached T3 or opened a task");
 
     createBot(folder / "release", config, "", "");
-    now += 5;
-    for (int i = 0; i < 2; ++i) runtime.tick();
-    const auto resumed = Tasks(store).task(id);
-    check(resumed.task.state == TaskState::running, "corrected task state was " + std::string(taskStateName(resumed.task.state)));
+    ConversationIntake(store).receive(localOwner, intake("release", "Verify the fixture"), "corrected", "Verify the fixture");
+    runtime.runConversations();
+    const auto tasks = TaskList(store).tasks("release");
+    check(tasks.size() == 1 && tasks.front().running(), "the corrected Bot did not start its task: " + model.steps.dump());
     const auto observed = effects();
     const auto& launches = observed.at("t3_thread_launch");
     check(launches.size() == 1, "correction should launch exactly one Session");

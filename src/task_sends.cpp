@@ -383,7 +383,10 @@ void TaskSends::address(Send& send) {
 void TaskSends::probe(Send& send) {
     for (auto& target : send.targets) {
         try {
-            if (auto refused = send.ctx.t3.preflight(target.command)) {
+            // The full work prompt is written once the send is approved; the check needs the instruction it carries.
+            auto checked = target.command;
+            if (checked.instruction.empty()) checked.instruction = send.instruction;
+            if (auto refused = send.ctx.t3.preflight(checked)) {
                 target.error = refused->detail.empty() ? "T3 refused this destination" : refused->detail;
                 continue;
             }

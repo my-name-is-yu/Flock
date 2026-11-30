@@ -399,7 +399,7 @@ Json toolSchema(const std::string& name, const ModelInput&) {
             {"description",
              "Optional distinct short replies the user can tap, such as the choices in your question. Later turns see them with your message."}};
     } else {
-        throw ModelError("Unknown Flock decision tool", false);
+        throw ModelError("Unknown Flock decision tool: " + name, false);
     }
     if (name == "start_task" || name == "send_to_task") {
         fields["attachments"] = {

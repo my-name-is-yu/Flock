@@ -261,36 +261,30 @@ void sessionOriginLaunch(T3& t3, const std::filesystem::path& database, const st
                      std::string_view text) { return Intake{std::string(bot), std::string(text), "env-1", "project"}; }};
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, options);
     model.next = {"start_task", {{"request", "Check the release fixture."}}, "Start work in a new Session"};
-    runtime.runConversations();
-    check(model.origin == origin && model.result.value("ok", false), "Session origin was not saved before starting the task");
-    const Id taskId = model.result.at("taskId");
-    const auto savedOrigin = Tasks(store).task(taskId).task.sessionOrigin;
-    check(savedOrigin && savedOrigin->target == SessionTarget{"env-1", "lineage-parent", {}} && savedOrigin->title == "Deployment planning",
-          "The task omitted its originating Session");
-
     const auto launches = [&] { return effects("t3_thread_launch"); };
     const auto before = launches().size();
+    runtime.runConversations();
+    check(model.origin == origin, "The start turn lost its Session origin");
     Json approval;
-    for (int i = 0; i < 6 && approval.is_null(); ++i) {
-        runtime.tick();
-        for (const auto& item : Inbox(store).inbox(member))
-            if (item.at("status") == "pending") approval = item;
-    }
+    for (const auto& item : Inbox(store).inbox(member))
+        if (item.at("status") == "pending") approval = item;
     check(!approval.is_null() && launches().size() == before, "The linked launch bypassed Supervised approval");
     Inbox(store).decideInbox(member,
                              {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"), approval.at("waitId"),
                               approval.at("taskId"), approval.at("targetRevision"), approval.at("targetGeneration")},
                              "allow_once");
-    for (int i = 0; i < 6 && launches().size() == before; ++i) runtime.tick();
+    for (int i = 0; i < 6 && launches().size() == before; ++i) runtime.runConversations();
     const auto attempts = launches();
     check(attempts.size() == before + 2 && attempts.at(before).at("delegatedFrom") == origin &&
-              !attempts.at(before + 1).contains("delegatedFrom"),
+              !attempts.at(before + 1).contains("delegatedFrom") && model.result.value("ok", false),
           "The approved Session-origin task sent the wrong launch");
-    const auto task = Tasks(store).task(taskId).task;
-    const auto& thread = task.activeRun.value().ref.threadId;
-    check(task.launchWarning && std::ranges::any_of(TaskHistory(store).history(taskId),
-                                                    [](const Json& entry) { return entry.at("kind") == "session_lineage_unavailable"; }),
-          "A launch fallback was not recorded on the task and in its journal");
+    const Id taskId = model.result.at("taskId");
+    const auto task = Tasks(store).task(taskId);
+    check(task.sessionOrigin && task.sessionOrigin->target == SessionTarget{"env-1", "lineage-parent", {}} &&
+              task.sessionOrigin->title == "Deployment planning",
+          "The task omitted its originating Session");
+    const auto thread = task.sessions.at(0).threadId;
+    check(!task.sessions.at(0).detail.empty(), "A launch fallback was not recorded on the Session");
 
     PolicyRules{store}.setMode(localOwner, "full");
     const auto call = [&](const char* clientId, std::string tool, const Json& args) {
@@ -308,7 +302,8 @@ void sessionOriginLaunch(T3& t3, const std::filesystem::path& database, const st
     auto read = target;
     read["operation"] = "counts";
     check(call("read-child", "flock_session_events", read).value("ok", false), "The originating Bot could not read its child Session");
-    check(model.tasks.at(0).at("session") == target && model.tasks.at(0).contains("launchWarning"),
+    const auto& seen = model.tasks.at(0).at("sessions").at(0);
+    check(seen.at("environmentId") == "env-1" && seen.at("threadId") == thread && seen.contains("detail"),
           "The Bot did not receive the launched Session identity and fallback result");
     auto send = target;
     send["text"] = "Inspect the fixture output";
