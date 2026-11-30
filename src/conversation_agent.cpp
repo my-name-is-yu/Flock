@@ -172,6 +172,18 @@ std::string requestName(const TaskData& task) {
     return bounded(request.substr(0, request.find('\n')), 160);
 }
 
+// A wake's history is about one piece of work, so its prompt prefix is cached per task or Session, not per conversation.
+std::string cacheScope(const Message& message) {
+    auto scope = Json::array({"conversation", message.bot, message.channelScope});
+    if (const auto wake = message.routing.find("sessionWake"); wake != message.routing.end() && wake->is_object()) {
+        if (const auto task = wake->value("taskId", Id{0}))
+            scope.insert(scope.end(), {Json("task"), Json(task)});
+        else
+            scope.insert(scope.end(), {Json("session"), Json(wake->value("environmentId", "")), Json(wake->value("threadId", ""))});
+    }
+    return scope.dump();
+}
+
 ConversationReplyStatus effectStatus(const Json& actions) {
     using enum ConversationReplyStatus;
     auto status = done;
@@ -1084,7 +1096,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                          .config = message.routing.at("config"),
                          .images = std::move(images),
                          .learningRunId = learningRunId,
-                         .cacheScope = Json::array({"conversation", message.bot, message.channelScope}).dump(),
+                         .cacheScope = cacheScope(message),
                          .gitReadOnly = message.botOrigin,
                          .catalog = catalog};
                 transaction.commit();

@@ -95,6 +95,16 @@ Json Conversations::compactions(std::string_view bot, Id before, unsigned limit)
     return context_.compactions(bot, before, limit);
 }
 
+ConversationContextStorage::HistoryScope ConversationContextStorage::historyScope(const conversation::Message& message) const {
+    const auto wake = message.routing.find("sessionWake");
+    if (wake == message.routing.end() || !wake->is_object()) return {};
+    if (const auto task = wake->value("taskId", Id{0})) {
+        auto row = database_.query("SELECT coalesce(source_message_id,0) FROM tasks WHERE id=? AND bot_id=?", {task, message.bot});
+        return {HistoryScope::Kind::task, task, row.next() ? row.number(0) : 0};
+    }
+    return {HistoryScope::Kind::session, 0, 0, wake->value("environmentId", std::string{}), wake->value("threadId", std::string{})};
+}
+
 Json ConversationContextStorage::conversationHistory(const conversation::Message& message, const Json& summaries,
                                                      std::size_t expandedBytes) const {
     const auto scrub = secretStorage_.redactor(message.bot);
@@ -112,15 +122,37 @@ Json ConversationContextStorage::conversationHistory(const conversation::Message
                    {"summary", saved.at("summary")}};
         remaining -= summary.dump().size();
     }
-    constexpr auto eligible = R"SQL(
+    std::string eligible = R"SQL(
 FROM compactable_messages entry
 LEFT JOIN channel_messages source ON source.message_id=entry.source_message_id
 LEFT JOIN conversation_turns turn ON turn.message_id=entry.id AND entry.kind='conversation_message'
+LEFT JOIN messages wm ON wm.id=entry.id AND entry.kind='conversation_message'
 WHERE entry.bot_id=? AND entry.id>?
   AND (entry.kind NOT IN ('conversation_message','conversation_reply') OR entry.source_message_id<?)
   AND (?='' OR source.scope_key=?)
 )SQL";
-    const Json filter{message.bot, boundary, message.id, message.channelScope, message.channelScope};
+    Json filter{message.bot, boundary, message.id, message.channelScope, message.channelScope};
+    // A wake sees only the history of the work that woke it; other turns see the conversation without Session reports,
+    // which the Bot reads with read_result when it needs them. Concurrent work then cannot push the person's requests out.
+    const auto scope = historyScope(message);
+    if (scope.kind == HistoryScope::Kind::task) {
+        eligible += R"SQL(  AND (entry.task_id=? OR (entry.kind IN ('conversation_message','conversation_reply') AND (entry.source_message_id=?
+    OR entry.source_message_id IN (SELECT id FROM messages WHERE bot_id=? AND json_extract(routing,'$.sessionWake.taskId')=?))))
+)SQL";
+        for (const Json& value : {Json(scope.taskId), Json(scope.sourceMessageId), Json(message.bot), Json(scope.taskId)})
+            filter.push_back(value);
+    } else if (scope.kind == HistoryScope::Kind::session) {
+        eligible += R"SQL(  AND entry.kind IN ('conversation_message','conversation_reply') AND entry.source_message_id IN (
+    SELECT id FROM messages WHERE bot_id=? AND json_extract(routing,'$.sessionWake.environmentId')=?
+      AND json_extract(routing,'$.sessionWake.threadId')=?
+    UNION SELECT json_extract(routing,'$.sessionWake.sourceMessageId') FROM messages WHERE bot_id=?
+      AND json_extract(routing,'$.sessionWake.environmentId')=? AND json_extract(routing,'$.sessionWake.threadId')=?)
+)SQL";
+        for (int i = 0; i < 2; ++i)
+            for (const Json& value : {Json(message.bot), Json(scope.environmentId), Json(scope.threadId)}) filter.push_back(value);
+    } else {
+        eligible += "  AND entry.kind<>'report' AND json_type(wm.routing,'$.sessionWake') IS NULL\n";
+    }
     // The window's oldest entry moves forward a block at a time instead of with every new entry, so consecutive turns
     // share the history prefix and the prompt cache can reuse it. The window holds between half and all of maxEntries.
     using limits::conversation_context::maxEntries;

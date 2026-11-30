@@ -475,6 +475,45 @@ void compactConversationAcrossRestart() {
 }
 }
 
+void wakeHistoryStaysOnItsTask() {
+    Fixture f;
+    const Id first = f.turn("Please compare option A", "start_task", {{"request", "Compare option A"}});
+    const Id taskA = f.bot.result.at("taskId");
+    f.turn("Please compare option B", "start_task", {{"request", "Compare option B"}});
+    require(first > 0 && f.t3.commands.size() == 2, "fixture did not start both tasks");
+    f.t3.finish("run-2", "Report B says no");
+    f.ticks(3);
+    f.runtime->runConversations();
+    f.turn("Unrelated note about lunch");
+    Json wakeHistory;
+    std::string wakeScope;
+    f.bot.conversation = [&](const ModelInput& input) -> Decision {
+        if (input.event.contains("sessionWake") && input.event.at("turn").empty()) {
+            wakeHistory = input.history;
+            wakeScope = input.cacheScope;
+            return {"complete_task", {{"taskId", taskA}, {"report", "A is done"}}, "Close the finished task"};
+        }
+        return {"reply", {{"text", "Noted"}}, "Tell the person"};
+    };
+    f.t3.finish("run-1", "Report A says yes");
+    f.ticks(3);
+    f.runtime->runConversations();
+    const auto wake = wakeHistory.dump();
+    require(wake.find("Please compare option A") != std::string::npos && wake.find("Report A says yes") != std::string::npos,
+            "the wake lost its own task's request or report: " + wake);
+    require(wake.find("Report B says no") == std::string::npos && wake.find("Please compare option B") == std::string::npos &&
+                wake.find("Unrelated note about lunch") == std::string::npos,
+            "the wake history carried other work: " + wake);
+    require(wakeScope.find("task") != std::string::npos, "the wake shared the person conversation's cache scope");
+    f.bot.conversation = {};
+    f.turn("What is next?");
+    const auto person = f.bot.history.dump();
+    require(person.find("Unrelated note about lunch") != std::string::npos && person.find("Please compare option B") != std::string::npos,
+            "the person conversation lost its own messages: " + person);
+    require(person.find("Report A says yes") == std::string::npos && person.find("Report B says no") == std::string::npos,
+            "the person conversation carried Session reports: " + person);
+}
+
 int main() {
     try {
         taskLaunchHonorsNeverAndProtectedText();
@@ -486,6 +525,7 @@ int main() {
         taskRequestKeepsEmbeddedNul();
         cancelStopsTheRunWithoutAlerts();
         sessionQuestionWakesTheBot();
+        wakeHistoryStaysOnItsTask();
         scopedCompactionPages();
         historyKeepsWholeEntriesWithinItsBudget();
         compactConversationAcrossRestart();

@@ -602,7 +602,8 @@ message_session to send your reply, progress, or questions to that Session. Pref
 should answer with "For the person:" so the coding agent can show it to them. Use reply to finish the Flock
 turn after sending. The task's session field provides the destination identifiers for reading or messaging its
 launched work. On event.sessionWake, read the indicated Session. Send another message only if the person's
-request calls for it.
+request calls for it. On a wake, history holds only the messages about that work; task.tasks lists the rest.
+Otherwise history leaves out Session reports; use read_result or find_tasks when you need one.
 When event.sessionInvitation is present, the Bot it names invited you into event.sessionOrigin. Use the
 invitation note as context for your work there.
 )PROMPT";
