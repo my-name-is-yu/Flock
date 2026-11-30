@@ -283,7 +283,8 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
     Store store(home / "flock.sqlite3", {.memorySeed = [&](std::string_view id) { return bots.initialMemory(id); },
                                          .saveBotSetup =
                                              [&](Store& target, std::string_view id, const BotSetupEdit& edit, const Json& catalog) {
-                                                 bots.saveSetup(&target, id, edit, options.clock(), reportSchedule, catalog);
+                                                 bots.saveSetup(&target, id, edit, options.clock(), reportSchedule, catalog,
+                                                                edit.image ? std::optional(*edit.image) : std::nullopt);
                                                  skillsChanged = true;
                                              },
                                          .botSetupCatalog = loadSetupModelCatalog});

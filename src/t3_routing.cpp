@@ -259,8 +259,6 @@ StartDestinations TaskRouting::startDestinations(const conversation::Message& me
     if (resume && !destinations.commit.empty())
         throw ToolError("Commit verification is not supported when resuming a cancelled task; start a new task on its saved destination.");
     if (const auto environments = args.find("environments"); environments != args.end()) {
-        if (!message.channelScope.empty() || routing.contains("sessionOrigin"))
-            throw ToolError("Start work across T3 environments from a Flock conversation");
         if (!environment.empty() || !project.empty() || !sessionRef.empty() || selectedSession || resume)
             throw ToolError("Choose either multiple environments or a single destination for this request");
         if (!environments->is_array() || environments->empty()) throw ToolError("Choose one or more names or IDs from task.environments");

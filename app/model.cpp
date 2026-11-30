@@ -342,10 +342,13 @@ Json toolSchema(const std::string& name, const ModelInput&) {
                              {{"kind", {{"type", "string"}, {"enum", {"shape", "icon", "upload"}}}},
                               {"example", textParameter("Preset shape name")},
                               {"icon", textParameter("Preset icon name")},
-                              {"color", textParameter("Hex color")}}},
+                              {"color", textParameter("Hex color")},
+                              {"messageId", {{"type", "integer"}, {"description", "Message holding the person's image"}}},
+                              {"attachmentId", textParameter("The person's image attachment")}}},
                             {"required", {"kind"}},
                             {"additionalProperties", false},
-                            {"description", "Choose a preset appearance or restyle the already uploaded avatar."}};
+                            {"description", "Choose a preset appearance, or kind upload. With messageId and attachmentId, upload uses "
+                                            "an image the person attached; without them, it keeps the already uploaded image."}};
     } else if (name == "request_bot_change") {
         description = "Create a Bot under the installation policy.";
         text("operation", "Requested change");

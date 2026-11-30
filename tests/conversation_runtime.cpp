@@ -2565,6 +2565,33 @@ Id twoLinkedDestinationTask(Fixture& f, Json sessionModel = Json::object()) {
     return id;
 }
 
+void sessionOriginStartsWorkAcrossEnvironments() {
+    Fixture f;
+    const auto token = T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    const auto connection = T3Connections(*f.store).authenticate(token);
+    f.t3.sessions[{"desktop", "origin"}] = {.title = "Plan Session", .projectId = "project"};
+    f.t3.linksByGateway["desktop"].links = {{{"cloud", "desktop"}, "Cloud", T3EnvironmentLink::Status::reachable},
+                                            {{"other", "desktop"}, "Other", T3EnvironmentLink::Status::reachable}};
+    f.t3.projectsByEnvironment["cloud"] = {{"cloud-project", "Cloud fixture", {}}};
+    f.t3.projectsByEnvironment["other"] = {{"other-project", "Other fixture", {}}};
+    constexpr auto request = "Check both linked targets";
+    f.script(request, {start({{"environments", {"cloud", "other"}}})});
+    SessionParticipation(*f.store, f.t3).ask(*connection, {"alpha", request, "origin", "both-targets"}, [&](auto, auto) {
+        return f.routing();
+    });
+    f.runtime->runConversations();
+    check(f.lastTurn().front().at("result").value("ok", false), "a Session could not start work across environments");
+    const auto id = TaskList(*f.store).tasks("alpha").front().task.id;
+    const auto reached = [&](std::string_view environment) {
+        return std::ranges::any_of(f.t3.sent, [&](const Command& command) {
+            return command.tool == CommandTool::delegate && command.environmentId == environment &&
+                   command.gatewayEnvironmentId == "desktop";
+        });
+    };
+    f.advanceUntil([&] { return reached("cloud") && reached("other"); }, "the Session's work did not reach both destinations");
+    check(f.task(id).at("sessionOrigin").at("threadId") == "origin", "the Session's work lost its origin");
+}
+
 void twoLinkedDestinationsKeepTheirRoutesWithRequestedSessionModel() {
     Fixture f;
     const Json selection{{"model", "codex-sol"}, {"providerInstanceId", "provider-codex"}};
@@ -4911,6 +4938,7 @@ int main(int argc, char** argv) {
         ambiguousLinkedProjectsDoNotMoveTask();
         destinationFollowupValidatesAndRedactsSourceReport();
         twoLinkedDestinationsKeepTheirRoutesWithRequestedSessionModel();
+        sessionOriginStartsWorkAcrossEnvironments();
         savedDestinationFollowupsRemainTaskWork();
         savedDestinationFollowupStopTargetsOnlyItsRun();
         savedDestinationFollowupStopTargetsOnlyItsRun("cancelled");

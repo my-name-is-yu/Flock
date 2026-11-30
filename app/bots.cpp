@@ -804,14 +804,6 @@ Json Bots::saveSetup(Store* store, std::string_view id, const BotSetupEdit& edit
                     if (destination && destination != projectDestination(beforeConfig))
                         BotAccess{*store}.rememberProjectAssignment(*editor, id, destination->first, destination->second);
                 }
-                if (edit.record && !changed.empty()) {
-                    auto dependencies = Json::object();
-                    for (const auto& [first, second] : {std::pair{"model", "reasoningEffort"}, {"environmentId", "projectId"}}) {
-                        if (changed.contains(first) && !changed.contains(second)) dependencies[second] = after.value(second, Json(nullptr));
-                        if (changed.contains(second) && !changed.contains(first)) dependencies[first] = after.value(first, Json(nullptr));
-                    }
-                    edit.record(previous, changed, dependencies);
-                }
                 if (soulChanged) {
                     saveSoul(roleFile, nextSoul);
                     wroteSoul = true;
@@ -820,6 +812,16 @@ Json Bots::saveSetup(Store* store, std::string_view id, const BotSetupEdit& edit
                     saveProfile(dir, config, image ? &*image : nullptr, previousFile);
                     wroteConfig = true;
                 }
+                // The stored image name is chosen while saving, so the record shows the avatar as saved.
+                if (changed.contains("avatar")) changed["avatar"] = config.value("avatar", Json(nullptr));
+                if (edit.record && !changed.empty()) {
+                    auto dependencies = Json::object();
+                    for (const auto& [first, second] : {std::pair{"model", "reasoningEffort"}, {"environmentId", "projectId"}}) {
+                        if (changed.contains(first) && !changed.contains(second)) dependencies[second] = after.value(second, Json(nullptr));
+                        if (changed.contains(second) && !changed.contains(first)) dependencies[first] = after.value(first, Json(nullptr));
+                    }
+                    edit.record(previous, changed, dependencies);
+                }
                 card = cardFromDirectory(id, dir);
             };
             if (store)
@@ -827,7 +829,14 @@ Json Bots::saveSetup(Store* store, std::string_view id, const BotSetupEdit& edit
             else
                 publish();
         } catch (...) {
-            if (wroteConfig) writeAtomic(file, original);
+            if (wroteConfig) {
+                writeAtomic(file, original);
+                const auto stored = storedAvatarFile(config.value("avatar", Json()));
+                if (!stored.empty() && stored != previousFile) {
+                    std::error_code ignore;
+                    std::filesystem::remove(dir / stored, ignore);
+                }
+            }
             if (wroteSoul) saveSoul(roleFile, oldSoul);
             throw;
         }
