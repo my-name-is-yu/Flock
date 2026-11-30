@@ -24,6 +24,8 @@ void error(httplib::Response&, int status, std::string_view code, std::string_vi
 
 Person person(const WebCallbacks&, const httplib::Request&);
 bool hasWebIdentities(const WebCallbacks&);
+// A listener that has web identities but cannot resolve them cannot take a new message.
+bool canReceiveMessages(const WebCallbacks&);
 // Post the person's message to the Bot conversation, or return the receipt of the same message sent earlier.
 Json personMessage(Store&, const WebCallbacks&, const Person&, const std::string& bot, const std::string& text,
                    const std::string& clientMessageId, Id replyTo, const Json& attachments = Json::array());

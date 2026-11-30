@@ -48,6 +48,10 @@ void boardInboxEndpoints(const std::filesystem::path& path) {
         if (authorization == "Bearer reader") return {"reader"};
         return {};
     };
+    cb.resolveIdentity = [](std::string_view person) -> std::optional<bool> {
+        if (person == "reviewer" || person == "reader") return false;
+        return std::nullopt;
+    };
     auto server = startWeb(store, 0, cb);
     Browser browser(*server);
     Browser::checked(browser.client.Get("/api/inbox"), 401);

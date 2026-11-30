@@ -797,7 +797,7 @@ private:
                 const auto files = body.find("attachments");
                 const auto empty = Json::array();
                 const auto& attachments = files == body.end() ? empty : *files;
-                if (web::hasWebIdentities(callbacks_) && !callbacks_.resolveIdentity &&
+                if (!web::canReceiveMessages(callbacks_) &&
                     !WebConversationIntake(store_).receipt(actor, bot, clientMessageId, request, replyTo, attachments))
                     return error(res, 503, "message_identity_unavailable");
                 try {
@@ -815,7 +815,8 @@ private:
             if (task.task.botId != bot) return error(res, 404, "task_not_found");
             const TaskTarget target{bot, id, wait, bodyId(body, "targetRevision", 0), bodyId(body, "targetGeneration", 0)};
             // The person's answer goes to the Bot as their reply to its question.
-            if (const auto anchor = operation == "answer" ? TaskControl(store_).answerAnchor(actor, target) : 0) {
+            if (const auto anchor =
+                    operation == "answer" && web::canReceiveMessages(callbacks_) ? TaskControl(store_).answerAnchor(actor, target) : 0) {
                 web::personMessage(store_, callbacks_, actor, bot, data.at("text"),
                                    web::answerMessageId(id, wait, data.at("text").get<std::string>()), anchor);
                 return reply(res, 200, {{"accepted", true}});

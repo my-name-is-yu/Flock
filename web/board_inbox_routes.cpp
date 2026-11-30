@@ -88,8 +88,8 @@ void boardInboxRoutes(httplib::Server& server, Store& store, const WebCallbacks&
             const auto decision = body.at("decision").get<std::string>();
             const auto data = body.value("data", Json::object());
             // The person's answer goes to the Bot as their reply to its question.
-            if (kind == InboxKind::user_question && decision == "answer" && target.itemId == target.waitId && data.is_object() &&
-                data.contains("text") && data.at("text").is_string()) {
+            if (kind == InboxKind::user_question && decision == "answer" && canReceiveMessages(callbacks) &&
+                target.itemId == target.waitId && data.is_object() && data.contains("text") && data.at("text").is_string()) {
                 const TaskTarget task{target.botId, target.taskId, target.waitId, target.targetRevision, target.targetGeneration};
                 if (const auto anchor = TaskControl(store).answerAnchor(actor, task)) {
                     personMessage(store, callbacks, actor, target.botId, data.at("text"),
