@@ -32,6 +32,7 @@
 #include "flock/decision.hpp"
 #include "database.hpp"
 #include "flock/secrets.hpp"
+#include "flock/secret_ref.hpp"
 #include "flock/policy.hpp"
 #include "workspace_internal.hpp"
 #include "flock/git_host.hpp"
@@ -150,6 +151,7 @@ CallOutcome TurnRunner::executeConversationStep(const Message& message, int step
 
     if (tool == "reply" || tool == "no_reply") return executeConversationReply(message, step, decision, key, ctx.clock);
     if (tool == botSetupTool) return executeBotSetup(message, step, decision, key, ctx);
+    if (tool == installationSettingsTool) return executeInstallationSettings(message, step, decision, key, ctx);
     if (tool == "request_bot_change") return executeConversationBotChange(message, step, decision, key, ctx);
 
     if (!isGitTool(tool)) return executeLocalConversationCall(message, step, decision, key, ctx, settings);
@@ -292,6 +294,76 @@ CallOutcome TurnRunner::executeBotSetup(const Message& message, int step, const 
         turnResults.save(message.id, step, Json::array({result, toolFailure("The Bot setup change did not apply")}));
     else
         saveConversationCallResult(message, step, std::move(result));
+    transaction.commit();
+    return advance;
+}
+
+CallOutcome TurnRunner::executeInstallationSettings(const Message& message, int step, const Decision& decision, std::string_view key,
+                                                    const ConversationCallContext& ctx) {
+    using enum CallOutcome;
+    std::unique_lock lock(database.mutex);
+    Json result;
+    try {
+        const auto& args = decision.args;
+        Person actor;
+        std::string section;
+        Json change;
+        {
+            Transaction authorization(database.db);
+            if (!conversationTurns.authorizeTurn(message) || ctx.shutdown.stop_requested()) {
+                authorization.commit();
+                return stop;
+            }
+            if (!allowsTurnTool(message, decision.tool) || (message.principalSource != conversation::PrincipalSource::web &&
+                                                            message.principalSource != conversation::PrincipalSource::trusted))
+                throw Conflict("This action needs a message from the person");
+            actor = conversationMessages.actor(message);
+            if (!botSetup.changeInstallation || !permissions.allows(actor, Action::rules_manage, "installation"))
+                throw Conflict("Only a Flock admin can change these settings");
+            section = toolText(args, "section", 32);
+            if (section != "system" && section != "tools" && section != "github" && section != "channels")
+                throw Conflict("Unknown settings section");
+            if (!args.contains("change") || !args.at("change").is_object()) throw Conflict("change must be an object");
+            const auto gate = policyApprovals.approveAction(policyApprovals.policyOrigin(message), {Action::installation_settings, section},
+                                                            key, Json::array({decision.tool, args}), ctx.clock(), false);
+            authorization.commit();
+            if (gate == ApprovalGate::waiting) return waiting;
+            if (gate != ApprovalGate::allow) throw Conflict(std::string(approvalError(gate)));
+            change = args.at("change");
+            for (auto& [field, value] : change.items()) {
+                if (!value.is_object() || !value.contains("secret")) continue;
+                if (field != "key" && field != "token" && field != "webhookSecret" && field != "credential" && field != "sessionCredential")
+                    throw Conflict("Only a credential field can name a secret");
+                const SecretRef ref{value.at("secret").is_string() ? value.at("secret").get<std::string>() : std::string{}};
+                std::string file;
+                if (ref.valid() && !permissions.forbidden(message.bot, Action::secret_use, ref.name)) {
+                    auto row = database.query("SELECT file FROM protected_inputs WHERE name=? AND status='fulfilled'", {ref.name});
+                    if (row.next()) file = row.string(0);
+                }
+                if (file.empty()) throw Conflict("Ask the person for " + field + " with request_secret_input first");
+                value = secretStorage.read({file});
+            }
+        }
+        const auto redactor = secretStorage.redactor(message.bot);
+        lock.unlock();
+        try {
+            result = botSetup.changeInstallation(actor, section, change);
+        } catch (const Json::exception&) {
+            lock.lock();
+            throw Conflict("Invalid settings for this section");
+        } catch (...) {
+            lock.lock();
+            throw;
+        }
+        lock.lock();
+        result = redactor.record(result);
+        result["ok"] = true;
+    } catch (const Conflict& error) {
+        result = toolFailure(error.what());
+    }
+    Transaction transaction(database.db);
+    policyApprovals.consumePolicyApproval(key);
+    saveConversationCallResult(message, step, std::move(result));
     transaction.commit();
     return advance;
 }

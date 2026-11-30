@@ -26,6 +26,8 @@ struct BotSetupEdit {
 };
 
 using SaveBotSetup = std::function<void(Store&, std::string_view, const BotSetupEdit&, const Json& catalog)>;
+inline constexpr std::string_view installationSettingsTool = "update_flock_settings";
+using ChangeInstallationSettings = std::function<Json(const Person&, std::string_view section, const Json& change)>;
 
 void undoBotSetup(Store&, const Person&, std::string_view bot, Id event);
 }

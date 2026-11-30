@@ -297,6 +297,7 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
         RuntimeOptions options;
         std::atomic<bool> reloadRequested = false;
         std::atomic<bool> skillsChanged = false;
+        ChangeInstallationSettings changeInstallation;
         Store store(home / "flock.sqlite3", {.memorySeed = [&](std::string_view id) { return bots.initialMemory(id); },
                                              .saveBotSetup =
                                                  [&](Store& target, std::string_view id, const BotSetupEdit& edit, const Json& catalog) {
@@ -304,7 +305,11 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
                                                                     edit.image ? std::optional(*edit.image) : std::nullopt);
                                                      skillsChanged = true;
                                                  },
-                                             .botSetupCatalog = loadSetupModelCatalog});
+                                             .botSetupCatalog = loadSetupModelCatalog,
+                                             .changeInstallationSettings =
+                                                 [&](const Person& actor, std::string_view section, const Json& change) {
+                                                     return changeInstallation(actor, section, change);
+                                                 }});
         // A launch with an automatic port keeps the port it got when settings rebuild Flock.
         SettingsSystem system(home, port == 0u && boundPort ? std::optional(boundPort) : port);
         const auto startedAt =
@@ -426,6 +431,7 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
             }
             return result;
         };
+        changeInstallation = callbacks.changeInstallationSettings;
         callbacks.botChannels = [&](std::string_view bot) { return connections.botChannels(bot); };
         callbacks.changeBotChannel = [&](std::string_view bot, const Json& args) {
             auto result = connections.changeBotChannel(bot, args, store);

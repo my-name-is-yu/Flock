@@ -358,6 +358,18 @@ Json toolSchema(const std::string& name, const ModelInput&) {
                             {"additionalProperties", false},
                             {"description", "Choose a preset appearance, or kind upload. With messageId and attachmentId, upload uses "
                                             "an image the person attached; without them, it keeps the already uploaded image."}};
+    } else if (name == installationSettingsTool) {
+        description = "Change Flock installation settings for an admin, as Flock settings would. Changes apply right away. "
+                      "change takes the section's fields. system: port (integer or null for automatic), remoteAddress (name other "
+                      "computers use, or null). tools: action search with key; saveMcp with id, url and optional token; removeMcp, "
+                      "saveSkill with id and path inside the Flock skills folder, or removeSkill with id. github: token and "
+                      "webhookSecret, null removes. channels: action saveBridge with type, id, port and credential, removeBridge with "
+                      "type and id, or options with artifactBaseUrl. For a credential, pass {\"secret\": \"NAME\"} naming a secret "
+                      "from request_secret_input. The result is the section as Flock shows it.";
+        text("section", "Settings section");
+        fields["section"]["enum"] = {"system", "tools", "github", "channels"};
+        fields["change"] = {{"type", "object"}, {"description", "Fields to change in this section."}};
+        required.emplace_back("change");
     } else if (name == "request_bot_change") {
         description = "Create a Bot under the installation policy.";
         text("operation", "Requested change");
