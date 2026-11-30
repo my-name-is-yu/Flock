@@ -703,7 +703,7 @@ private:
         auto inbox = Json::array();
         for (const auto& item : Inbox(store_).inbox(person, {})) {
             const auto id = field(item, "botId");
-            if (!page.scope.contains(id) || !item.value("canDecide", false) || field(item, "status") == "expired") continue;
+            if (!page.scope.contains(id) || !item.value("canDecide", false)) continue;
             const auto kind = field(item, "itemKind");
             inbox.push_back({{"id", item.at("itemId")}, {"botId", id}, {"botName", names.at(id)}, {"kind", kind}});
         }

@@ -16,27 +16,13 @@ struct InboxTarget;
 struct Person;
 enum class InboxKind;
 
-// Records who decided an inbox item and how.
-class InboxDecisions {
-public:
-    InboxDecisions(Database& database, SecretStorage& secretStorage) : database(database), secretStorage(secretStorage) {}
-
-    void record(const Person&, const InboxTarget&, std::string_view decision);
-private:
-    Database& database;
-    SecretStorage& secretStorage;
-};
-
 class PolicyApprovals;
 class InboxStorage {
 public:
-    InboxStorage(Database& database, SecretStorage& secretStorage, Policy& permissions, PolicyApprovals& policyApprovals,
-                 InboxDecisions& inboxDecisions)
-        : database(database), secretStorage(secretStorage), permissions(permissions), policyApprovals(policyApprovals),
-          inboxDecisions(inboxDecisions) {}
+    InboxStorage(Database& database, SecretStorage& secretStorage, Policy& permissions, PolicyApprovals& policyApprovals)
+        : database(database), secretStorage(secretStorage), permissions(permissions), policyApprovals(policyApprovals) {}
 
     Json inbox(const Person&, std::string_view bot) const;
-    Json decisionHistory(const Person&, std::string_view bot) const;
     void decideInbox(const Person&, const InboxTarget&, std::string_view decision, const Json& data);
 private:
     std::vector<std::string> visibleBoardBots(const Person&, std::string_view bot) const;
@@ -45,6 +31,5 @@ private:
     SecretStorage& secretStorage;
     Policy& permissions;
     PolicyApprovals& policyApprovals;
-    InboxDecisions& inboxDecisions;
 };
 }

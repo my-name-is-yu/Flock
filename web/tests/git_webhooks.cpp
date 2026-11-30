@@ -255,10 +255,8 @@ void run() {
     check(model.notification("scan-1").at("taskId") == task, "Code scanning did not wake the owning task");
     const httplib::Headers auth{{"Authorization", "Basic fixture"}};
     const auto inbox = client.Get("/api/inbox?bot=owner", auth);
-    const auto history = client.Get("/api/inbox/history?bot=owner", auth);
-    check(inbox && inbox->status == 200 && Json::parse(inbox->body).at("items").empty() && history && history->status == 200 &&
-              Json::parse(history->body).at("decisions").empty(),
-          "PR creation, review request, submitted review or code scanning appeared in Needs you or History");
+    check(inbox && inbox->status == 200 && Json::parse(inbox->body).at("items").empty(),
+          "PR creation, review request, submitted review or code scanning appeared in Needs you");
 
     auto changes = review;
     changes["review"] = {{"id", 202}, {"state", "changes_requested"}, {"body", "Please check the empty input."}};

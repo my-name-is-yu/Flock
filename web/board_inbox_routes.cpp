@@ -66,8 +66,6 @@ void boardInboxRoutes(httplib::Server& server, Store& store, const WebCallbacks&
         });
     };
     get("/api/inbox", "items", [&store](const Person& actor, const std::string& bot) { return Inbox(store).inbox(actor, bot); });
-    get("/api/inbox/history", "decisions",
-        [&store](const Person& actor, const std::string& bot) { return Inbox(store).decisionHistory(actor, bot); });
 
     server.Post("/api/inbox/decide", [&store, &callbacks](const Request& req, Response& res) {
         if (req.body.size() > maxStandardPayload) return error(res, 413, "payload_too_large");

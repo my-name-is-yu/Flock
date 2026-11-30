@@ -25,7 +25,7 @@ async function exercise(mountBoardInbox) {
 
   const prompt = '<img data-user-content> Supply the deploy token';
   const secret = { botId: 'release', botName: 'Release', itemKind: 'protected_input', itemId: 3, taskId: 0, requestTitle: 'Protected input', prompt, canDecide: true, conversationEventId: 18 };
-  const approval = { ...secret, itemKind: 'policy_approval', itemId: 10, taskId: 1, status: 'pending', action: 'repository.pr', target: 'team/guide', canSaveRule: false,
+  const approval = { ...secret, itemKind: 'policy_approval', itemId: 10, taskId: 1, status: 'pending', action: 'repository.pr', target: 'team/guide',
     requestTitle: 'repository.pr · team/guide', prompt: JSON.stringify(['git_update_pr', { prNumber: 42 }]) };
   const readOnly = { ...secret, itemId: 4, canDecide: false, prompt: 'Supply another value' };
   const docs = { ...secret, botId: 'docs', botName: 'Docs', itemId: 6, prompt: 'Supply the docs token' };
@@ -36,21 +36,16 @@ async function exercise(mountBoardInbox) {
   let finishSecret;
   let rejectApproval;
   let readInbox;
-  let historySignal;
   let retries = 0;
   const submissions = () => calls.filter(([path]) => path === 'inbox/decide').map(([, data]) => data);
   const board = mountBoardInbox({
-    async api(path, data, { signal } = {}) {
+    async api(path, data) {
       calls.push([path, data]);
       if (path === 'inbox/decide') {
         if (data.itemId === approval.itemId) await new Promise((_, reject) => { rejectApproval = reject; });
         if (data.itemId === secret.itemId) await new Promise((resolve) => { finishSecret = resolve; });
         items = items.filter(({ itemId }) => itemId !== data.itemId);
         return { accepted: true };
-      }
-      if (path.startsWith('inbox/history')) {
-        historySignal = signal;
-        return { decisions: [] };
       }
       if (path !== 'inbox') throw new Error('Unexpected route ' + path);
       if (readInbox) {
@@ -89,9 +84,6 @@ async function exercise(mountBoardInbox) {
     previous.disabled && !next.disabled, 'The first card displayed another Bot, unsafe markup, or invalid navigation');
   check(panel.querySelector('.board-inbox-submeta')?.textContent.includes('Secret needed'),
     'The panel named the secret request differently from the sidebar');
-  const historyToggle = byId('decision-history');
-  check(!historyToggle.hidden && historyToggle.getAttribute('aria-pressed') === 'false',
-    'History was unavailable from Needs you');
 
   await browse(button('Show in conversation'));
   check(layer.hidden && !conversation.inert && sources.length === 1 && sources[0][0] === 'release' && sources[0][1] === 18,
@@ -116,16 +108,8 @@ async function exercise(mountBoardInbox) {
   check(board.count('release') === 2 && !board.busy(secret) && outcomes.at(-1)?.result.decision === 'supply',
     'An accepted secret stayed pending');
 
-  board.close();
-  board.openHistory(trigger);
-  await settled();
-  check(!layer.hidden && byId(panel.getAttribute('aria-labelledby')).textContent === 'History' &&
-    message.textContent === 'No secret requests or approvals yet.',
-    'The Bot’s decision history lost its scoped title or empty state');
-  check(calls.some(([path]) => path === 'inbox/history?bot=release'), 'History did not request this Bot’s history');
   byId('decision-close').click();
   check(layer.hidden && !conversation.inert, 'The close action left the conversation disabled');
-  check(historySignal?.aborted, 'Closing decision history did not abort its fetch signal');
 
   board.setContext('docs', 'viewer');
   await board.refresh();
@@ -176,31 +160,14 @@ async function exercise(mountBoardInbox) {
     }
   };
   board.open(trigger);
-  expectApprovalActions(approval, [['allow_once', 'Allow once'], ['deny', 'Deny']]);
-  const adminApproval = { ...approval, canSaveRule: true };
-  items = [adminApproval];
+  // An approval is a yes or no for this one action.
+  expectApprovalActions(approval, [['allow_once', 'Allow'], ['deny', 'Deny']]);
+  const viewOnly = { ...approval, canDecide: false };
+  items = [viewOnly];
   await board.refresh();
-  expectApprovalActions(adminApproval, [['allow_once', 'Allow once'], ['always_allow', 'Allow for this Flock'], ['deny', 'Deny']]);
-  const staleAdminCard = board.inlinePolicyCard(adminApproval);
-  conversation.append(staleAdminCard);
-  const expired = { ...approval, status: 'expired', canDecide: false };
-  items = [expired];
-  await board.refresh();
-  check(approvalActions(board.inlinePolicyCard(expired)).length === 0 && board.itemsFor('release').length === 1,
-    'A requester must still see a read-only expired inline card');
-  check(board.count('release') === 0 && trigger.hidden && layer.hidden,
-    'An expired approval must leave the requester’s Needs you queue');
-  const adminExpired = { ...adminApproval, status: 'expired' };
-  items = [adminExpired];
-  await board.refresh();
-  board.open(trigger);
-  expectApprovalActions(adminExpired, [['allow_next_time', 'Allow next time for this Flock']]);
+  check(approvalActions(board.inlinePolicyCard(viewOnly)).length === 0, 'A viewer who cannot decide saw approval actions');
   items = [approval];
   await board.refresh();
-  const beforeRule = submissions().length;
-  staleAdminCard.querySelector('button[value=always_allow]').click();
-  check(submissions().length === beforeRule, 'A stale admin card could still send a rule decision after permission changed');
-  staleAdminCard.remove();
   board.close();
   conversation.append(inline);
   const allowOnce = inline.querySelector('button[value=allow_once]');
@@ -223,7 +190,7 @@ function liveFixture() {
     presence: 'waiting', preview: 'Open a pull request' };
   const approval = { botId: bot.id, botName: bot.name, itemKind: 'policy_approval', itemId: 2, taskId: 2, action: 'repository.pr', target: 'team/guide',
     requestTitle: 'repository.pr · team/guide', conversationEventId: 4,
-    prompt: JSON.stringify(['git_update_pr', {prNumber: 42, state: 'closed'}]), canDecide: true, canSaveRule: false, status: 'pending' };
+    prompt: JSON.stringify(['git_update_pr', {prNumber: 42, state: 'closed'}]), canDecide: true, status: 'pending' };
   const limits = { messageBytes: 45, attachments: 1 };
   const fixture = window.inboxFixture = { bot, approval, limits, reads: 0, approvalReady: false, updated: false, failed: false,
     answers: [] };
@@ -317,14 +284,14 @@ async function exerciseLiveRetry() {
   if (width < 24 || height < 24) throw new Error('The count button is smaller than 24 × 24 pixels');
   if (document.querySelectorAll('.policy-inline-card').length !== 1 || !approvalCard().textContent.includes('Pull request: 42') ||
       approvalCard().querySelector('button[value=always_allow]') ||
-      ![...approvalCard().querySelectorAll('button')].some(button => button.textContent === 'Allow once'))
+      ![...approvalCard().querySelectorAll('button')].some(button => button.textContent === 'Allow'))
     throw new Error('The approval card duplicated the request or displayed the wrong action');
   const review = [...document.querySelectorAll('#wait-list .wait-row')].find(row => row.textContent.includes('Approval needed'));
   if (!review) throw new Error('The approval disappeared from Needs you');
   review.click();
   if (panel.hidden || !panel.textContent.includes('Pull request: 42') || !panel.textContent.includes('State: closed') ||
       panel.querySelector('button[value=always_allow]') ||
-      ![...panel.querySelectorAll('button')].some(button => button.textContent === 'Allow once'))
+      ![...panel.querySelectorAll('button')].some(button => button.textContent === 'Allow'))
     throw new Error('Needs you did not open the exact approval with its requested change');
   fixture.updated = true;
   stream.dispatchEvent(new MessageEvent('change', { data: '{"list":true,"bot":"release"}' }));

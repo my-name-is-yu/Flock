@@ -20,7 +20,7 @@ Seconds runtime::Maintenance::settleApprovals() {
     std::lock_guard lock(database.mutex);
     Transaction tx(database.db);
     const auto now = clock();
-    approvals.settlePolicyApprovals(now);
+    approvals.settlePolicyApprovals();
     tx.commit();
     return now;
 }

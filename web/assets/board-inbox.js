@@ -4,32 +4,21 @@ import { node } from './dom.js';
 
 // One name per pending item, said as what the person needs to do; the sidebar and this panel share it.
 const labels = { ...pendingKindLabels, ...decisionLabels };
-const historyKinds = { protected_input: 'Secret request', policy_approval: 'Approval' };
 const actions = {
   protected_input: [['supply', 'Save secret']],
-  policy_approval: [['allow_once', 'Allow once'], ['always_allow', 'Allow for this Flock'], ['deny', 'Deny']],
+  policy_approval: [['allow_once', 'Allow'], ['deny', 'Deny']],
 };
 const identity = ['botId', 'itemKind', 'itemId', 'taskId'];
 
 const itemKey = (item) => JSON.stringify([item.botId, item.itemKind, item.itemId]);
 const decisionTarget = (item) => JSON.stringify([...identity.map((field) => item[field]), item.request, item.prompt, item.choices, item.status]);
-const savesFlockRule = (decision) => decision === 'always_allow' || decision === 'allow_next_time';
 
 function labeled(text, control) {
   const label = node('label', null, text);
   label.append(control);
   return label;
 }
-const clockFormat = new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-const dayFormat = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' });
 const olderDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
-// "Today, 19:10", "Yesterday, 08:02" or "Nov 20, 14:30", matching the conversation's clock.
-function time(seconds) {
-  const date = new Date(seconds * 1000);
-  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86400000);
-  const day = days === 0 ? 'Today' : days === 1 ? 'Yesterday' : dayFormat.format(date);
-  return `${day}, ${clockFormat.format(date)}`;
-}
 function relativeTime(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   const delta = Math.max(0, Math.floor(Date.now() / 1000 - seconds));
@@ -45,26 +34,6 @@ function relativeTime(seconds) {
   const days = Math.floor(delta / 86400);
   if (days < 30) return `${days} ${days === 1 ? 'day' : 'days'} ago`;
   return olderDate.format(seconds * 1000);
-}
-function historyCard(entry) {
-  const article = node('article', 'board-inbox-card history-card');
-  const approval = entry.itemKind === 'policy_approval' && entry.action;
-  const title = approval ? actionLabel(entry.action) : entry.requestTitle || historyKinds[entry.itemKind] || 'Request';
-  const heading = node('h3', null, title);
-  if (approval && entry.target) heading.append(node('span', 'board-inbox-target', entry.target));
-  article.append(heading);
-  // Name the kind of item only when the title doesn't already say it, then who answered and when.
-  const about = approval ? entry.requestTitle : entry.requestTitle && historyKinds[entry.itemKind];
-  if (about) article.append(node('p', 'history-about', about));
-  const by = entry.decidedByYou ? 'you' : entry.decidedBy;
-  article.append(node('p', 'board-inbox-meta', `${labels[entry.decision] ?? 'Answered'} by ${by} · ${time(entry.decidedAt)}`));
-  return article;
-}
-function button(text, className, click) {
-  const control = node('button', className, text);
-  control.type = 'button';
-  control.addEventListener('click', click);
-  return control;
 }
 function setCardBusy(card, busy) {
   for (const control of card.querySelector('.board-inbox-form')?.elements ?? []) control.disabled = busy;
@@ -84,7 +53,6 @@ function decisionCard(item, submit, source, busy) {
   }
   const target = item.displayTarget ?? item.target;
   if (approval && target) parts.push(node('span', 'board-inbox-target', target));
-  if (item.status === 'expired') parts.push(node('span', null, 'Expired'));
   const rel = relativeTime(item.createdAt);
   if (rel) parts.push(node('span', null, rel));
   if (source) parts.push(source);
@@ -102,8 +70,7 @@ function decisionCard(item, submit, source, busy) {
   const text = bodyLines.join('\n').trim();
   if (text) article.append(node('p', 'board-inbox-body', text));
 
-  const expiredApproval = item.itemKind === 'policy_approval' && item.status === 'expired';
-  if (!item.canDecide || (expiredApproval && item.canSaveRule !== true)) {
+  if (!item.canDecide) {
     if (item.itemKind !== 'policy_approval') article.append(node('p', 'board-inbox-meta', 'View only'));
     return article;
   }
@@ -117,10 +84,8 @@ function decisionCard(item, submit, source, busy) {
     inputs.value.required = true;
     form.append(labeled('Secret value', inputs.value));
   }
-  const choices = expiredApproval ? [['allow_next_time', 'Allow next time for this Flock']] : actions[item.itemKind];
-  for (const [decision, title] of choices) {
-    if (savesFlockRule(decision) && item.canSaveRule !== true) continue;
-    const btn = node('button', ['deny', 'always_allow'].includes(decision) ? 'secondary' : 'primary', title);
+  for (const [decision, title] of actions[item.itemKind]) {
+    const btn = node('button', decision === 'deny' ? 'secondary' : 'primary', title);
     btn.value = decision;
     btn.type = 'submit';
     buttons.append(btn);
@@ -153,7 +118,6 @@ export function mountBoardInbox({
   const position = byId('decision-position');
   const previous = byId('decision-previous');
   const next = byId('decision-next');
-  const historyToggle = byId('decision-history');
   const message = byId('decision-message');
   const host = byId('decision-item');
   const transcript = byId('conversation');
@@ -162,12 +126,10 @@ export function mountBoardInbox({
   let bot, viewer, origin, mode, selected, rendered;
   let items = [];
   let epoch = 0;
-  let historyRequest;
   let morphCleanup = null;
 
   const scoped = (botId = bot) => items.filter((item) => item.botId === botId || item.conversationBotId === botId);
-  const pending = (botId) => scoped(botId).filter((item) =>
-    item.itemKind !== 'policy_approval' || item.status !== 'expired' || item.canSaveRule === true);
+  const pending = scoped;
   const current = () => mode === 'pending' ? pending().find((item) => itemKey(item) === selected) : undefined;
   const isOpen = () => !!mode;
   const count = (botId) => pending(botId).length;
@@ -217,21 +179,6 @@ export function mountBoardInbox({
     ], { duration: 200, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
   }
 
-  function animateHistoryCards(cards) {
-    if (reducedMotion?.matches) return;
-    cards.forEach((card, index) => {
-      card.animate?.([
-        { opacity: 0, transform: 'translateY(6px)' },
-        { opacity: 1, transform: 'none' },
-      ], {
-        duration: 200,
-        easing: 'ease-out',
-        delay: Math.min(index, 12) * 35,
-        fill: 'backwards',
-      });
-    });
-  }
-
   function animateCloseToPill(cardRect, pillRect) {
     clearMorph();
     if (reducedMotion?.matches || !main || !cardRect || !cardRect.width || !cardRect.height || !pillRect || !pillRect.width || !pillRect.height) return;
@@ -272,16 +219,6 @@ export function mountBoardInbox({
     cardAnim.oncancel = finish;
   }
 
-  function syncHistoryControl() {
-    if (historyToggle) {
-      const item = current();
-      const viewingHistory = mode === 'history';
-      historyToggle.hidden = !(viewingHistory ? pending().length : mode === 'pending' && item);
-      historyToggle.setAttribute('aria-pressed', String(viewingHistory));
-      historyToggle.dataset.tooltip = viewingHistory ? 'Back to Needs you' : 'History';
-    }
-  }
-
   function syncTrigger() {
     const pending = bot ? count(bot) : 0;
     trigger.hidden = !pending;
@@ -298,7 +235,6 @@ export function mountBoardInbox({
     position.textContent = `${index + 1} of ${list.length}`;
     previous.disabled = index <= 0;
     next.disabled = index < 0 || index >= list.length - 1;
-    syncHistoryControl();
     if (!item) return;
     const pendingWrite = busy(item);
     const text = JSON.stringify([item, pendingWrite]);
@@ -322,8 +258,7 @@ export function mountBoardInbox({
     rendered = null;
     layer.hidden = false;
     transcript.inert = true;
-    title.textContent = mode === 'pending' ? 'Needs you' : 'History';
-    for (const control of [position, next, previous]) control.hidden = mode === 'history';
+    title.textContent = 'Needs you';
     message.textContent = '';
     panel.scrollTop = 0;
     return pillRect;
@@ -350,40 +285,11 @@ export function mountBoardInbox({
     open(opener, item);
   }
 
-  async function openHistory(opener) {
-    if (!bot) return;
-    historyRequest?.abort();
-    const pillRect = openLayer('history', opener);
-    syncTrigger();
-    syncHistoryControl();
-    host.replaceChildren();
-    onChange();
-    if (pillRect) animateOpenFromPill(pillRect);
-    panel.focus({ preventScroll: true });
-    message.textContent = 'Loading…';
-    const request = historyRequest = new AbortController();
-    const sameView = () => request === historyRequest && mode === 'history';
-    try {
-      const { decisions } = await api(`inbox/history?${new URLSearchParams({ bot })}`, undefined, { signal: request.signal });
-      if (!sameView()) return;
-      const cards = decisions.map(historyCard);
-      host.replaceChildren(...cards);
-      message.textContent = decisions.length ? '' : 'No secret requests or approvals yet.';
-      animateHistoryCards(cards);
-    } catch {
-      if (!sameView()) return;
-      message.textContent = 'Couldn’t load history.';
-      host.append(button('Try again', 'text-button', () => { void openHistory(); }));
-    }
-  }
-
   function dismiss({ animate = false } = {}) {
     const cardRect = animate && mode && panel ? panel.getBoundingClientRect() : null;
     const pillRect = animate && mode && caption && !caption.hidden ? caption.getBoundingClientRect() : null;
     mode = null;
     selected = rendered = null;
-    historyRequest?.abort();
-    historyRequest = null;
     host?.getAnimations?.().forEach((anim) => anim.cancel());
     layer.hidden = true;
     transcript.inert = false;
@@ -470,7 +376,6 @@ export function mountBoardInbox({
     const fingerprint = decisionTarget(item);
     if (!active?.canDecide || busy(item) || !item.canDecide) return;
     if (decisionTarget(active) !== fingerprint) return;
-    if (savesFlockRule(decision) && active.canSaveRule !== true) return;
     const owner = viewer;
     const save = saveKey(item);
     const isCurrent = () => owner === viewer && current() && decisionTarget(current()) === fingerprint;
@@ -511,10 +416,6 @@ export function mountBoardInbox({
 
   trigger.addEventListener('click', () => mode === 'pending' ? close() : open(trigger));
   byId('decision-close').addEventListener('click', () => close());
-  historyToggle?.addEventListener('click', () => {
-    if (mode === 'history') open(historyToggle);
-    else void openHistory(historyToggle);
-  });
   byId('decision-shade').addEventListener('click', () => close());
   previous.addEventListener('click', () => move(-1));
   next.addEventListener('click', () => move(1));
@@ -550,7 +451,7 @@ export function mountBoardInbox({
   });
 
   return {
-    setContext, refresh, count, itemsFor: scoped, pendingItemsFor: pending, open, openItem, openHistory, close, isOpen, busy,
+    setContext, refresh, count, itemsFor: scoped, pendingItemsFor: pending, open, openItem, close, isOpen, busy,
     pendingKeys: () => [...inFlight()?.keys() ?? []],
     pendingForBot: (botId) => [...inFlight()?.values() ?? []].includes(botId),
     inlinePolicyCard(item) {

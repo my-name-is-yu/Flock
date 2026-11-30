@@ -292,7 +292,7 @@ void exercise(const std::filesystem::path& dir) {
     auto metadata = botAccess.botSettings(owner, "Ernest");
     Id input = metadata.at("secretInputs").at(0).at("id");
     check(turn("submit_secret", {{"requestId", input}, {"value", "text-supplied-value"}}).find("Tool unavailable") != std::string::npos &&
-              Inbox(store).decisionHistory(owner).empty(),
+              !Inbox(store).inbox(owner).empty(),
           "A Bot response fulfilled a protected decision");
     denied([&] { secretRequests.submitSecret(viewer, "Ernest", input, credential); });
     secretRequests.submitSecret(owner, "Ernest", input, credential);

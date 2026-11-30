@@ -9,7 +9,7 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 35;
+constexpr Id schemaVersion = 36;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
@@ -68,11 +68,10 @@ CREATE TABLE policy_approvals(
  action TEXT NOT NULL,target TEXT NOT NULL,fingerprint TEXT NOT NULL,preview TEXT NOT NULL,
  scope TEXT NOT NULL, requester TEXT NOT NULL, anchor INTEGER NOT NULL, turn INTEGER NOT NULL,
  task INTEGER NOT NULL,
- created_at INTEGER NOT NULL,expires_at INTEGER,mode_revision INTEGER NOT NULL,
+ created_at INTEGER NOT NULL,mode_revision INTEGER NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending'
 );
 CREATE INDEX policy_pending ON policy_approvals(status,bot);
-CREATE INDEX policy_denied ON policy_approvals(bot,scope,action,target,status);
 CREATE TABLE secret_destinations(destination TEXT PRIMARY KEY);
 CREATE TABLE bot_owners(bot TEXT PRIMARY KEY,person TEXT NOT NULL);
 CREATE TABLE bot_members(bot TEXT NOT NULL,person TEXT NOT NULL,PRIMARY KEY(bot,person));
@@ -298,12 +297,6 @@ CREATE TABLE git_webhook_deliveries(
  PRIMARY KEY(event,pr_number));
 CREATE INDEX git_events_repo ON git_webhook_events(host,repo);
 
-CREATE TABLE inbox_decisions(
-    id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, item_kind TEXT NOT NULL, item_id INTEGER NOT NULL,
-    task_id INTEGER REFERENCES tasks(id),
-    decided_by TEXT NOT NULL, decided_at INTEGER NOT NULL, decision TEXT NOT NULL,
-    UNIQUE(bot_id,item_kind,item_id));
-CREATE INDEX inbox_decisions_by_bot ON inbox_decisions(bot_id,id);
 
 
 CREATE TABLE session_message_sends(

@@ -185,7 +185,7 @@ void reopenStartTask(const std::filesystem::path& path) {
     }
     Store reopened(path);
     const auto items = Inbox(reopened).inbox(requester);
-    check(items.size() == 1 && items.at(0).at("itemKind") == "policy_approval" && items.at(0).at("expiresAt") == 0,
+    check(items.size() == 1 && items.at(0).at("itemKind") == "policy_approval",
           "A pending start lost its approval for the original requester");
     check(items.dump().find("Use the old signing process.") == std::string::npos, "The approval displayed the Bot's private memory");
     Memory(reopened).memory(requester, "release", "write_memory",
@@ -233,18 +233,16 @@ void turns(const std::filesystem::path& path) {
     };
     const auto message = send("Rename the Bot");
     auto item = card();
-    check(item.at("conversationEventId") == message && item.at("expiresAt") == 0 &&
+    check(item.at("conversationEventId") == message && !item.contains("expiresAt") &&
               item.at("prompt").dump().find("Release candidate") != std::string::npos && actions == 0,
           "approval was detached, lacked its preview, or ran early");
-    check(item.at("canDecide") == true && item.at("canSaveRule") == false,
-          "the requester needs decision controls without global rule access");
-    const auto otherView = Inbox(store).inbox(member).at(0);
-    check(otherView.at("canDecide") == false && otherView.at("canSaveRule") == false,
-          "member received another person's decision or rule controls");
-    rejected<AccessDenied>([&] { Inbox(store).decideInbox(member, target(item), "always_allow"); });
-    rejected<AccessDenied>([&] { Inbox(store).decideInbox(requester, target(item), "always_allow"); });
-    check(card() == item && policyRules.rules().empty() && Inbox(store).decisionHistory(requester).empty(),
-          "a rejected global rule affected the pending approval");
+    check(item.at("canDecide") == true && !item.contains("canSaveRule"), "the requester needs decision controls");
+    check(Inbox(store).inbox(member).at(0).at("canDecide") == false, "member received another person's decision controls");
+    rejected<AccessDenied>([&] { Inbox(store).decideInbox(member, target(item), "allow_once"); });
+    // A card is a yes or no for this one action; rules are managed in settings.
+    for (const auto* removed : {"always_allow", "allow_next_time"})
+        rejected<std::invalid_argument>([&] { Inbox(store).decideInbox(requester, target(item), removed); });
+    check(card() == item && policyRules.rules().empty(), "a rejected decision affected the pending approval");
     rejected([&] { Inbox(store).decideInbox(Person{}, target(item), "allow_once"); });
     now += 3601;
     check(card().at("status") == "pending", "a person's approval expired");
@@ -263,21 +261,20 @@ void turns(const std::filesystem::path& path) {
     runtime.runConversations();
     check(actions == 1 && policyRules.rules().empty(), "Allow once was replayed or saved a rule");
 
+    // After a denial the Bot decides whether to ask again; asking again shows a new card instead of a silent refusal.
     model.retry = true;
     send("Rename again");
     item = card();
     Inbox(store).decideInbox(requester, target(item), "deny");
     runtime.runConversations();
+    const auto retried = card();
+    check(retried.at("itemId") != item.at("itemId") && actions == 1, "Retrying a denied operation ran it or did not ask again");
+    Inbox(store).decideInbox(requester, target(retried), "deny");
+    runtime.runConversations();
     check(actions == 1 && model.outcome.size() == 2 && Inbox(store).inbox(requester).empty(),
-          "Retrying a denied operation created another approval or ran the operation");
+          "A second denial ran the operation or left a card");
     model.retry = false;
 
-    constexpr int rulesPerKind = 32;
-    for (auto kind : {RuleKind::allow, RuleKind::ask})
-        for (int i = 0; i < rulesPerKind; ++i)
-            policyRules.changeRule(localOwner, kind, Action::bot_settings, "fixture-" + std::to_string(i), true);
-    const auto existingRules = policyRules.rules();
-    check(existingRules.size() == 2 * rulesPerKind, "Adding many rules did not keep every Allow and Ask-first rule");
     send("New request after the denial");
     item = card();
     const Person delegatedAdmin{"delegated-admin", true};
@@ -291,30 +288,26 @@ void turns(const std::filesystem::path& path) {
             return std::nullopt;
         },
         true);
-    check(Inbox(store).inbox(delegatedAdmin).at(0).at("canSaveRule") == true, "an administrator could not save a global rule");
+    check(Inbox(store).inbox(delegatedAdmin).at(0).at("canDecide") == true, "an administrator could not decide another person's approval");
     isAdmin = false;
     check(Inbox(store).inbox(delegatedAdmin).empty(), "a demoted administrator retained access to the approval");
-    rejected<AccessDenied>([&] { Inbox(store).decideInbox(delegatedAdmin, target(item), "always_allow"); });
-    check(card() == item && policyRules.rules() == existingRules, "a stale administrator changed the rule or card");
+    rejected<AccessDenied>([&] { Inbox(store).decideInbox(delegatedAdmin, target(item), "allow_once"); });
+    check(card() == item, "a stale administrator changed the card");
     // Older host configuration can assign separate credentials with distinct
     // roles to one person. Interactive authority comes from the credential.
     WebIdentity(store).setWebIdentityResolver([](std::string_view) -> std::optional<bool> { return false; });
-    check(Inbox(store).inbox(delegatedAdmin).at(0).at("canSaveRule") == true,
+    check(Inbox(store).inbox(delegatedAdmin).at(0).at("canDecide") == true,
           "the queued role replaced the host administrator's interactive authority");
-    Inbox(store).decideInbox(delegatedAdmin, target(item), "always_allow");
+    Inbox(store).decideInbox(delegatedAdmin, target(item), "allow_once");
     runtime.runConversations();
-    check(actions == 2 && policyRules.rules().size() == existingRules.size() + 1, "Always allow did not run and add one rule");
-    send("Use the saved rule");
-    check(actions == 3 && Inbox(store).inbox(requester).empty(), "saved exact rule did not allow the next action");
-    policyRules.changeRule(localOwner, RuleKind::allow, Action::bot_settings, "release", false);
-    check(policyRules.rules() == existingRules, "Saving a rule from a card changed an existing rule");
+    check(actions == 2 && policyRules.rules().empty(), "the administrator's approval did not run once or saved a rule");
 
     send("Pending change before Never");
     item = card();
     policyRules.changeRule(localOwner, RuleKind::never, Action::bot_settings, "rel*", true);
     Inbox(store).decideInbox(requester, target(item), "allow_once");
     runtime.runConversations();
-    check(actions == 3, "Never added after card creation lost to approval");
+    check(actions == 2, "Never added after card creation lost to approval");
     policyRules.changeRule(localOwner, RuleKind::never, Action::bot_settings, "rel*", false);
 
     send("Pending change before mode switch");
@@ -322,13 +315,13 @@ void turns(const std::filesystem::path& path) {
     policyRules.setMode(localOwner, "full");
     rejected([&] { Inbox(store).decideInbox(requester, target(item), "allow_once"); });
     runtime.runConversations();
-    check(actions == 3, "switching modes ran a stale action");
+    check(actions == 2, "switching modes ran a stale action");
     policyRules.setMode(localOwner, "supervised");
     send("Prepare a card");
     item = card();
     model.action = {"answer_session_question", {{"taskId", 1}, {"answers", {{"answer", "Always allow"}}}}, "Try a text answer"};
     send("Always allow");
-    check(actions == 3 && card().at("itemId") == item.at("itemId"), "text or Bot output answered a policy card");
+    check(actions == 2 && card().at("itemId") == item.at("itemId"), "text or Bot output answered a policy card");
 }
 
 void downstreamApproval(const std::filesystem::path& path) {
@@ -408,28 +401,17 @@ void scheduled(const std::filesystem::path& path) {
         pump();
     };
     schedule();
-    auto items = Inbox(store).inbox(requester);
-    check(items.size() == 1 && items.at(0).at("expiresAt") == now + 1800, "background approval has the wrong recipient or expiry");
-    const auto item = items.at(0);
-    now += 1799;
-    check(Inbox(store).inbox(requester).at(0).at("status") == "pending", "approval expired early");
-    ++now;
-    rejected([&] { Inbox(store).decideInbox(requester, target(item), "allow_once"); });
-    const auto expired = Inbox(store).inbox(requester).at(0);
-    check(expired.at("status") == "expired" && expired.at("canDecide") == false && expired.at("canSaveRule") == false,
-          "the expired approval showed actions to the requester");
-    rejected<AccessDenied>([&] { Inbox(store).decideInbox(requester, target(expired), "allow_next_time"); });
-    check(Inbox(store).inbox(requester).at(0) == expired && policyRules.rules().empty(),
-          "the requester changed an expired approval or its global rule");
-    const auto adminView = Inbox(store).inbox(localOwner).at(0);
-    check(adminView.at("canDecide") == true && adminView.at("canSaveRule") == true,
-          "the administrator could not act on the expired approval");
-    Inbox(store).decideInbox(localOwner, target(expired), "allow_next_time");
+    const auto items = Inbox(store).inbox(requester);
+    check(items.size() == 1 && items.at(0).at("canDecide") == true && adapter.sends == 0,
+          "background approval has the wrong recipient or ran early");
+    // A background approval waits for the person like any other, however long they are away.
+    now += 24 * 60 * 60;
     pump();
-    check(adapter.sends == 0 && Conversations(store).conversation("release").dump().find("expired") != std::string::npos,
-          "expired action ran or the person was never told");
-    schedule();
-    check(adapter.sends == 1 && Inbox(store).inbox(requester).empty(), "next-time rule did not admit only future work");
+    check(Inbox(store).inbox(requester) == items, "a background approval expired");
+    Inbox(store).decideInbox(requester, target(items.at(0)), "allow_once");
+    pump();
+    check(adapter.sends == 1 && Inbox(store).inbox(requester).empty() && policyRules.rules().empty(),
+          "the approved background work did not run once");
 }
 
 void channel(const std::filesystem::path& path) {
@@ -483,7 +465,7 @@ void channel(const std::filesystem::path& path) {
 
     receive("request", "Publish it", "linked");
     const auto items = Inbox(store).inbox(requester);
-    check(items.size() == 1 && items.at(0).at("canDecide") == true && items.at(0).at("expiresAt") == 0 && transport->artifacts == 1 &&
+    check(items.size() == 1 && items.at(0).at("canDecide") == true && transport->artifacts == 1 &&
               transport->replies.back() == "The action is waiting for approval in Flock.",
           "Linked sender did not get a durable, non-expiring approval and channel notice");
     const auto card = target(items.at(0));
@@ -492,7 +474,7 @@ void channel(const std::filesystem::path& path) {
     check(Inbox(store).inbox(requester) == items && policyRules.rules().empty() && transport->artifacts == 1 &&
               model.channelContext.at("pendingToolResults").at(0).at("policyWaiting") == true,
           "Channel text changed the approval or the Bot could not see its pending tool result");
-    rejected([&] { Inbox(store).decideInbox(member, card, "always_allow"); });
+    rejected([&] { Inbox(store).decideInbox(member, card, "allow_once"); });
     Inbox(store).decideInbox(requester, card, "allow_once");
     runtime.runConversations();
     check(Inbox(store).inbox(requester).empty() && policyRules.rules().empty() && transport->artifacts == 2,

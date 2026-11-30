@@ -30,7 +30,6 @@ constexpr std::array kinds{
     std::pair{JournalKind::bot_setup_updated, std::string_view{"bot_setup_updated"}},
     std::pair{JournalKind::git_mutation, std::string_view{"git_mutation"}},
     std::pair{JournalKind::git_webhook, std::string_view{"git_webhook"}},
-    std::pair{JournalKind::inbox_decision, std::string_view{"inbox_decision"}},
     std::pair{JournalKind::memory_remembered, std::string_view{"memory_remembered"}},
     std::pair{JournalKind::policy_approval, std::string_view{"policy_approval"}},
     std::pair{JournalKind::policy_denied, std::string_view{"policy_denied"}},

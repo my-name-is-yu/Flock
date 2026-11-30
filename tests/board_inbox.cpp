@@ -121,7 +121,6 @@ void exercise(const std::filesystem::path& path) {
     rejected<std::invalid_argument>([&] { Inbox(store).decideInbox(owner, pending(store, protected_input), "answer", {{"text", "x"}}); },
                                     "a secret request accepted an answer");
     Inbox(store).decideInbox(owner, pending(store, protected_input), "supply", {{"value", "test-vault-value"}});
-    check(Inbox(store).decisionHistory(owner).dump().find("test-vault-value") == std::string::npos, "secret was journaled");
     check(Inbox(store).inbox(owner, "review").empty(), "a supplied secret stayed pending");
 
     secretRequests.requestSecret("review", {"after-restart"});
@@ -152,10 +151,8 @@ int main() {
         exercise(path);
         protectedInputSource(directory.path / "protected-input.db");
         Store restarted(path);
-        const auto history = Inbox(restarted).decisionHistory(alice);
-        check(history.size() == 1 &&
-                  row(Inbox(restarted).inbox(alice), "itemKind", "protected_input").at("prompt") == "Supply a value for after-restart",
-              "restart lost pending requests or recorded decisions");
+        check(row(Inbox(restarted).inbox(alice), "itemKind", "protected_input").at("prompt") == "Supply a value for after-restart",
+              "restart lost pending requests");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

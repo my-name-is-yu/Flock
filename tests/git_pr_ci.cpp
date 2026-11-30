@@ -350,8 +350,8 @@ void runner(bool associateExisting = false, bool updateCursorRace = false) {
             "scan rejected");
         runtime.runConversations();
         runtime.runConversations();
-        check(Inbox(store).inbox(localOwner, "owner").empty() && Inbox(store).decisionHistory(localOwner, "owner").empty(),
-              "Review or code scanning appeared in Needs you or History");
+        check(Inbox(store).inbox(localOwner, "owner").empty(),
+              "Review or code scanning appeared in Needs you");
         const auto delivered = historyCount(store, task, "git_webhook");
         check(script.notifications == expectedNotifications && delivered == expectedNotifications,
               "webhooks were delivered more than once: notifications=" + std::to_string(script.notifications) +
@@ -737,8 +737,8 @@ void selectCandidateInSameTurn() {
     check(model.calls == 5 && host->createCalls == 1 && host->lookupCalls == 1 && watchedPrUrl(path) == model.linkedUrl &&
               Conversations(store).conversation("owner").dump().find(model.linkedUrl) != std::string::npos,
           "Ambiguous creation did not resolve in the originating turn");
-    check(Inbox(store).inbox(localOwner, "owner").empty() && Inbox(store).decisionHistory(localOwner, "owner").empty(),
-          "Ambiguous creation appeared in Needs you or History");
+    check(Inbox(store).inbox(localOwner, "owner").empty(),
+          "Ambiguous creation appeared in Needs you");
 }
 
 void recovery(FakeHost::State state, bool losesRequest, bool multipleMatches = false, bool wrongCorrelation = false) {
@@ -838,8 +838,8 @@ void recovery(FakeHost::State state, bool losesRequest, bool multipleMatches = f
             check(invoke(store, runtime, script, "select-unoffered-pr", "git_open_pr", args).at("ok") == false,
                   "A PR that was never offered as a candidate could be selected");
         }
-        check(Inbox(store).inbox(localOwner, "owner").empty() && Inbox(store).decisionHistory(localOwner, "owner").empty(),
-              "PR recovery appeared in Needs you or History");
+        check(Inbox(store).inbox(localOwner, "owner").empty(),
+              "PR recovery appeared in Needs you");
     }
 }
 

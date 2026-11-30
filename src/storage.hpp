@@ -119,14 +119,13 @@ struct Store::Impl {
     AttachmentStorage attachments{database};
     ConversationContextStorage conversationContextStorage{database, secretStorage, attachments};
     WebIdentityState webIdentity;
-    InboxDecisions inboxDecisions{database, secretStorage};
-    InboxStorage inboxStorage{database, secretStorage, permissions, policyApprovals, inboxDecisions};
+    InboxStorage inboxStorage{database, secretStorage, permissions, policyApprovals};
     GitStorage gitStorage{database,    secretStorage,        taskRecords,  journalStorage,  webIdentity,
                           permissions, conversationMessages, botLifecycle, policyApprovals, sessionParticipations};
     ChannelStorage channelStorage{database, path, permissions, conversationMessages, policyApprovals, channelConnectors, channelNotices};
     LocalMachineStorage localMachineStorage{database, permissions, webIdentity, taskRecords};
     PolicyApprovals policyApprovals{database,     secretStorage,     webIdentity,    taskRecords,   permissions, conversationMessages,
-                                    botLifecycle, channelConnectors, channelNotices, inboxDecisions};
+                                    botLifecycle, channelConnectors, channelNotices};
     SessionParticipationStorage sessionParticipationStorage{database,           path,
                                                             secretStorage,      taskRecords,
                                                             webIdentity,        permissions,
