@@ -2576,6 +2576,8 @@ void discoveredLinkedNameMoveKeepsRoute() {
     const auto& command = f.t3.sent.back();
     check(command.environmentId == "cloud" && command.projectId == "cloud-project" && command.gatewayEnvironmentId == "desktop",
           "the next command did not use the discovered linked destination tuple");
+    check(command.instruction.find(text) != std::string::npos && command.instruction.find("Desktop work settled") == std::string::npos,
+          "the moved task's new Session got context the Bot did not send");
 
     f.reach(id, "running");
     T3Connections(*f.store).connect("other-gateway", localOwner.id, 48124);

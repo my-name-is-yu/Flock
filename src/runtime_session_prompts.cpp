@@ -198,28 +198,9 @@ runtime::SessionPrompts::WorkPrompt runtime::SessionPrompts::workPrompt(const Ta
         source.text.reset();
         resultReferences.push_back(std::move(source));
     };
-    constexpr std::size_t recentReportLimit = 3, reportExcerptBytes = 2000;
-    const auto recentReportBudget = moved ? quotes.remaining / 2 : 0;
-    quotes.remaining -= recentReportBudget;
     if (task.sourceTaskId && (moved || !task.lastRun)) {
         for (const auto& source : task.sourceResultRefs)
             if (source.taskId == *task.sourceTaskId) quoteSource(source);
-    }
-    quotes.remaining += recentReportBudget;
-    if (moved) {
-        auto reports = database.query("SELECT id,data FROM journal WHERE task_id=? AND kind='report' ORDER BY id DESC LIMIT ?",
-                                      {task.id, recentReportLimit});
-        auto remainingReports = recentReportLimit;
-        while (reports.next()) {
-            const auto report = decodeRunReport(reports.number(0), reports.json(1));
-            OutboxSource source{.taskId = task.id,
-                                .messageId = reports.number(0),
-                                .text = report.evidence.report,
-                                .resultRunId = report.resultRunId,
-                                .run = reportSourceRun(report)};
-            quoteSource(std::move(source), std::min(reportExcerptBytes, quotes.remaining / remainingReports));
-            --remainingReports;
-        }
     }
     const bool resumedTask = task.restartContext && !task.lastRun;
     if (contract && !resumedTask && attachmentCount == 0 &&

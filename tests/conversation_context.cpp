@@ -313,8 +313,8 @@ void freshStandaloneSessionIncludesEarlierEvidence() {
     const auto after = Tasks(*f.store).task(task).task;
     require(f.t3.commands.size() == 3 && next.tool == CommandTool::delegate &&
                 next.instruction.find("Option B must preserve the retry window") != std::string::npos &&
-                next.instruction.find("Latest report:") != std::string::npos,
-            "fresh Session lost the linked result or the interrupted Run's report");
+                next.instruction.find("Latest report:") == std::string::npos,
+            "fresh Session lost the linked result or got a report the Bot did not send");
     require(after.doneWhen == before.doneWhen && after.currentRevision == before.currentRevision &&
                 after.activeRun.value().ref.threadId == "thread-3" &&
                 TaskHistory(*f.store).history(task, 0, static_cast<unsigned>(earlierHistory.size())) == earlierHistory,
@@ -362,7 +362,8 @@ void settledWhileReadingInstruction() {
     f.t3.onObserve = [&] {
         ConversationIntake(*f.store).receive({"owner", true}, {"bot", "", "env", "project", Json::object()}, "fresh",
                                              "Continue in a fresh Session");
-        f.bot.action = {"continue_fresh_session", {{"taskId", task}}, "Continue the same task"};
+        f.bot.action = {
+            "continue_fresh_session", {{"taskId", task}, {"instruction", "The row count must stay as it was"}}, "Continue the same task"};
     };
     f.ticks(1);
     require(Tasks(*f.store).task(task).task.state == TaskState::deciding, "the task closed before the pending message was read");
@@ -370,10 +371,10 @@ void settledWhileReadingInstruction() {
     f.ticks(6);
     const auto& next = f.t3.commands.back();
     require(f.t3.commands.size() == 2 && next.tool == CommandTool::delegate && Tasks(*f.store).task(task).runs.size() == 2 &&
-                next.instruction.find("Keep the original row count") != std::string::npos &&
-                next.instruction.find("run-1") != std::string::npos &&
+                next.instruction.find("The row count must stay as it was") != std::string::npos &&
+                next.instruction.find("Keep the original row count") == std::string::npos &&
                 next.instruction.find("Preserve duplicate input rows") != std::string::npos,
-            "fresh Session lost its settled report or original intent");
+            "fresh Session lost the Bot's handoff or original intent, or got a report the Bot did not send");
     f.t3.finish("run-2", "The input rows were preserved");
     f.ticks(2);
     f.runtime->runConversations();
