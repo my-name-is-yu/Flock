@@ -508,6 +508,7 @@ function eventCard(event, context, place, report, dmLink, sender) {
       question: `Work in ${name} asked a question`,
       unknown: `Flock couldn’t check the status of work in ${name}`,
       check_due: `Time to check on work in ${name}`,
+      denied: `An action for work in ${name} was not approved`,
     };
     const text = data.sessionWake
       ? (Object.hasOwn(wakeText, session.reason) ? wakeText[session.reason] : wakeText.unknown)

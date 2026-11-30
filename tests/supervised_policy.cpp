@@ -77,6 +77,8 @@ struct FixtureModel : Model {
         if (in.event.at("kind") != "conversation_turn") throw std::runtime_error("a task without a conversation called the model");
         channelContext = in.event.value("channel", Json::object());
         const auto& steps = in.event.at("turn");
+        if (in.event.contains("task") && in.event.at("task").contains("denied"))
+            return {{{"reply", {{"text", "Not done: " + in.event.at("task").at("denied").get<std::string>()}}, "Tell the person"}}};
         if (in.event.contains("automation"))
             return {{steps.empty() ? Decision{"start_task", {{"request", in.event.at("text")}}, {}}
                                    : Decision{"no_reply", Json::object(), {}}}};
@@ -439,8 +441,7 @@ void scheduled(const std::filesystem::path& path) {
           "the administrator could not act on the expired approval");
     Inbox(store).decideInbox(localOwner, target(expired), "allow_next_time");
     pump();
-    const auto expiredTask = taskJson(Tasks(store).task(item.at("taskId")));
-    check(adapter.sends == 0 && expiredTask.at("wait").at("text").get<std::string>().find("expired") != std::string::npos,
+    check(adapter.sends == 0 && Conversations(store).conversation("release").dump().find("expired") != std::string::npos,
           "expired action ran or the person was never told");
     TaskControl(store).operate(requester, TaskTarget::from(Tasks(store).task(item.at("taskId")).task, 0), "cancel");
     pump();

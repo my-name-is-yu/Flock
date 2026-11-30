@@ -471,6 +471,8 @@ void deniedFollowUpRequiresNewPersonInput() {
     Fixture f;
     Id id = 0;
     f.model.script = [&](const ModelInput& input) {
+        if (input.event.contains("task") && input.event.at("task").contains("denied"))
+            return Decision{"reply", {{"text", "The second check was not approved."}}, "Tell the person"};
         return id ? converse(input, "send_to_task", id, {{"instruction", "Run the second check"}}) : converse(input, "start_task", 0, {});
     };
     ConversationIntake(*f.store).receive(localOwner, {"alpha", "", "e", "p"}, "original", "Check the release");
@@ -498,8 +500,9 @@ void deniedFollowUpRequiresNewPersonInput() {
         f.runtime->tick();
     }
     const auto stopped = Tasks(*f.store).task(id);
-    check(stopped.wait && stopped.wait->id == wait && stopped.task.pendingInstructions.size() == 1 && !stopped.pendingAction &&
-              f.t3.seen.size() == 1 && f.logs(id, "policy_action_closed") == 1 && f.logs(id, "send_started") == 1,
+    check(stopped.wait && stopped.wait->id == wait && stopped.wait->text == "The second check was not approved." &&
+              stopped.task.pendingInstructions.size() == 1 && !stopped.pendingAction && f.t3.seen.size() == 1 &&
+              f.logs(id, "policy_action_closed") == 1 && f.logs(id, "send_started") == 1,
           "Denied follow-up requeued, lost its instructions or sent work after restart");
     TaskControl(*f.store).operate(localOwner, TaskTarget::from(stopped.task, wait), "answer", {{"text", "Retry the second check"}});
     f.wait(id, "policy_approval");

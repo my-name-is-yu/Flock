@@ -4228,6 +4228,32 @@ void conversationCanReadAndChangeTheFullCurrentContract() {
           "the targeted lookup lost the identity or contract of the established revision");
 }
 
+void deniedFreshSessionWaitsForTheBot() {
+    Fixture f;
+    f.script("Measure the fixture", {start({{"request", "Measure the fixture"}})});
+    f.receive("start-denied-fresh", "Measure the fixture");
+    const Id id = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.reach(id, "running");
+    f.script("Start with fresh context", {[&](const ModelInput&) {
+                 return Decision{"continue_fresh_session", {{"taskId", id}}, "The user requested a fresh Session"};
+             }});
+    f.receive("denied-fresh", "Start with fresh context");
+    PolicyRules{*f.store}.setMode(localOwner, "supervised");
+    f.t3.finish("run-1", "First evidence");
+    f.advanceUntil([&] { return !Inbox(*f.store).inbox(localOwner).empty(); }, "the fresh Session asked for no approval");
+    const auto item = Inbox(*f.store).inbox(localOwner).at(0);
+    Inbox(*f.store).decideInbox(localOwner,
+                                {item.at("botId"), InboxKind::policy_approval, item.at("itemId"), item.at("waitId"), item.at("taskId"),
+                                 item.at("targetRevision"), item.at("targetGeneration")},
+                                "deny");
+    f.model.onWake = [](const ModelInput&) -> Decision { throw ModelError("The model is busy", true); };
+    f.tick(8);
+    const auto timeline = Conversations(*f.store).conversation("alpha");
+    const auto wakes = std::ranges::count_if(timeline, [](const Json& row) { return row.at("data").contains("sessionWake"); });
+    check(f.t3.sent.size() == 1 && Inbox(*f.store).inbox(localOwner).empty() && wakes == 1,
+          "a denied fresh Session was queued again before the Bot decided");
+}
+
 void freshSessionReceivesPersistedTaskDecisions() {
     Fixture f([](std::string_view) { return "Use the performance runner"; });
     f.role = "Keep the original trace files.";
@@ -4903,6 +4929,7 @@ int main(int argc, char** argv) {
         startCriteriaAreUsedForFirstDelegation();
         conversationCanReadAndChangeTheFullCurrentContract();
         freshSessionReceivesPersistedTaskDecisions();
+        deniedFreshSessionWaitsForTheBot();
         revisedSessionDoesNotReplaySupersededDecisions();
         standingContextFitsAlongsideTheAuthoritativeHandoff();
         interruptLeavesTheTaskOpen();
