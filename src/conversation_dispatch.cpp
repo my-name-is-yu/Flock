@@ -297,7 +297,6 @@ CallOutcome TurnRunner::executeConversationBotChange(const Message& message, int
         std::unique_lock lock(database.mutex);
         try {
             if (!allowsTurnTool(message, decision.tool)) throw ToolError("This action needs a message from the person");
-            if (!message.channelScope.empty()) throw ToolError("Use Flock Web for this action");
             const auto& args = decision.args;
             const auto operation = toolText(args, "operation", 32);
             const auto target = toolText(args, "targetBotId", 128);
