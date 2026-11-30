@@ -139,9 +139,11 @@ WHERE entry.bot_id=? AND entry.id>?
     if (scope.kind == HistoryScope::Kind::task) {
         eligible += R"SQL(  AND (entry.task_id=? OR (entry.kind IN ('conversation_message','conversation_reply') AND (entry.source_message_id=?
     OR entry.source_message_id IN (SELECT id FROM messages WHERE bot_id=? AND json_extract(routing,'$.sessionWake.taskId')=?)
-    OR entry.source_message_id IN (SELECT message_id FROM journal WHERE task_id=? AND kind='instruction_delivered'))))
+    OR entry.source_message_id IN (SELECT r.reply_to_message_id FROM journal r, json_each(r.data,'$.actions') action
+      WHERE r.conversation_bot_id=? AND r.kind='conversation_reply' AND json_extract(action.value,'$.taskId')=?))))
 )SQL";
-        for (const Json& value : {Json(scope.taskId), Json(scope.sourceMessageId), Json(message.bot), Json(scope.taskId), Json(scope.taskId)})
+        for (const Json& value : {Json(scope.taskId), Json(scope.sourceMessageId), Json(message.bot), Json(scope.taskId), Json(message.bot),
+                                  Json(scope.taskId)})
             filter.push_back(value);
     } else if (scope.kind == HistoryScope::Kind::session) {
         eligible += R"SQL(  AND entry.kind IN ('conversation_message','conversation_reply') AND entry.source_message_id IN (
