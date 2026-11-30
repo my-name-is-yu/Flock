@@ -696,7 +696,8 @@ void exercise(const std::filesystem::path& path) {
                          {"targetRevision", question.at("currentRevision")},
                          {"targetGeneration", question.at("generation")}};
     reopened.post("/api/operations", answer);
-    reopened.post("/api/operations", answer, 409);
+    // A repeated card answer is the same message to the Bot.
+    reopened.post("/api/operations", answer);
     tick(*runtime, 2);
     check(t3.replies.size() == 2 && t3.replies.back().target.threadId == "thread-triage" &&
               t3.replies.back().target.runId == "run-triage-1" && t3.replies.back().questionId == "scope-question" &&
@@ -1231,6 +1232,23 @@ void conversationPermissions(const std::filesystem::path& path) {
     deciderAvailable = false;
     runtime.runConversations();
     assertReply(revoked, "access");
+
+    // Without a resolver the listener cannot take the person's reply, so the card answers the question directly.
+    auto unresolved = web;
+    unresolved.resolveIdentity = nullptr;
+    const auto direct = startWeb(store, 0, unresolved);
+    Browser fallback(*direct);
+    fallback.client.set_default_headers({{"Authorization", "Bearer decider"}});
+    auto other = answer;
+    other["text"] = "利用者向けのみ";
+    fallback.post("/api/operations", other);
+    check(std::ranges::none_of(Conversations(store).conversation("release", 0, 200),
+                               [](const Json& event) {
+                                   return event.at("kind") == "conversation_message" &&
+                                          event.at("data").value("text", "") == "利用者向けのみ";
+                               }) &&
+              fallback.get(viewPath).at("waits").empty(),
+          "a card answer was queued for a listener that cannot resolve identities");
 }
 
 void retryHistoryInvalidation(const std::filesystem::path& path) {

@@ -49,6 +49,7 @@ public:
     Id submitRequest(const Intake&, const Person* requester);
     Id submit(const Intake&, Id sourceMessageId = 0, const OutboxSource* source = nullptr, std::optional<std::string> requester = {});
     void operate(const Person&, const TaskTarget&, std::string_view, const Json&, Id sourceMessage = 0, std::optional<InboxKind> = {});
+    Id answerAnchor(const Person&, const TaskTarget&);
     void requestCancellation(TaskData&, SessionStop stop = {});
 private:
     Database& database;

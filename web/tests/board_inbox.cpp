@@ -1,8 +1,11 @@
 #include "flock/conversation_intake.hpp"
+#include "flock/conversations.hpp"
 #include "flock/task_history.hpp"
 #include "flock/task_intake.hpp"
 #include "http_session_fixture.hpp"
 #include "flock/tasks.hpp"
+#include "flock/task_control.hpp"
+#include "flock/task_target.hpp"
 #include "flock/json.hpp"
 #include "flock/person.hpp"
 #include "flock/bot_access.hpp"
@@ -44,6 +47,10 @@ void boardInboxEndpoints(const std::filesystem::path& path) {
         if (authorization == "Bearer reviewer") return {"reviewer"};
         if (authorization == "Bearer reader") return {"reader"};
         return {};
+    };
+    cb.resolveIdentity = [](std::string_view person) -> std::optional<bool> {
+        if (person == "reviewer" || person == "reader") return false;
+        return std::nullopt;
     };
     auto server = startWeb(store, 0, cb);
     Browser browser(*server);
@@ -91,6 +98,12 @@ void boardInboxEndpoints(const std::filesystem::path& path) {
           "denied Inbox decision advanced the request");
     browser.client.set_default_headers({{"Authorization", "Bearer reviewer"}});
     browser.post("/api/inbox/decide", answer);
+    Json answered;
+    for (const auto& event : Conversations(store).conversation("release"))
+        if (event.at("kind") == "conversation_message" && event.at("data").value("text", "") == "すべて") answered = event.at("data");
+    check(!answered.is_null() && answered.value("replyToMessageId", Id{}) == waitAnchor && taskJson(Tasks(store).task(release)) == before &&
+              browser.post("/api/inbox/decide", answer).at("accepted") == true,
+          "a card answer did not reach the Bot as the person's reply to its question");
     const Json fromConversation = {{"botId", answer.at("botId")},
                                    {"taskId", answer.at("taskId")},
                                    {"waitId", answer.at("waitId")},
@@ -98,7 +111,16 @@ void boardInboxEndpoints(const std::filesystem::path& path) {
                                    {"targetGeneration", answer.at("targetGeneration")},
                                    {"operation", "answer"},
                                    {"text", "利用者向けのみ"}};
-    browser.post("/api/operations", fromConversation, 409);
+    // A new answer while the question is still open is another reply, so the Bot can ask for clarification first.
+    browser.post("/api/operations", fromConversation);
+    unsigned replies = 0;
+    for (const auto& event : Conversations(store).conversation("release"))
+        replies += event.at("kind") == "conversation_message" && event.at("data").value("replyToMessageId", Id{}) == waitAnchor;
+    check(replies == 2, "a second card answer to an open question did not reach the Bot");
+    // The Bot answers the task with the person's reply.
+    TaskControl(store).operate(
+        {"reviewer"}, {"release", answer.at("taskId"), answer.at("waitId"), answer.at("targetRevision"), answer.at("targetGeneration")},
+        "answer", {{"text", "すべて"}});
     check(browser.post("/api/inbox/decide", answer, 409).at("error") == "already_closed", "the closed decision was still actionable");
     const auto decisions = browser.get("/api/inbox/history").at("decisions");
     check(browser.get("/api/inbox").at("items").empty() && decisions.size() == 1 && decisions.at(0).at("decidedBy") == "reviewer",

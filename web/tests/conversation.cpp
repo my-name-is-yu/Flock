@@ -837,12 +837,22 @@ void conversationEntry(const std::filesystem::path& path) {
               waits[0]["wait"]["reason"] == "user_question" && TaskList(store).tasks().size() == 3,
           "The freeform or stale answer changed another wait or created a task");
 
-    const auto choice = browser.post(
-        "/api/messages",
-        {{"botId", "triage"}, {"clientMessageId", "answer-second"}, {"text", "利用者向けのみ"}, {"replyToMessageId", otherQuestion}}, 201);
+    // An answer from the question's card reaches the Bot as the person's reply.
+    browser.post("/api/operations", {{"botId", "triage"},
+                                     {"operation", "answer"},
+                                     {"taskId", secondWaitTask},
+                                     {"waitId", waits[0]["wait"]["id"]},
+                                     {"targetRevision", waits[0]["currentRevision"]},
+                                     {"targetGeneration", waits[0]["generation"]},
+                                     {"text", "利用者向けのみ"}});
     tick(runtime, 2);
     const auto afterChoice = browser.get("/api/view?bot=triage");
-    const auto choiceReply = conversationReply(afterChoice, choice.at("messageId"));
+    Id choice = 0;
+    for (const auto& event : afterChoice.at("events"))
+        if (event.at("kind") == "conversation_message" && event.at("data").value("text", "") == "利用者向けのみ" &&
+            event.at("data").value("replyToMessageId", Id{}) == otherQuestion)
+            choice = event.at("id");
+    const auto choiceReply = conversationReply(afterChoice, choice);
     check(choiceReply.at("actions") ==
                   Json::array({{{"tool", "answer_task_question"}, {"effect", "answered"}, {"taskId", secondWaitTask}}}) &&
               afterChoice.at("waits").empty() && t3.replies.size() == 2 && t3.replies.back().target.threadId == "thread-next-scope" &&

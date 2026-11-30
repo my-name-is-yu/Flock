@@ -102,7 +102,10 @@ Json toolSchema(const std::string& name, const ModelInput&) {
     } else if (name == "continue_fresh_session") {
         description = "Continue an open task in a new Session with its existing criteria and provenance.";
         integer("taskId", "Owned task to continue.", true);
-        text("instruction", "Additional handoff context.", false);
+        text("instruction",
+             "What the new Session needs from earlier Runs. It gets the task contract, your person's instructions and this text, "
+             "not earlier reports.",
+             false);
     } else if (name == "start_task") {
         description =
             "Start a new task for work the user asked for in one T3 Session or on one or more T3 environments, including reachable linked environments listed in task.environments.";
@@ -170,7 +173,10 @@ Json toolSchema(const std::string& name, const ModelInput&) {
         integer("revisionId", "The task's revisionId from the latest task list or tool result.", true);
         fields["generation"]["minimum"] = 0;
         fields["revisionId"]["minimum"] = 0;
-        text("instruction", "What changed and why, for the task's Bot.");
+        text("instruction",
+             "What changed and why. After a move to another environment or project, the new Session gets the task contract, your "
+             "person's instructions and this text, not earlier reports: include what it needs, or cite a result with "
+             "sourceResultMessageId.");
         text("intent", "The new intent. Omit when unchanged.", false);
         text("doneWhen", "The new acceptance criteria. Omit when unchanged.", false);
         text("environment", "A name or environmentId from task.environments. Omit when unchanged.", false);

@@ -796,25 +796,15 @@ private:
                 const auto files = body.find("attachments");
                 const auto empty = Json::array();
                 const auto& attachments = files == body.end() ? empty : *files;
-                const auto previous = WebConversationIntake(store_).receipt(actor, bot, clientMessageId, request, replyTo, attachments);
-                if (previous) return reply(res, 201, *previous);
-                const bool identityRequired = web::hasWebIdentities(callbacks_);
-                if (identityRequired && !callbacks_.resolveIdentity) return error(res, 503, "message_identity_unavailable");
-                Intake intake;
+                if (!web::canReceiveMessages(callbacks_) &&
+                    !WebConversationIntake(store_).receipt(actor, bot, clientMessageId, request, replyTo, attachments))
+                    return error(res, 503, "message_identity_unavailable");
                 try {
-                    intake = callbacks_.intake(bot, request);
+                    return reply(res, 201,
+                                 web::personMessage(store_, callbacks_, actor, bot, request, clientMessageId, replyTo, attachments));
                 } catch (const BotProfileError& e) {
-                    if (e.code == "removed_bot_setting") return error(res, 400, e.code, e.what());
-                } catch (const std::exception&) {
+                    return error(res, 400, e.code, e.what());
                 }
-                // The caller supplies only a Bot and text. Routing and config come from the callback.
-                intake.botId = bot;
-                intake.request = request;
-                const auto receipt =
-                    identityRequired
-                        ? WebConversationIntake(store_).receiveWeb(actor, intake, clientMessageId, request, replyTo, attachments)
-                        : ConversationIntake(store_).receive(actor, intake, clientMessageId, request, replyTo, attachments);
-                return reply(res, 201, receipt);
             }
             const auto operation = requiredText(body, "operation", 32);
             const auto id = bodyId(body, "taskId");
@@ -822,8 +812,15 @@ private:
             auto data = operationData(body, operation);
             const auto task = Tasks(store_).task(id);
             if (task.task.botId != bot) return error(res, 404, "task_not_found");
-            TaskControl(store_).operate(actor, {bot, id, wait, bodyId(body, "targetRevision", 0), bodyId(body, "targetGeneration", 0)},
-                                        operation, data);
+            const TaskTarget target{bot, id, wait, bodyId(body, "targetRevision", 0), bodyId(body, "targetGeneration", 0)};
+            // The person's answer goes to the Bot as their reply to its question.
+            if (const auto anchor =
+                    operation == "answer" && web::canReceiveMessages(callbacks_) ? TaskControl(store_).answerAnchor(actor, target) : 0) {
+                web::personMessage(store_, callbacks_, actor, bot, data.at("text"),
+                                   web::answerMessageId(id, wait, data.at("text").get<std::string>()), anchor);
+                return reply(res, 200, {{"accepted", true}});
+            }
+            TaskControl(store_).operate(actor, target, operation, data);
             reply(res, 200, {{"accepted", true}});
         } catch (const InputError& e) {
             error(res, 400, e.what());
