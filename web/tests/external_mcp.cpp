@@ -76,7 +76,7 @@ public:
 
     Json call(std::string_view tool, const Json& arguments) {
         const auto data = request("tools/call", {{"name", tool}, {"arguments", arguments}});
-        check(data.contains("result"), std::string(tool) + " returned a JSON-RPC error");
+        check(data.contains("result"), std::string(tool) + " returned a JSON-RPC error: " + data.dump());
         return data.at("result");
     }
 
@@ -191,8 +191,7 @@ void pausedBotRefusesExternalMessages() {
               "An external MCP request did not return the paused response");
     };
     expectPaused(submitTool, ask);
-    expectPaused(answerTool,
-                 {{"taskId", receipt.at("taskId")}, {"waitId", 1}, {"targetRevision", 0}, {"targetGeneration", 0}, {"text", "Use main"}});
+    expectPaused(answerTool, {{"taskId", receipt.at("taskId")}, {"text", "Use main"}});
     check(client.success(statusTool, {{"taskId", receipt.at("taskId")}}).at("status") == "cancelled" && TaskList(store).tasks().size() == 1,
           "Pause did not close the old request or refused requests created work");
 
@@ -232,9 +231,9 @@ void roundTrip() {
               "The submission byte budget was not enforced or reported");
         first.submitWithoutReceipt(ask);
         const auto tasks = TaskList(store).tasks();
-        check(tasks.size() == 1 && tasks.front().task.request == ask.at("text").get<std::string>(),
+        check(tasks.size() == 1 && tasks.front().request == ask.at("text").get<std::string>(),
               "The lost receipt did not leave exactly one Task");
-        taskId = tasks.front().task.id;
+        taskId = tasks.front().id;
     }
 
     Store store(database);
@@ -263,60 +262,61 @@ void roundTrip() {
           "The queued Task projection was incorrect");
     second.denied(statusTool, task, "A different connection read progress for the queued Task");
 
-    struct NoModel : Model {
-        ModelTurn decide(const ModelInput&) override { throw std::runtime_error("An external MCP task called the model"); }
+    struct ExternalModel : FixedModel {
+        Id taskId = 0;
+        std::vector<std::string> replies;
+        ModelTurn decide(const ModelInput& input) override {
+            const auto& event = input.event;
+            if (event.at("kind") != "conversation_turn" || event.contains("sessionWake")) return FixedModel::decide(input);
+            if (!event.at("turn").empty()) return {{{"reply", {{"text", "Noted"}}, {}}}};
+            const auto text = event.value("text", "");
+            if (text.find("Flock opened task " + std::to_string(taskId)) != std::string::npos)
+                return {{{"send_to_task", {{"taskId", taskId}, {"instruction", "Check the release revision"}}, "Start the work"}}};
+            if (text.starts_with("(Reply about task " + std::to_string(taskId))) {
+                replies.push_back(text);
+                return {{{"answer_session_question", {{"taskId", taskId}, {"answers", {{"scope", "すべて"}}}}, "Pass on the answer"}}};
+            }
+            return FixedModel::decide(input);
+        }
     } model;
+    model.taskId = taskId;
     LinkedT3 t3;
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
     tick(runtime, 3);
     const auto running = client.success(statusTool, task);
     check(running.at("status") == "running" && running.at("sessionLink") == releaseLink && t3.launches.at("release") == 1,
-          "The external Task did not launch one T3 Session");
+          "The Bot did not start one T3 Session for the external Task");
     t3.observations["thread-release"] = {.kind = Observation::Kind::Question, .question = scopeQuestion()};
     tick(runtime, 2);
 
     const auto waiting = client.success(statusTool, task);
-    const auto& question = waiting.at("question");
     check(waiting.at("status") == "waiting" && waiting.at("result").is_null() &&
-              question.at("text") == "利用者向けの変更だけを載せますか？" &&
-              question.at("choices") == Json::array({"利用者向けのみ", "すべて"}),
-          "The pending Session question or its choices were lost");
-    const Json answer{{"taskId", taskId},
-                      {"waitId", question.at("waitId")},
-                      {"targetRevision", question.at("targetRevision")},
-                      {"targetGeneration", question.at("targetGeneration")},
-                      {"text", multilingualText(8000)}};
+              waiting.at("question").at("text") == "利用者向けの変更だけを載せますか？",
+          "The pending Session question was lost");
+    const Json answer{{"taskId", taskId}, {"text", multilingualText(8000)}};
     second.denied(statusTool, task, "A different connection read the pending question");
     second.denied(answerTool, answer, "A different connection answered the pending question");
-    auto stale = answer;
-    stale["waitId"] = answer.at("waitId").get<Id>() + 1;
-    client.denied(answerTool, stale, "Answering a mismatched question succeeded");
-    stale = answer;
-    stale["targetGeneration"] = answer.at("targetGeneration").get<Id>() + 1;
-    client.denied(answerTool, stale, "Answering a mismatched generation succeeded");
     auto tooLong = answer;
     tooLong["text"] = answer.at("text").get<std::string>() + "a";
     const auto tooLongError = client.request("tools/call", {{"name", answerTool}, {"arguments", tooLong}}).at("error");
     check(tooLongError.at("code") == -32602 && tooLongError.at("message") == "text: Maximum 8000 UTF-8 bytes.",
           "The answer byte budget was not enforced or reported");
     check(client.success(answerTool, answer).at("accepted") == true, "The originating connection could not answer");
-    client.denied(answerTool, answer, "A repeated answer was accepted while the Session was resuming");
     tick(runtime, 2);
-    check(t3.replies.size() == 1 && t3.replies.front().target.threadId == "thread-release" &&
-              t3.replies.front().target.runId == "run-release-1" && t3.replies.front().questionId == "scope-question" &&
-              t3.replies.front().answers.at("scope") == answer.at("text"),
-          "The answer was not delivered exactly once to the matching Session question");
+    check(model.replies.size() == 1 && model.replies.front().ends_with(answer.at("text").get<std::string>()) && t3.replies.size() == 1 &&
+              t3.replies.front().target.threadId == "thread-release" && t3.replies.front().questionId == "scope-question" &&
+              t3.replies.front().answers.at("scope") == "すべて",
+          "The client's reply did not reach the Bot, or the Bot's answer did not reach the Session question");
 
     t3.observations["thread-release"] = {
         .kind = Observation::Kind::Finished, .status = "completed", .report = "The checked revision contains the user-facing changes"};
     tick(runtime, 2);
     const auto completed = client.success(statusTool, task);
     check(completed.at("status") == "completed" && completed.at("question").is_null() &&
-              completed.at("result").at("text") == "The checked revision contains the user-facing changes" &&
-              completed.at("sessionLink") == releaseLink,
-          "The final report or safe Session link was lost");
+              completed.at("result").at("text") == "Draft complete" && completed.at("sessionLink") == releaseLink,
+          "The Bot's closing report or safe Session link was lost");
     second.denied(statusTool, task, "A different connection read the final result");
-    client.denied(answerTool, answer, "The ended question accepted another answer");
+    client.denied(answerTool, answer, "The ended task accepted another reply");
     check(t3.replies.size() == 1 && TaskList(store).tasks().size() == 1, "One exchange produced duplicate work or answers");
 
     const auto independent = second.success(submitTool, ask);
@@ -327,50 +327,6 @@ void roundTrip() {
     client.request("tools/list", Json::object(), 401);
 }
 
-void replannedTaskDropsPriorRun() {
-    struct ReplanModel : FixedModel {
-        Id taskId = 0;
-
-        ModelTurn decide(const ModelInput& input) override {
-            if (input.event.at("kind") != "conversation_turn") return FixedModel::decide(input);
-            if (!input.event.at("turn").empty()) return {{{"reply", {{"text", "Scope updated"}}, "Confirm the change"}}};
-            for (const auto& task : input.task.at("tasks")) {
-                if (task.at("taskId") != taskId) continue;
-                return {{{"change_task",
-                          {{"taskId", taskId},
-                           {"generation", task.at("generation")},
-                           {"revisionId", task.at("revisionId")},
-                           {"instruction", input.event.at("text")},
-                           {"doneWhen", "Include internal changes as well"}},
-                          "Update the completion criteria"}}};
-            }
-            throw std::runtime_error("The conversation could not see the external Task");
-        }
-    } model;
-    TemporaryDirectory dir;
-    Store store(dir.path / "flock.sqlite3");
-    const auto token = ExternalMcp(store).connect(localOwner.id, {"release"}).bearerToken;
-    const auto cb = callbacks();
-    const auto server = startWeb(store, 0, cb);
-    Mcp mcp(*server, token);
-    model.taskId = mcp.success(submitTool, {{"bot", "release"}, {"text", "Draft release notes"}, {"requestId", "replan"}}).at("taskId");
-    const Json task{{"taskId", model.taskId}};
-    LinkedT3 t3;
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    tick(runtime, 3);
-    check(mcp.success(statusTool, task).at("sessionLink") == releaseLink, "The initial Run was not active");
-    ConversationIntake(store).receive(localOwner, cb.intake("release", ""), "revise-scope", "Include internal changes too");
-    runtime.runConversations();
-    check(Tasks(store).task(model.taskId).task.replanning && mcp.success(statusTool, task).at("sessionLink").is_null(),
-          "The old Run was still linked during replanning");
-    t3.observations["thread-release"] = {.kind = Observation::Kind::Finished, .status = "stopped", .report = "Stopped"};
-    tick(runtime, 2);
-    const auto current = Tasks(store).task(model.taskId).task;
-    check(!current.replanning && current.lastRun.value().assignment.revisionId != current.currentRevision &&
-              mcp.success(statusTool, task).at("sessionLink").is_null(),
-          "A settled Run for the old revision was linked");
-}
-
 void hostedSessionLinks() {
     constexpr auto hostedUrl = "https://app.t3.codes/threads/build%2Eprod/thread%7Enightly";
     constexpr auto loopbackUrl = "http://localhost:3773/build.prod/loopback~nightly";
@@ -379,9 +335,10 @@ void hostedSessionLinks() {
     hostedSession["link"] = "https://app.t3.codes/threads/build.prod/thread~nightly";
     check(web::externalSessionLink(hostedSession).empty(), "A noncanonical hosted link was accepted");
 
-    TaskView task;
-    task.runs = {{.run = {{"loopback~nightly", {}, loopbackUrl, {}}, "build.prod", {}}},
-                 {.run = {{"thread~nightly", {}, hostedSession.at("link"), {}}, "build.prod", {}}}};
+    TaskData task{.id = 1, .botId = "release"};
+    task.sessions = {{.id = 1, .environmentId = "build.prod", .threadId = "loopback~nightly", .link = loopbackUrl, .status = TaskSessionStatus::running},
+                     {.id = 2, .environmentId = "build.prod", .threadId = "thread~nightly", .link = hostedSession.at("link"),
+                      .status = TaskSessionStatus::running}};
     const std::vector tasks{std::move(task)};
     TemporaryDirectory dir;
     Store store(dir.path / "flock.sqlite3");
@@ -398,7 +355,6 @@ int main() {
         pausedBotRefusesExternalMessages();
         roundTrip();
         hostedSessionLinks();
-        replannedTaskDropsPriorRun();
         std::cout << "Local external MCP tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << "External MCP round trip: " << error.what() << '\n';

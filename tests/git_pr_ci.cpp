@@ -2,6 +2,7 @@
 #include "flock/conversation_intake.hpp"
 #include "flock/task_history.hpp"
 #include "fake_git.hpp"
+#include "task_fixture.hpp"
 #include "fake_git_sessions.hpp"
 #include "flock/secret_ref.hpp"
 #include "flock/tasks.hpp"
@@ -90,30 +91,31 @@ private:
                 results["session-pr"] = steps.back().at("result");
                 if (!results["session-pr"].value("ok", false) && allowAmbiguousOpen &&
                     results["session-pr"].value("status", "") == "ambiguous")
-                    return {"wait_for_event", {{"note", "Waiting for the PR operation to resolve"}, {"checkAgainAfterMinutes", 5}}, {}};
+                    return {"reply", {{"text", "Waiting for the PR operation to resolve."}}, {}};
                 if (!results["session-pr"].value("ok", false) && associateExisting)
-                    return {"complete", {{"report", "The existing PR could not be safely associated."}}, "PR association was unavailable"};
+                    return {"complete_task",
+                            {{"taskId", event.at("task").at("taskId")}, {"report", "The existing PR could not be safely associated."}},
+                            "PR association was unavailable"};
                 check(results["session-pr"].value("ok", false), "task PR open failed: " + results["session-pr"].dump());
             }
             if (!steps.empty() && steps.back().at("tool") != "git_open_pr") return {"reply", {{"text", "Waiting for review."}}, {}};
             if (openAfterSession) {
                 if (beforeTaskWait) beforeTaskWait();
-                return {"wait_for_event", {{"note", "Waiting for review"}, {"checkAgainAfterMinutes", 5}}, {}};
+                return {"reply", {{"text", "I opened the pull request and will follow its reviews."}}, {}};
             }
-            return {"complete", {{"report", "Change prepared and checked"}}, {}};
+            return {"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", "Change prepared and checked"}}, {}};
         }
         if (event.contains("gitEvent")) {
             const auto& gitEvent = event.at("gitEvent");
             if (steps.empty()) {
                 ++notifications;
                 if (onNotification) onNotification();
-                check(input.task.contains("request") && input.task.contains("doneWhen") && input.history.empty(),
+                check(input.task.contains("request") && input.history.empty(),
                       "Notification did not receive the owning task's context");
                 if (checkOriginatingSession)
                     check(gitEvent.at("run").at("threadId") == "thread-project", "Webhook lost its originating Session");
                 const std::vector<std::string> expected{"reply",           "read_tool_result", "git_pr_status", "git_commit_status",
-                                                        "git_read_ci_logs", "no_reply",         "complete",      "wait_for_event",
-                                                        "fix_pull_request"};
+                                                        "git_read_ci_logs", "no_reply",         "complete_task", "fix_pull_request"};
                 check(input.tools == expected, "Webhook supplied unexpected tools or changed their order");
                 if (gitEvent.at("jobId") == 81)
                     return {"git_read_ci_logs",
@@ -137,6 +139,10 @@ private:
         return {"reply", {{"text", "Git tool result recorded"}}, {}};
     }
 };
+
+Id queuedTask(Store& store, const Intake& item) {
+    return test::saveTask(store, TaskData{.botId = item.botId, .request = item.request, .sourceMessageId = test::sourceMessage(store, item)});
+}
 
 Json invoke(Store& store, Runtime& runtime, Script& model, std::string id, std::string tool, Json args) {
     model.calls.insert_or_assign(id, Decision{std::move(tool), std::move(args), {}});
@@ -213,19 +219,6 @@ void deletePrWatch(const std::filesystem::path& db, std::string_view host, std::
     check(sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(raw) == 1, "could not delete the PR watch");
 }
 
-void setTaskState(const std::filesystem::path& db, Id task, std::string_view state) {
-    sqlite3* raw = nullptr;
-    check(sqlite3_open_v2(db.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK, "could not open task state");
-    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> connection(raw, sqlite3_close);
-    sqlite3_stmt* stmt = nullptr;
-    check(sqlite3_prepare_v2(raw, "UPDATE tasks SET state=? WHERE id=?", -1, &stmt, nullptr) == SQLITE_OK,
-          "could not prepare task state update");
-    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(stmt, sqlite3_finalize);
-    sqlite3_bind_text(stmt, 1, state.data(), static_cast<int>(state.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 2, task);
-    check(sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(raw) == 1, "could not update task state");
-}
-
 void freshPrSchema() {
     TemporaryDirectory directory;
     const auto path = directory.path / "fresh.db";
@@ -268,17 +261,17 @@ void runner(bool associateExisting = false, bool updateCursorRace = false) {
         task = startTask(store, runtime, script, "ship");
         for (int i = 0; i < 8; ++i) runtime.tick();
         if (associateExisting) {
-            check(Tasks(store).task(task).task.state == TaskState::completed,
+            check(Tasks(store).task(task).state == TaskState::completed,
                   "An unbound T3-created PR did not leave the task unassociated");
             check(script.results.at("session-pr").at("status") == "unassociated" && watchedPrCount(path) == 0 && host->createCalls == 0 &&
                       host->prReadCalls == 0 && host->hostCalls == 0,
                   "A matching unbound PR was attached or read from the host");
             return;
         }
-        check(Tasks(store).task(task).task.state == TaskState::external_waiting,
+        check(Tasks(store).task(task).open(),
               "Session-to-PR flow did not wait: " + TaskHistory(store).history(task).dump());
         check(host->createCalls == (associateExisting ? 0 : 1) && host->hostCalls == 0, "Unexpected write to the Git host");
-        other = TaskIntake(store).submit(intake("other", "other-project"));
+        other = queuedTask(store, intake("other", "other-project"));
         check(script.results.at("session-pr").at("prNumber") == 1, "task did not receive the PR number");
         auto association = openArgs();
         association.erase("title");
@@ -365,7 +358,7 @@ void runner(bool associateExisting = false, bool updateCursorRace = false) {
                   ", history=" + std::to_string(delivered) + ", expected=" + std::to_string(expectedNotifications));
 
         if (!updateCursorRace) {
-            const auto sibling = TaskIntake(store).submit(intake());
+            const auto sibling = queuedTask(store, intake());
             auto args = openArgs("sibling-change");
             args["taskId"] = sibling;
             check(invoke(store, runtime, script, "watch-sibling", "git_open_pr", args).at("prNumber") == 3,
@@ -390,7 +383,7 @@ void trustedReceiptAssociation() {
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
     const auto task = startTask(store, runtime, script, "ship");
     for (int i = 0; i < 8; ++i) runtime.tick();
-    check(Tasks(store).task(task).task.state == TaskState::external_waiting && watchedPrCount(path) == 1,
+    check(Tasks(store).task(task).open() && watchedPrCount(path) == 1,
           "Trusted PR receipt fixture did not create its initial watch");
     deletePrWatch(path, hostName, repoName, 1);
     check(GitEvents(store).receiveGitWebhook(
@@ -438,7 +431,7 @@ void recoveredHeadCursor() {
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
     const auto task = startTask(store, runtime, script, "ship");
     for (int i = 0; i < 8; ++i) runtime.tick();
-    check(Tasks(store).task(task).task.state == TaskState::external_waiting &&
+    check(Tasks(store).task(task).open() &&
               script.results.at("session-pr").value("status", "") == "ambiguous",
           "Lost-create fixture did not keep its task waiting");
 
@@ -509,7 +502,7 @@ void ordinaryHeadSnapshotDoesNotBackfillShaOnlyEvent() {
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
     const auto task = startTask(store, runtime, script, "ship");
     for (int i = 0; i < 8; ++i) runtime.tick();
-    check(Tasks(store).task(task).task.state == TaskState::external_waiting, "PR watch fixture did not start");
+    check(Tasks(store).task(task).open(), "PR watch fixture did not start");
 
     const std::string laterSha(40, 'b');
     check(GitEvents(store).receiveGitWebhook({hostName, "early-later-head-ci", repoName, "ci", "completed", {}, laterSha, "Early CI", 81}),
@@ -537,7 +530,7 @@ void nonmatchingSnapshotKeepsShaOnlyCiWithOtherWatch() {
     Sessions sessions;
     Script script;
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    const auto first = TaskIntake(store).submit(intake());
+    const auto first = queuedTask(store, intake());
     auto args = openArgs();
     args["taskId"] = first;
     const auto firstOpen = invoke(store, runtime, script, "watch-first-at-old-head", "git_open_pr", args);
@@ -546,12 +539,11 @@ void nonmatchingSnapshotKeepsShaOnlyCiWithOtherWatch() {
     const std::string secondHead(40, 'b');
     const std::string interveningHead(40, 'c');
     host->createHeadSha = secondHead;
-    const auto second = TaskIntake(store).submit(intake());
+    const auto second = queuedTask(store, intake());
     args = openArgs("second-change");
     args["taskId"] = second;
     const auto secondOpen = invoke(store, runtime, script, "watch-second-at-ci-head", "git_open_pr", args);
     check(secondOpen.value("prNumber", 0) == 2, "Could not create the matching-head watch: " + secondOpen.dump());
-    setTaskState(directory.path / "state.db", second, "deciding");
 
     check(GitEvents(store).receiveGitWebhook(
               {hostName, "ci-before-conflicting-read", repoName, "ci", "completed", {}, secondHead, "Second-head CI", 81}),
@@ -566,7 +558,6 @@ void nonmatchingSnapshotKeepsShaOnlyCiWithOtherWatch() {
     check(GitEvents(store).receiveGitWebhook(
               {hostName, "sync-back-to-ci-head", repoName, "pull_request", "synchronize", {1}, secondHead, "Synced old head", 0}),
           "Could not enqueue the later head synchronization");
-    setTaskState(directory.path / "state.db", second, "external_waiting");
     for (int attempt = 0; attempt < 3; ++attempt) runtime.runConversations();
 
     check(historyCount(store, first, "git_webhook") == 1 && historyCount(store, second, "git_webhook") == 1,
@@ -582,7 +573,7 @@ void webhookHeadPeriods() {
     Script script;
     Sessions sessions;
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    const auto first = TaskIntake(store).submit(intake());
+    const auto first = queuedTask(store, intake());
     auto args = openArgs();
     args["taskId"] = first;
     check(invoke(store, runtime, script, "watch-first", "git_open_pr", args).at("prNumber") == 1, "could not create first watch");
@@ -599,7 +590,7 @@ void webhookHeadPeriods() {
     check(GitEvents(store).receiveGitWebhook({hostName, "first-sync", repoName, "pull_request", "synchronize", {1}, newSha, "New head", 0}),
           "could not enqueue synchronization");
 
-    const auto second = TaskIntake(store).submit(intake());
+    const auto second = queuedTask(store, intake());
     args = openArgs("other-change");
     args["taskId"] = second;
     check(invoke(store, runtime, script, "watch-second", "git_open_pr", args).at("prNumber") == 2, "could not create second watch");
@@ -630,11 +621,11 @@ void pausedGitNotifications() {
         Runtime runtime(store, script, sessions, {}, options(host));
         task = startTask(store, runtime, script, "ship");
         for (int i = 0; i < 8; ++i) runtime.tick();
-        check(Tasks(store).task(task).task.state == TaskState::external_waiting && host->createCalls == 1,
+        check(Tasks(store).task(task).open() && host->createCalls == 1,
               "Git notification fixture did not start its watch");
         BotLifecycle(store).setBotPaused(localOwner, "owner", true);
         runtime.tick();
-        check(Tasks(store).task(task).task.state == TaskState::cancelled, "Pausing the Bot did not cancel its waiting task");
+        check(Tasks(store).task(task).state == TaskState::cancelled, "Pausing the Bot did not cancel its waiting task");
         check(GitEvents(store).receiveGitWebhook({hostName, "paused-delivery", repoName, "comment", "created", {1}, sha, "Paused", 0}),
               "Paused delivery was not acknowledged");
         runtime.runConversations();
@@ -740,7 +731,7 @@ void selectCandidateInSameTurn() {
     CandidateModel model(*host);
     Sessions sessions;
     Runtime runtime(store, model, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    model.args["taskId"] = TaskIntake(store).submit(intake());
+    model.args["taskId"] = queuedTask(store, intake());
     ConversationIntake(store).receive(localOwner, intake(), "open-and-link", "Open a PR");
     runtime.runConversations();
     check(model.calls == 5 && host->createCalls == 1 && host->lookupCalls == 1 && watchedPrUrl(path) == model.linkedUrl &&
@@ -762,7 +753,7 @@ void recovery(FakeHost::State state, bool losesRequest, bool multipleMatches = f
     std::string operationId;
     {
         Store store(path);
-        task = TaskIntake(store).submit(intake());
+        task = queuedTask(store, intake());
         Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
         host->inspect = [&](const GitContext& context, const GitOpenPr& request) {
             operationId = request.operationId;
@@ -817,7 +808,7 @@ void recovery(FakeHost::State state, bool losesRequest, bool multipleMatches = f
                       "A verified candidate bypassed current repository policy");
                 rules.changeRule(localOwner, RuleKind::never, Action::repository_pr, repoTarget, false);
 
-                const auto other = TaskIntake(store).submit(intake());
+                const auto other = queuedTask(store, intake());
                 check(invoke(store, runtime, script, "claim-candidate", "git_request_review",
                              {{"host", hostName}, {"repo", repoName}, {"taskId", other}, {"prNumber", 1}, {"reviewers", {"alice"}}})
                               .at("watchAttached") == true,
@@ -858,8 +849,8 @@ void accessAndActions() {
     auto host = std::make_shared<FakeHost>();
     Script script;
     Sessions sessions;
-    const auto task = TaskIntake(store).submit(intake());
-    const auto other = TaskIntake(store).submit(intake("other"));
+    const auto task = queuedTask(store, intake());
+    const auto other = queuedTask(store, intake("other"));
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
     const std::vector<std::pair<std::string, Json>> commands{
         {"git_repo_info", Json::object()},
@@ -990,7 +981,7 @@ void accessAndActions() {
           "Could not enqueue a review for the existing PR");
     runtime.runConversations();
     check(script.notifications == 1 && historyCount(store, task, "git_webhook") == 1 && historyCount(store, other, "git_webhook") == 0,
-          "Review result did not go to the requesting task");
+          "Review result did not go to the requesting task: " + std::to_string(script.notifications) + " " + std::to_string(historyCount(store, task, "git_webhook")) + " " + std::to_string(historyCount(store, other, "git_webhook")));
 }
 
 void newAttempts() {
@@ -1000,7 +991,7 @@ void newAttempts() {
     Script script;
     Sessions sessions;
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    const auto originalTask = TaskIntake(store).submit(intake());
+    const auto originalTask = queuedTask(store, intake());
     auto args = openArgs();
     args["taskId"] = originalTask;
     host->create = FakeHost::Create::rejected;
@@ -1021,7 +1012,7 @@ void newAttempts() {
           "A fresh comment request could not retry a definitive rejection");
 
     host->prs.front().state = FakeHost::State::merged;
-    args["taskId"] = TaskIntake(store).submit(intake());
+    args["taskId"] = queuedTask(store, intake());
     const auto next = invoke(store, runtime, script, "replacement-pr", "git_open_pr", args);
     check(next.at("prNumber") == 2 && host->createCalls == 3, "Branch pair was locked after the previous task's PR merged");
 }
@@ -1040,7 +1031,7 @@ void redaction() {
     SecretRequests secretRequests{store};
     const auto input = secretRequests.requestSecret("other", {"example"});
     secretRequests.submitSecret(localOwner, "other", input, secret);
-    const auto task = TaskIntake(store).submit(intake());
+    const auto task = queuedTask(store, intake());
     host->result["description"] = credential + " " + secret;
     host->result[credential] = secret;
     const auto repo = Json{{"host", hostName}, {"repo", repoName}};
@@ -1076,9 +1067,7 @@ void notificationCannotControlASession() {
     Script script;
     Sessions sessions;
     Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    const auto task = TaskIntake(store).submit(intake());
-    for (int i = 0; i < 8 && Tasks(store).task(task).task.state != TaskState::running; ++i) runtime.tick();
-    check(Tasks(store).task(task).task.state == TaskState::running, "Session did not start");
+    const auto task = test::saveTask(store, "owner", "Ship the tested change", {test::runningSession("sandbox", "thread-project", "run-1")});
     auto args = openArgs();
     args["taskId"] = task;
     check(invoke(store, runtime, script, "create-watch", "git_open_pr", args).at("ok") == true, "Could not create watch");
@@ -1089,7 +1078,7 @@ void notificationCannotControlASession() {
         if (steps.empty()) {
             check(std::ranges::find(input.tools, "message_session") == input.tools.end(), "Session write was offered in a notification");
             return Decision{"message_session",
-                            {{"taskId", task}, {"generation", Tasks(store).task(task).task.generation}, {"text", "Act on the webhook"}},
+                            {{"taskId", task}, {"text", "Act on the webhook"}},
                             {}};
         }
         if (steps.size() == 1) {
@@ -1117,7 +1106,7 @@ void notificationEvidenceAndRevocation() {
     // The notified job passed; the Bot reads another job of the same pull request.
     script.readJob = 82;
     host->jobLogs.emplace(82, host->log);
-    const auto task = TaskIntake(store).submit(intake());
+    const auto task = queuedTask(store, intake());
     auto args = openArgs();
     args["taskId"] = task;
     check(invoke(store, runtime, script, "create-watch", "git_open_pr", args).at("ok") == true, "Could not create watch");

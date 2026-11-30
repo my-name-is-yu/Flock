@@ -163,7 +163,7 @@ Json ExternalMcp::status(const ExternalMcpConnection& connection, Id taskId) con
     const auto task = storage.taskRecords.load(taskId);
     const auto scrub = storage.secretStorage.redactor(owner.bot);
     const auto publicText = [&](std::string_view text) { return redactConnectionTokens(scrub.text(text)); };
-    Json data{{"taskId", taskId},    {"bot", owner.bot},  {"status", taskStateName(task.state)},
+    Json data{{"taskId", taskId},    {"bot", owner.bot},  {"status", task.displayState()},
               {"question", nullptr}, {"result", nullptr}, {"sessionRun", nullptr}};
     const auto* session = currentSession(task);
     for (const auto& item : task.sessions)

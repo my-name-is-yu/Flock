@@ -63,6 +63,8 @@ struct TaskData {
 
     bool open() const { return state == TaskState::open; }
     bool running() const;
+    // The five states a person sees: queued, running, waiting (for a person), completed and cancelled.
+    std::string_view displayState() const;
     const TaskSession* session(std::int64_t id) const;
     TaskSession* session(std::int64_t id);
 };

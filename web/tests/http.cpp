@@ -9,6 +9,7 @@
 #include "flock/conversations.hpp"
 #include "flock/t3_connection.hpp"
 #include "http_session_fixture.hpp"
+#include "../../tests/task_fixture.hpp"
 #include "../change_feed.hpp"
 #include "../../tests/fake_git.hpp"
 #include "flock/base64.hpp"
@@ -305,23 +306,19 @@ bool hasEvent(const Json& events, std::string_view kind, std::string_view field,
     return false;
 }
 
-void conversationPages(Browser& browser, Store& cli, Id release, Id next, Id triage, const std::map<Id, std::string>& earlierRequests) {
-    std::map<Id, std::string> expectedRequests = {
-        {release, "下書きの掲載範囲を確認する"},
-        {next, "次の版の変更点を調べる"},
-    };
-    expectedRequests.insert(earlierRequests.begin(), earlierRequests.end());
+void conversationPages(Browser& browser, Store& cli, Id release) {
+    std::set<std::string> expectedMessages;
     for (int i = 0; i < 43; ++i) {
-        const auto text = "Paged request " + std::to_string(i);
-        const auto id = TaskIntake(cli).submit({"release", text, "local-env", "release"});
-        expectedRequests.emplace(id, text);
+        const auto text = "Paged message " + std::to_string(i);
+        ConversationIntake(cli).receive(localOwner, callbacks().intake("release", ""), "paged-" + std::to_string(i), text);
+        expectedMessages.insert(text);
     }
 
     auto page = browser.get("/api/view?bot=release");
     check(page.at("olderBefore").get<Id>() > 0, "conversation did not offer older history");
     const std::map<std::string, std::pair<std::string, std::string>> expectedResults{
         {"report", {"report", "T3 finished while the browser was closed"}},
-        {"completed", {"text", "T3 finished while the browser was closed"}},
+        {"completed", {"text", "Draft complete"}},
     };
     std::set<std::string> foundResults;
     std::set<Id> cursors;
@@ -333,19 +330,15 @@ void conversationPages(Browser& browser, Store& cli, Id release, Id next, Id tri
             const auto id = event.at("id").get<Id>();
             check(id > previous && (oldestSeen == 0 || id < oldestSeen), "conversation order or page boundary was incorrect");
             previous = id;
-            const auto task = event.at("taskId").get<Id>();
-            check(task != triage, "conversation included another Bot's history");
             const auto kind = event.at("kind").get<std::string>();
-            if (const auto expected = expectedResults.find(kind); task == release && expected != expectedResults.end()) {
+            if (const auto expected = expectedResults.find(kind); event.at("taskId") == release && expected != expectedResults.end()) {
                 check(foundResults.insert(kind).second && event.at("data").at(expected->second.first) == expected->second.second,
                       "conversation returned a wrong or repeated report or completion");
             }
-            if (kind != "request") continue;
-            const auto request = expectedRequests.find(task);
-            const auto& data = event.at("data");
-            check(request != expectedRequests.end() && data.at("text") == request->second,
-                  "conversation returned an unexpected or repeated request");
-            expectedRequests.erase(request);
+            if (kind != "conversation_message") continue;
+            const auto text = event.at("data").value("text", "");
+            check(!text.starts_with("Paged message") || expectedMessages.erase(text) == 1,
+                  "conversation returned an unexpected or repeated message");
         }
         const auto before = page.at("olderBefore").get<Id>();
         if (before == 0) break;
@@ -353,7 +346,7 @@ void conversationPages(Browser& browser, Store& cli, Id release, Id next, Id tri
         oldestSeen = events.front().at("id").get<Id>();
         page = browser.get("/api/conversation?bot=release&before=" + std::to_string(before));
     } while (true);
-    check(expectedRequests.empty(), "conversation pagination skipped requests");
+    check(expectedMessages.empty(), "conversation pagination skipped messages");
     check(foundResults.size() == expectedResults.size(), "conversation pagination skipped a report or completion");
 }
 
@@ -363,55 +356,42 @@ void sessionPages(Browser& browser, Store& cli, Runtime& runtime, FixedT3& t3, I
         return "/api/view?bot=triage&changesAfter=" + page.at("historyCursor").dump() + "&sessionsAfter=" + page.at("sessionCursor").dump();
     };
     std::set<Id> expectedActive, expectedDone = {triage};
-    Id failed = 0, historical = 0;
+    Id failed = 0;
     for (int i = 0; i < 16; ++i) {
         const auto id = std::to_string(i);
-        const auto task = TaskIntake(cli).submit({"triage", "Session " + id, "linked env", "separate-" + id});
+        const auto task = startTask(cli, runtime, "triage", "Session " + id, "separate-" + id);
         expectedActive.insert(task);
         if (i < 8) expectedDone.insert(task);
         if (i == 0) failed = task;
-        if (i == 1) historical = task;
     }
-    const auto allRunsStarted = [&] {
-        return std::ranges::all_of(expectedActive, [&](Id id) { return Tasks(cli).task(id).runs.size() == 1; });
-    };
-    for (int attempt = 0; attempt < 20 && !allRunsStarted(); ++attempt) runtime.tick();
-    check(allRunsStarted(), "session fixtures did not each start one Run");
+    check(std::ranges::all_of(expectedActive, [&](Id id) { return Tasks(cli).task(id).sessions.size() == 1; }),
+          "session fixtures did not each start one Session");
 
     const auto updates = browser.get(viewPath(original));
     check(updates.contains("historyCursor") && updates.contains("changedMessageIds") && updates.contains("sessionCursor"),
           "a view refresh did not return both history cursors");
     for (const auto& task : updates.at("activeTasks"))
-        check(expectedActive.erase(task.at("id").get<Id>()) == 1 && task.at("session").contains("threadId"),
+        check(expectedActive.erase(task.at("id").get<Id>()) == 1 && task.at("sessions").at(0).contains("threadId"),
               "refresh returned an unexpected active request or lost its Session link");
     check(expectedActive.empty(), "refresh missed active requests outside the newest page");
     check(updates.at("sessionTasks").empty(), "active requests entered Done history");
 
-    constexpr auto creation = "2026-11-21T00:15:00.000Z";
-    t3.observations["thread-separate-0"] = {.kind = Observation::Kind::Finished,
-                                            .status = "failed",
-                                            .report = "The health check failed",
-                                            .resultRunId = "distinct-result-run",
-                                            .sessionCreatedAt = creation};
-    t3.observations["thread-separate-1"] = {.kind = Observation::Kind::Finished, .report = "Historical report without a status"};
-    for (int i = 2; i < 8; ++i)
+    t3.observations["thread-separate-0"] = {.kind = Observation::Kind::Finished, .status = "failed", .report = "The health check failed"};
+    for (int i = 1; i < 8; ++i)
         t3.observations["thread-separate-" + std::to_string(i)] = {
             .kind = Observation::Kind::Finished, .status = "completed", .report = "Completed Session"};
-    for (int attempt = 0;
-         attempt < 20 && !std::ranges::all_of(expectedDone, [&](Id id) { return terminal(Tasks(cli).task(id).task); }); ++attempt)
+    for (int attempt = 0; attempt < 20 && !std::ranges::all_of(expectedDone, [&](Id id) { return !Tasks(cli).task(id).open(); });
+         ++attempt)
         runtime.tick();
     const auto settled = browser.get(viewPath(updates));
     const auto& settledTasks = settled.at("sessionTasks");
-    const std::map<Id, std::string_view> states = {{failed, "failed"}, {historical, "ended"}};
     check(settled.at("sessionCursor") > updates.at("sessionCursor") && settledTasks.size() == expectedDone.size() - 1,
           "completed requests did not advance the history cursor");
     for (const auto& task : settledTasks) {
-        const auto id = task.at("id").get<Id>();
-        const auto& session = task.at("sessions").at(0);
-        check(task.at("sessions").size() == 1 && session.at("state") == (states.contains(id) ? states.at(id) : "completed"),
-              "a settled Run did not refresh its Session status with the same Session count");
-        check(id == failed ? session.at("createdAt") == creation : !session.contains("createdAt"),
-              "the Session timestamp must come from T3 and stay absent when unavailable");
+        const auto& sessions = task.at("sessions");
+        check(task.at("state") == "completed" && sessions.size() == 1 &&
+                  sessions.at(0).at("state") == (task.at("id") == failed ? "failed" : "completed"),
+              "a settled Session did not refresh its status with the same Session count");
     }
 
     auto page = browser.get("/api/view?bot=triage");
@@ -425,10 +405,7 @@ void sessionPages(Browser& browser, Store& cli, Runtime& runtime, FixedT3& t3, I
             const auto id = task.at("id").get<Id>();
             check(expectedDone.erase(id) == 1, "session page returned an unexpected or repeated task");
             check(!task.at("sessions").empty(), "session task contained no links to work");
-            if (id == triage || id == failed || id == historical) {
-                const auto expected = id == triage ? "completed" : id == failed ? "failed" : "ended";
-                check(task.at("sessions").at(0).at("state") == expected, "Session history lost its terminal state");
-            }
+            if (id == triage) check(task.at("state") == "cancelled", "Session history lost the cancelled state");
         }
         const auto before = page.at("sessionsBefore").get<Id>();
         if (before == 0) break;
@@ -443,18 +420,19 @@ void failedCompletion(const std::filesystem::path& path) {
     FixedModel model;
     FixedT3 t3;
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
+    startTask(store, runtime, "release", "Verify staging");
     t3.observations["thread-release"] = {.kind = Observation::Kind::Finished,
                                          .status = "failed",
                                          .report = "The health check failed",
                                          .resultRunId = "failed-result",
                                          .itemId = "failed-report"};
-    TaskIntake(store).submit({"release", "Verify staging", "local-env", "release"});
-    tick(runtime, 8);
+    tick(runtime, 4);
 
     const auto server = startWeb(store, 0, callbacks());
     Browser browser(*server);
     const auto events = browser.get("/api/conversation?bot=release").at("events");
-    check(hasEvent(events, "completed", "runStatus", "failed"), "the final Bot message lost its failed Session outcome");
+    check(hasEvent(events, "report", "status", "failed") && hasEvent(events, "completed", "text", "Draft complete"),
+          "the conversation lost the failed Session outcome or the Bot's closing message");
 }
 
 void conversationRequestApproval(const std::filesystem::path& path) {
@@ -497,13 +475,8 @@ void conversationRequestApproval(const std::filesystem::path& path) {
                                       201);
     check(receipt.at("status") == "received" && TaskList(store).tasks().empty(), "HTTP intake did not wait for the conversation turn");
     tick(runtime, 4);
-    const auto tasks = TaskList(store).tasks("release");
-    check(tasks.size() == 1 && tasks.front().task.sourceMessageId == receipt.at("messageId").get<Id>(),
-          "the Task did not retain its conversation message");
-    const auto& task = tasks.front().task;
-    check(task.environmentId == "local-env" && task.projectId == "release" && !task.trigger, "the HTTP client changed routing or schedule");
     const auto approvals = browser.get("/api/inbox").at("items");
-    check(approvals.size() == 1 && approvals.at(0).at("taskId") == task.id && approvals.at(0).at("itemKind") == "policy_approval" &&
+    check(TaskList(store).tasks().empty() && approvals.size() == 1 && approvals.at(0).at("itemKind") == "policy_approval" &&
               approvals.at(0).at("canDecide") == true && approvals.at(0).at("canSaveRule") == false,
           "the message sender could not approve once without access to Flock-wide rules");
     browser.client.set_default_headers({{"Authorization", "Bearer administrator"}});
@@ -528,7 +501,13 @@ void conversationRequestApproval(const std::filesystem::path& path) {
     decision["decision"] = "allow_once";
     browser.post("/api/inbox/decide", decision);
     tick(runtime, 4);
-    check(t3.launches["release"] == 1, "the Task could not launch with approval");
+    const auto tasks = TaskList(store).tasks("release");
+    check(tasks.size() == 1 && tasks.front().sourceMessageId == receipt.at("messageId").get<Id>() && !tasks.front().trigger,
+          "the Task did not retain its conversation message or the HTTP client changed its schedule");
+    const auto& launched = tasks.front();
+    check(t3.launches["release"] == 1 && launched.sessions.size() == 1 && launched.sessions[0].environmentId == "local-env" &&
+              launched.sessions[0].projectId == "release",
+          "the Task could not launch with approval or the HTTP client changed routing");
 }
 
 void exercise(const std::filesystem::path& path) {
@@ -537,187 +516,67 @@ void exercise(const std::filesystem::path& path) {
     FixedModel model;
     FixedT3 t3;
     const auto notes = [](std::string_view) { return std::string{}; };
-    Seconds now = unixTime();
-    auto web = callbacks();
-    bool corrected = false;
-    web.intake = [read = web.intake, &corrected](std::string_view bot, std::string_view request) {
-        auto routing = read(bot, request);
-        if (corrected && bot == "settings") routing.config["session"] = {{"runtimeMode", "approval-required"}};
-        return routing;
-    };
-    RuntimeOptions options;
-    options.clock = [&] { return now; };
-    options.intake = web.intake;
-    auto runtime = std::make_unique<Runtime>(store, model, t3, notes, options);
+    const auto web = callbacks();
+    auto runtime = std::make_unique<Runtime>(store, model, t3, notes);
     auto server = startWeb(store, 0, web);
     const auto port = server->port();
     Browser browser(*server);
     boundary(browser);
     check(TaskList(cli).tasks().empty() && Conversations(cli).conversation("release").empty(),
           "rejected HTTP requests still submitted messages or work");
-    const auto release = TaskIntake(cli).submit(web.intake("release", "下書きの掲載範囲を確認する"));
-    const auto triage = TaskIntake(cli).submit(web.intake("triage", "昨日届いた不具合を確認する"));
-    const auto settings = TaskIntake(cli).submit(web.intake("settings", "接続設定を確認する"));
-    tick(*runtime, 3);
-    t3.observations["thread-release"].kind = Observation::Kind::Question;
-    t3.observations["thread-release"].question = scopeQuestion();
-    t3.observations["thread-triage"].kind = Observation::Kind::ExternalInput;
-    t3.observations["thread-triage"].status = "権限の承認が必要";
+    const auto release = startTask(cli, *runtime, "release", "下書きの掲載範囲を確認する");
+    const auto triage = startTask(cli, *runtime, "triage", "昨日届いた不具合を確認する");
+    checkPresence(browser, browser.get("/api/bots"), "release", "working");
+    t3.observations["thread-release"] = {.kind = Observation::Kind::Question, .question = scopeQuestion()};
+    t3.observations["thread-triage"] = {.kind = Observation::Kind::ExternalInput, .status = "権限の承認が必要"};
     tick(*runtime, 2);
 
     const auto releasePage = browser.get("/api/view?bot=release");
     const auto triagePage = browser.get("/api/view?bot=triage");
-    auto waits = releasePage.at("waits");
-    check(waits.size() == 1 && waits[0]["id"] == release && waits[0]["wait"]["text"] == "利用者向けの変更だけを載せますか？" &&
-              waits[0]["wait"]["choices"] == Json::array({"利用者向けのみ", "すべて"}),
-          "release Bot question or available answers were incorrect");
-    check(triagePage["waits"].size() == 1 && triagePage["waits"][0]["id"] == triage, "T3 wait belongs to wrong Bot");
+    const auto& releaseTask = releasePage.at("activeTasks").at(0);
+    const auto& triageTask = triagePage.at("activeTasks").at(0);
+    check(releaseTask.at("id") == release && releaseTask.at("state") == "waiting" && triageTask.at("id") == triage &&
+              triageTask.at("state") == "waiting" && triageTask.at("sessions").at(0).at("detail") == "権限の承認が必要",
+          "a Session waiting on a person did not show as waiting on its own Bot");
     check(releasePage["bot"]["soul"] == "利用者向けのリリースノートをまとめる。" &&
               triagePage["bot"]["soul"] == "報告された問題を整理する。" && !releasePage["bot"].contains("cron"),
           "selected Bots showed incorrect settings");
-    check(waits[0]["wait"]["run"]["link"] == "https://app.t3.codes/threads/local-env/thread-release" &&
-              triagePage["waits"][0]["wait"]["run"]["link"] == "http://localhost:3773/linked%20env/thread-triage",
+    check(releaseTask.at("sessions").at(0).at("link") == "https://app.t3.codes/threads/local-env/thread-release" &&
+              triageTask.at("sessions").at(0).at("link") == "http://localhost:3773/linked%20env/thread-triage",
           "T3 links did not preserve environment and Thread ownership");
-    const auto settingsPage = browser.get("/api/view?bot=settings");
-    const auto& settingsWait = settingsPage.at("waits").at(0);
-    check(settingsWait.at("id") == settings && settingsWait.at("wait").at("reason") == "settings" &&
-              settingsPage.at("activeTasks").at(0).at("problem").at("text") == settingsWait.at("wait").at("text") &&
-              browser.get("/api/inbox").at("items").size() == 1,
-          "The settings problem was missing from the task or appeared in Needs you");
-    for (const auto* operation : {"retry", "reconcile"})
-        browser.post("/api/operations",
-                     {{"botId", "settings"},
-                      {"taskId", settings},
-                      {"operation", operation},
-                      {"waitId", settingsWait.at("wait").at("id")},
-                      {"targetRevision", settingsWait.at("currentRevision")},
-                      {"targetGeneration", settingsWait.at("generation")}},
-                     400);
     const auto list = browser.get("/api/bots");
     const auto releaseRow = std::find_if(list.begin(), list.end(), [](const Json& bot) { return bot.at("id") == "release"; });
-    check(releaseRow != list.end() && releaseRow->at("preview") == "利用者向けの変更だけを載せますか？",
-          "Bot list does not show Release's latest question");
-    check(releaseRow->at("about") == "利用者向けのリリースノートをまとめる。", "Bot list does not show Release's role");
-    check(releaseRow->at("latestIncomingEventId") == waits[0]["wait"]["messageId"], "a Bot question did not update the incoming event ID");
-    const Id waitId = waits[0]["wait"]["id"];
-    std::map<Id, std::string> earlierRequests;
-    for (int i = 0; i < 45; ++i) {
-        const auto text = "Earlier request " + std::to_string(i);
-        earlierRequests.emplace(TaskIntake(cli).submit({"release", text, "local-env", "release"}), text);
-    }
-    const auto beforeAnswer = browser.get("/api/view?bot=release");
-    check(std::none_of(beforeAnswer["events"].begin(), beforeAnswer["events"].end(),
-                       [&](const Json& row) { return row["kind"] == "waiting" && row["data"]["id"] == waitId; }),
-          "question fixture did not cross a history page boundary");
+    check(releaseRow != list.end() && releaseRow->at("about") == "利用者向けのリリースノートをまとめる。",
+          "Bot list does not show Release's role");
+    checkPresence(browser, list, "release", "waiting");
 
-    const auto next = TaskIntake(cli).submit(web.intake("release", "次の版の変更点を調べる"));
-    const auto afterSubmit = browser.get("/api/view?bot=release");
-    check(afterSubmit["waits"][0]["wait"]["id"] == waitId && afterSubmit["queued"][0]["blockedBy"]["id"] == release,
-          "new request changed the original wait or lost the queue blocker");
-    checkPresence(browser, browser.get("/api/bots"), "release", "waiting");
-    const auto& visibleWait = afterSubmit.at("waits").at(0);
-    Json reply = {{"botId", "triage"},
-                  {"taskId", release},
-                  {"waitId", waitId},
-                  {"operation", "answer"},
-                  {"text", "すべて"},
-                  {"targetRevision", visibleWait.at("currentRevision")},
-                  {"targetGeneration", visibleWait.at("generation")}};
-    browser.post("/api/operations", reply, 404);
-    reply["botId"] = "release";
-    TaskControl(cli).operate(localOwner, TaskTarget::from(Tasks(cli).task(release).task, waitId), "answer", {{"text", "利用者向けのみ"}});
-    const auto answered = browser.get("/api/view?bot=release");
-    check(std::any_of(answered["events"].begin(), answered["events"].end(),
-                      [&](const Json& row) {
-                          return row["kind"] == "user_answer" && row["taskId"] == release &&
-                                 row["data"]["question"] == "利用者向けの変更だけを載せますか？";
-                      }),
-          "the answer did not carry the question from the older page");
-    browser.post("/api/operations", reply, 409);
-    tick(*runtime, 2);
-    check(t3.replies.size() == 1 && t3.replies[0].target.threadId == "thread-release" && t3.replies[0].target.runId == "run-release-1" &&
-              t3.replies[0].questionId == "scope-question" && t3.replies[0].answers["scope"] == "利用者向けのみ" &&
-              Tasks(cli).task(next).task.state == TaskState::queued,
-          "stale reply affected the active Run or another task");
-    check(browser.get("/api/view?bot=release")["waits"].empty(), "resolved wait stayed selectable");
-    const auto resumed = browser.get("/api/bots");
-    checkPresence(browser, resumed, "release", "working");
-    checkPresence(browser, resumed, "triage", "waiting");
+    Json cancel{{"botId", "release"}, {"taskId", triage}, {"operation", "cancel"}};
+    browser.post("/api/operations", cancel, 404);
+    cancel["botId"] = "triage";
+    cancel["operation"] = "answer";
+    browser.post("/api/operations", cancel, 400);
+    cancel["operation"] = "cancel";
+    check(browser.post("/api/operations", cancel) == Json{{"accepted", true}} && Tasks(cli).task(triage).state == TaskState::cancelled &&
+              Tasks(cli).task(release).open(),
+          "cancel did not stop exactly the chosen task");
+    check(browser.post("/api/operations", cancel, 409).at("error") == "already_closed", "a closed task could be cancelled again");
+    checkPresence(browser, browser.get("/api/bots"), "triage", "idle");
 
     server.reset();
     runtime.reset();
-    auto& finished = t3.observations["thread-release"];
-    finished.kind = Observation::Kind::Finished;
-    finished.report = "T3 finished while the browser was closed";
-    finished.status = "completed";
-    corrected = true;
-    now += 5;
-    runtime = std::make_unique<Runtime>(store, model, t3, notes, options);
-    tick(*runtime, 2);
+    t3.observations["thread-release"] = {
+        .kind = Observation::Kind::Finished, .status = "completed", .report = "T3 finished while the browser was closed"};
+    runtime = std::make_unique<Runtime>(store, model, t3, notes);
+    tick(*runtime, 3);
     server = startWeb(store, port, web);
     Browser reopened(*server);
-    check(Tasks(cli).task(settings).task.state == TaskState::running && t3.launches["settings"] == 1 &&
-              reopened.get("/api/view?bot=settings").at("waits").empty(),
-          "Correcting the Bot's Session settings did not resume the saved launch automatically");
     const auto page = reopened.get("/api/view?bot=release");
-    check(hasEvent(page["events"], "report", "report", "T3 finished while the browser was closed") &&
-              hasEvent(page["events"], "completed", "text", "T3 finished while the browser was closed") &&
-              hasEvent(page["events"], "completed", "runStatus", "completed"),
+    check(Tasks(cli).task(release).state == TaskState::completed &&
+              hasEvent(page["events"], "report", "report", "T3 finished while the browser was closed") &&
+              hasEvent(page["events"], "report", "status", "completed") && hasEvent(page["events"], "completed", "text", "Draft complete"),
           "reopened UI lost the Session result or Bot decision");
-    const auto external = reopened.get("/api/view?bot=triage").at("waits").at(0);
-    check(external["wait"]["run"]["link"] == "http://localhost:3773/linked%20env/thread-triage",
-          "restart lost the active T3 approval link");
-    const Id externalId = external["wait"]["id"];
-    t3.observations["thread-triage"] = {};
-    tick(*runtime, 1);
-    check(reopened.get("/api/view?bot=triage")["waits"].empty(), "resolved T3 wait stayed visible");
-    reopened.post("/api/operations",
-                  {{"botId", "triage"},
-                   {"taskId", triage},
-                   {"waitId", externalId},
-                   {"operation", "cancel"},
-                   {"targetRevision", external.at("currentRevision")},
-                   {"targetGeneration", external.at("generation")}},
-                  409);
-    check(Tasks(cli).task(triage).task.state == TaskState::running, "stale cancellation affected a resumed Run");
 
-    auto& triageQuestion = t3.observations["thread-triage"];
-    triageQuestion.kind = Observation::Kind::Question;
-    triageQuestion.question = scopeQuestion();
-    tick(*runtime, 2);
-    const auto question = reopened.get("/api/view?bot=triage").at("waits").at(0);
-    const Json answer = {{"botId", "triage"},
-                         {"taskId", triage},
-                         {"waitId", question.at("wait").at("id")},
-                         {"operation", "answer"},
-                         {"text", "すべて"},
-                         {"targetRevision", question.at("currentRevision")},
-                         {"targetGeneration", question.at("generation")}};
-    reopened.post("/api/operations", answer);
-    // A repeated card answer is the same message to the Bot.
-    reopened.post("/api/operations", answer);
-    tick(*runtime, 2);
-    check(t3.replies.size() == 2 && t3.replies.back().target.threadId == "thread-triage" &&
-              t3.replies.back().target.runId == "run-triage-1" && t3.replies.back().questionId == "scope-question" &&
-              t3.replies.back().answers["scope"] == "すべて",
-          "a Web answer did not resume its own question exactly once");
-
-    auto& completedTriage = t3.observations["thread-triage"];
-    completedTriage.kind = Observation::Kind::Finished;
-    completedTriage.status = "completed";
-    completedTriage.report = "Triage evidence is complete";
-    completedTriage.resultRunId = "run-triage-1-result";
-    completedTriage.itemId = "triage-result-item";
-    tick(*runtime, 3);
-    const auto completedTriagePage = reopened.get("/api/view?bot=triage");
-    const auto completedTriageEvent =
-        std::find_if(completedTriagePage["events"].begin(), completedTriagePage["events"].end(),
-                     [&](const Json& event) { return event["kind"] == "completed" && event["taskId"] == triage; });
-    check(completedTriageEvent != completedTriagePage["events"].end() &&
-              (*completedTriageEvent)["data"]["run"]["link"] == "http://localhost:3773/linked%20env/thread-triage",
-          "completed source lost its saved local T3 link");
-
-    conversationPages(reopened, cli, release, next, triage, earlierRequests);
+    conversationPages(reopened, cli, release);
     sessionPages(reopened, cli, *runtime, t3, triage);
 }
 
@@ -840,6 +699,7 @@ void notificationEvents(const std::filesystem::path& path) {
     check(notify(reader, baseline).at("events").empty(), "a shared Bot replayed its history on the next page");
 
     bool wroteEvents = false;
+    Id secret = 0;
     readChanges(stream, "/api/events", [&](const Json& change) {
         check(change.at("list") == true, "browser notification activity did not invalidate the Bot list");
         if (wroteEvents) return false;
@@ -847,16 +707,14 @@ void notificationEvents(const std::filesystem::path& path) {
         reply("triage", "private-reply");
         reply("release", "new-reply-two");
         runtime.runConversations();
-        TaskIntake(store).submit({"release", "Choose a publish date", "local-env", "publication"});
-        TaskIntake(store).submit(web.intake("release", "Verify staging"));
-        t3.observations["thread-publication"] = {.kind = Observation::Kind::Question,
-                                                 .question = {"publish-date", {{.id = "date", .prompt = "When should we publish?"}}}};
-        t3.observations["thread-release"] = {.kind = Observation::Kind::Finished,
-                                             .status = "failed",
-                                             .report = "Health check failed",
-                                             .resultRunId = "run-result",
-                                             .itemId = "failed-report"};
-        tick(runtime, 8);
+        secret = SecretRequests{store}.requestSecret("release", SecretRef{"publish-token"});
+        const auto task = test::saveTask(store, "release", "Verify staging", {test::runningSession("local-env", "thread-release", "run-1")});
+        test::reportSession(store, task,
+                            {.kind = Observation::Kind::Finished,
+                             .status = "failed",
+                             .report = "Health check failed",
+                             .resultRunId = "run-result",
+                             .itemId = "failed-report"});
         wroteEvents = true;
         return true;
     });
@@ -872,13 +730,11 @@ void notificationEvents(const std::filesystem::path& path) {
               [](const Json& item) { return item.size() == 4 && item.at("botId") == "release" && item.at("botName") == "Release"; }) &&
               administratorPage.at("events").size() == 4,
           "notification access did not match the visible Bots: " + page.dump() + " / " + administratorPage.dump());
-    const auto question = reader.get("/api/inbox").at("items").at(0);
-    check(page.at("inbox") ==
-              Json::array({{{"botId", "release"}, {"botName", "Release"}, {"kind", "user_question"}, {"id", question.at("itemId")}}}),
-          "the notification feed lost the actionable question: " + page.dump());
+    check(page.at("inbox") == Json::array({{{"botId", "release"}, {"botName", "Release"}, {"kind", "protected_input"}, {"id", secret}}}),
+          "the notification feed lost the actionable request: " + page.dump());
     const auto caughtUp = notify(reader, page);
     check(caughtUp.at("events").empty() && caughtUp.at("inbox") == page.at("inbox"),
-          "the feed replayed consumed events or dropped a pending question");
+          "the feed replayed consumed events or dropped a pending request");
 
     for (int index = 0; index < 101; ++index) {
         reply("triage", "private-burst-" + std::to_string(index));
@@ -1020,11 +876,11 @@ void watchedBotView(const std::filesystem::path& path) {
     };
     BotAccess{store}.setMember(localOwner, "release", "reader", true);
     const auto intake = web.intake("release", "Check staging");
-    TaskIntake(store).submit(intake);
     FixedModel model;
     FixedT3 t3;
-    t3.observations["thread-release"] = {.kind = Observation::Kind::Finished, .status = "completed", .report = "Staging checked"};
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
+    startTask(store, runtime, "release", "Check staging");
+    t3.observations["thread-release"] = {.kind = Observation::Kind::Finished, .status = "completed", .report = "Staging checked"};
     tick(runtime, 5);
     const auto link =
         ConversationIntake(store).receive(localOwner, intake, "link", "[docs](https://example.com/A%26Bcache-test)").at("messageId");
@@ -1126,12 +982,12 @@ void eventStream(const std::filesystem::path& path) {
         }
         check(change == Json{{"list", true}, {"bot", "release"}}, "unexpected SSE invalidation scope or payload");
         if (changes == 0) {
-            releaseTask = TaskIntake(cli).submit(web.intake("release", "CLI write"));
+            releaseTask = test::saveTask(cli, "release", "CLI write");
         } else if (changes == 1) {
-            tick(runtime, 3);
+            test::addSession(cli, releaseTask, test::runningSession("local-env", "thread-release", "run-release-1", "release"));
         } else {
             check(browser.get("/api/view?bot=release").at("presence") == "working", "a state-only Runtime change did not reach the view");
-            TaskIntake(cli).submit(web.intake("triage", "Other Bot"));
+            test::saveTask(cli, "triage", "Other Bot");
         }
         ++changes;
         return true;
@@ -1165,7 +1021,8 @@ void conversationPermissions(const std::filesystem::path& path) {
         return std::nullopt;
     };
 
-    const auto taskId = TaskIntake(store).submit(web.intake("release", "Draft release notes"));
+    const auto taskId =
+        test::saveTask(store, "release", "Draft release notes", {test::runningSession("local-env", "thread-release", "run-1", "release")});
     struct ConversationModel : FixedModel {
         ModelTurn decide(const ModelInput& input) override {
             if (input.event.at("kind") == "conversation_turn")
@@ -1175,11 +1032,6 @@ void conversationPermissions(const std::filesystem::path& path) {
     } model;
     FixedT3 t3;
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    tick(runtime, 3);
-    auto& observation = t3.observations["thread-release"];
-    observation.kind = Observation::Kind::Question;
-    observation.question = scopeQuestion();
-    tick(runtime, 2);
 
     const auto server = startWeb(store, 0, web);
     Browser reader(*server), decider(*server), stream(*server);
@@ -1190,27 +1042,21 @@ void conversationPermissions(const std::filesystem::path& path) {
     const auto readable = reader.get(viewPath);
     const auto writable = decider.get(viewPath);
     check(readable.at("canDecide") == true && writable.at("canDecide") == true, "conversation permission did not follow the caller");
-    check(!readable.at("events").empty() && readable.at("events") == writable.at("events") && readable.at("waits") == writable.at("waits"),
-          "reader lost conversation or wait history");
+    check(readable.at("events") == writable.at("events") && !readable.at("activeTasks").empty() &&
+              readable.at("activeTasks") == writable.at("activeTasks"),
+          "reader lost conversation or task history");
 
-    const auto& wait = readable.at("waits").at(0);
-    const Json answer = {{"botId", "release"},
-                         {"taskId", taskId},
-                         {"waitId", wait.at("wait").at("id")},
-                         {"operation", "answer"},
-                         {"text", "すべて"},
-                         {"targetRevision", wait.at("currentRevision")},
-                         {"targetGeneration", wait.at("generation")}};
+    const Json cancel = {{"botId", "release"}, {"taskId", taskId}, {"operation", "cancel"}};
     auto memberMessage = message;
     memberMessage["clientMessageId"] = "shared-member-message";
     reader.post("/api/messages", memberMessage, 201);
     runtime.runConversations();
     access.setMember(owner, "release", "reader", false);
     Browser::checked(reader.client.Get(viewPath), 403);
-    reader.post("/api/operations", answer, 403);
+    reader.post("/api/operations", cancel, 403);
     access.setMember(owner, "release", "reader", true);
 
-    decider.post("/api/operations", answer);
+    decider.post("/api/operations", cancel);
     const auto authorized = decider.post("/api/messages", message, 201).at("messageId");
     runtime.runConversations();
     const auto assertReply = [&](const Json& id, std::string_view route) {
@@ -1231,28 +1077,12 @@ void conversationPermissions(const std::filesystem::path& path) {
     runtime.runConversations();
     assertReply(revoked, "access");
 
-    // Without a resolver the listener cannot take the person's reply, so the card answers the question directly.
-    auto unresolved = web;
-    unresolved.resolveIdentity = nullptr;
-    const auto direct = startWeb(store, 0, unresolved);
-    Browser fallback(*direct);
-    fallback.client.set_default_headers({{"Authorization", "Bearer decider"}});
-    auto other = answer;
-    other["text"] = "利用者向けのみ";
-    fallback.post("/api/operations", other);
-    check(std::ranges::none_of(Conversations(store).conversation("release", 0, 200),
-                               [](const Json& event) {
-                                   return event.at("kind") == "conversation_message" &&
-                                          event.at("data").value("text", "") == "利用者向けのみ";
-                               }) &&
-              fallback.get(viewPath).at("waits").empty(),
-          "a card answer was queued for a listener that cannot resolve identities");
 }
 
 void retryHistoryInvalidation(const std::filesystem::path& path) {
     Store store(path);
     auto web = callbacks();
-    const auto task = TaskIntake(store).submit(web.intake("release", "Release notes"));
+    const auto task = test::saveTask(store, "release", "Release notes");
     const auto intake = web.intake("release", "Follow up");
     const auto message = ConversationIntake(store).receive(Person{"owner", true}, intake, "old", "Follow up").at("messageId").get<Id>();
     for (int i = 0; i < 40; ++i)
@@ -1293,7 +1123,7 @@ void retryHistoryInvalidation(const std::filesystem::path& path) {
                 check(opened == SQLITE_OK, "could not open the fixture writer");
                 sqlite3_busy_timeout(db.get(), 2000);
                 std::string write;
-                for (const auto& [kind, time] : {std::pair{"instruction_accepted", "100"}, std::pair{"instruction_delivered", "160"}})
+                for (const auto& [kind, time] : {std::pair{"instruction_delivered", "160"}, std::pair{"instruction_delivered", "200"}})
                     write += "INSERT INTO journal(task_id,time,kind,data,message_id,instruction_step) VALUES(" + std::to_string(task) +
                              "," + time + ",'" + kind + "',json_object('messageId'," + std::to_string(message) + ",'step',1)," +
                              std::to_string(message) + ",1);";
@@ -1307,7 +1137,7 @@ void retryHistoryInvalidation(const std::filesystem::path& path) {
             check(current == baseline, "the history-only write changed the newest view");
             const auto details = browser.get(olderPath).at("events").back().at("data");
             check(browser.get(changesPath).at("changedMessageIds") == Json::array({message}) &&
-                      details.at("instructionAcceptedAt") == 100 && details.at("instructionDeliveredAt") == 160,
+                      details.at("instructionAcceptedAt") == 160 && details.at("instructionDeliveredAt") == 160,
                   "the recovered notification did not expose the updated historical message");
             return false;
         },
@@ -1322,7 +1152,8 @@ void retryOneBotProjection(const std::filesystem::path& path) {
     const auto web = callbacks();
     const auto intake = web.intake("release", "Follow up");
     const auto message = ConversationIntake(writer).receive(localOwner, intake, "old", "Follow up").at("messageId").get<Id>();
-    const auto task = TaskIntake(writer).submit(web.intake("release", "Latest release request"));
+    const auto task = test::saveTask(writer, "release", "Latest release request");
+    ConversationIntake(writer).receive(localOwner, intake, "latest", "Latest release request");
     const auto latest = Conversations(store).conversation("release", 0, 1);
     std::atomic<bool> releaseAvailable = true;
     std::atomic<bool> releaseFailed = false;
@@ -1355,10 +1186,9 @@ void retryOneBotProjection(const std::filesystem::path& path) {
         return "(" + std::to_string(task) + ",CAST(strftime('%s','now') AS INTEGER),'" + std::string(kind) +
                "',json_object('messageId'," + std::to_string(message) + ",'step',1)," + std::to_string(message) + ",1)";
     };
-    const auto write = "INSERT INTO journal(task_id,time,kind,data,message_id,instruction_step) VALUES" + event("instruction_accepted") +
-                       "," + event("instruction_delivered");
+    const auto write = "INSERT INTO journal(task_id,time,kind,data,message_id,instruction_step) VALUES" + event("instruction_delivered");
     check(sqlite3_exec(db.get(), write.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK, "could not update historical message");
-    TaskIntake(writer).submit(web.intake("triage", "Healthy Bot request"));
+    ConversationIntake(writer).receive(localOwner, web.intake("triage", "unused"), "healthy", "Healthy Bot request");
     expectBot(triage, "triage");
     check(feed.next(release).value().empty() && releaseFailed.load(), "release did not remain pending during the failed projection");
     releaseAvailable = true;
@@ -1913,38 +1743,12 @@ void settingsEndpoints(const std::filesystem::path& path) {
     browser.post("/api/bot-settings/secret", {{"botId", "release"}, {"requestId", 1}, {"value", privateValue}}, 403);
 }
 
-void cancelWithoutWaitOperation(const std::filesystem::path& path) {
-    Store store(path);
-    const auto id = TaskIntake(store).submit({"release", "Cancelable request", "local-env", "release"});
-    const auto task = Tasks(store).task(id).task;
-    const auto server = startWeb(store, 0, callbacks());
-    Browser browser(*server);
-    browser.post("/api/operations",
-                 {{"botId", "release"},
-                  {"taskId", id},
-                  {"waitId", 0},
-                  {"operation", "answer"},
-                  {"text", "no"},
-                  {"targetRevision", task.currentRevision.value_or(0)},
-                  {"targetGeneration", task.generation}},
-                 400);
-    const auto accepted = browser.post("/api/operations", {{"botId", "release"},
-                                                           {"taskId", id},
-                                                           {"waitId", 0},
-                                                           {"operation", "cancel"},
-                                                           {"targetRevision", task.currentRevision.value_or(0)},
-                                                           {"targetGeneration", task.generation}});
-    check(accepted == Json{{"accepted", true}} && Tasks(store).task(id).task.state == TaskState::cancelled,
-          "cancel with waitId 0 did not request task cancellation");
-}
-
 } // namespace
 
 int main() {
     try {
         TemporaryDirectory directory;
         conversationRequestApproval(directory.path / "conversation-approval.db");
-        cancelWithoutWaitOperation(directory.path / "cancel-no-wait.db");
         exercise(directory.path / "state.db");
         messageAttachmentLimits(directory.path / "message-attachments.db");
         messageReceipts(directory.path / "message-receipts.db");

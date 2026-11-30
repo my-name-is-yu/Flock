@@ -237,18 +237,6 @@ void conversationSummary(Json& row, Store& store, std::string_view bot) {
     row["latestIncomingEventId"] = latestIncoming;
 }
 
-// The five states a person sees: queued, running, waiting (for a person), completed and cancelled.
-std::string_view displayState(const TaskData& task) {
-    if (!task.open()) return taskStateName(task.state);
-    if (std::ranges::any_of(task.sessions, [](const TaskSession& session) { return session.status == TaskSessionStatus::question; }))
-        return "waiting";
-    if (std::ranges::any_of(task.sessions, [](const TaskSession& session) {
-            return session.status == TaskSessionStatus::sending || session.status == TaskSessionStatus::running;
-        }))
-        return "running";
-    return "queued";
-}
-
 std::string_view sessionState(const TaskSession& session) {
     switch (session.status) {
     case TaskSessionStatus::sending:
@@ -260,7 +248,7 @@ std::string_view sessionState(const TaskSession& session) {
 }
 
 Json taskSummary(const TaskData& task) {
-    Json result = {{"state", displayState(task)}, {"id", task.id}, {"request", task.request}, {"createdAt", task.createdAt}};
+    Json result = {{"state", task.displayState()}, {"id", task.id}, {"request", task.request}, {"createdAt", task.createdAt}};
     auto& sessions = result["sessions"] = Json::array();
     for (const auto& session : task.sessions | std::views::reverse) {
         auto view = runView(session.environmentId, session.threadId, session.runId, session.link);
@@ -285,7 +273,7 @@ std::string_view botPresence(const auto& states) {
 }
 
 Json activity(const std::vector<TaskData>& activeTasks) {
-    const auto states = activeTasks | std::views::transform([](const TaskData& task) { return displayState(task); });
+    const auto states = activeTasks | std::views::transform([](const TaskData& task) { return task.displayState(); });
     Json result = {{"presence", botPresence(states)}, {"activeTasks", Json::array()}};
     for (const auto& task : activeTasks) result["activeTasks"].push_back(taskSummary(task));
     return result;
@@ -337,7 +325,7 @@ Json botList(Store& store, const Json& bots) {
         const auto tasks = tasksByBot.find(id);
         row["presence"] = tasks == tasksByBot.end()
                               ? std::string_view("idle")
-                              : botPresence(tasks->second | std::views::transform([](const TaskData& task) { return displayState(task); }));
+                              : botPresence(tasks->second | std::views::transform([](const TaskData& task) { return task.displayState(); }));
         result.push_back(std::move(row));
     }
     return result;

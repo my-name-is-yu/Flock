@@ -1,5 +1,6 @@
 #include "flock/t3_connection.hpp"
 #include "support.hpp"
+#include "task_fixture.hpp"
 #include "flock/bot_memory.hpp"
 #include "flock/secret_ref.hpp"
 #include "flock/conversation_intake.hpp"
@@ -313,17 +314,14 @@ void workspaceFiles(Fixture& f) {
     write(peer, peerMarker);
     const auto history = f.home / "private-session.jsonl";
     write(history, historyMarker);
-    auto privateIntake = f.intake("beta");
-    privateIntake.request = dbMarker;
-    TaskIntake(*f.store).submit(privateIntake);
-    for (int i = 0; i < 12 && !f.t3.launched; ++i) f.runtime->tick();
-    check(f.t3.launched, "Private T3 fixture did not start");
+    test::saveTask(*f.store, "beta", std::string(dbMarker),
+                   {test::runningSession("test-environment", "private-thread", "private-run", "private-project")});
     const auto sessionScope = Resource::sessionRead("test-environment", "private-thread");
     const auto searchSession = call("flock_session_search");
     check(f.run(searchSession).at("sessions").size() == 1, "Session fixture did not appear after removing the Never rule");
     f.block(sessionScope.action, sessionScope.target);
     check(f.run(searchSession).at("sessions").empty(), "Revoked Session was still readable");
-    f.sql("SELECT 1 FROM tasks WHERE data LIKE '%state-only-marker%'");
+    f.sql("SELECT 1 FROM tasks WHERE request LIKE '%state-only-marker%'");
     check(read(secretFile) == secretMarker, "Secret marker was not persisted in the vault");
 
     const std::array<fs::path, 4> paths{f.home / "state.db", secretFile, peer, history};

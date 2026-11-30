@@ -813,6 +813,8 @@ private:
             error(res, 409, "bot_paused", e.what());
         } catch (const RequestChanged&) {
             error(res, 409, "request_changed");
+        } catch (const DecisionUnavailable&) {
+            error(res, 409, "already_closed");
         } catch (const InvalidAttachment& e) {
             error(res, 409, "invalid_attachment", e.what());
         } catch (const Conflict&) {

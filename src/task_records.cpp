@@ -109,6 +109,16 @@ std::optional<TaskSessionStatus> taskSessionStatusFromName(std::string_view name
     return enumValue(sessionStatuses, name);
 }
 
+std::string_view TaskData::displayState() const {
+    if (!open()) return taskStateName(state);
+    const auto has = [&](auto... statuses) {
+        return std::ranges::any_of(sessions, [&](const TaskSession& session) { return ((session.status == statuses) || ...); });
+    };
+    if (has(TaskSessionStatus::question)) return "waiting";
+    if (has(TaskSessionStatus::sending, TaskSessionStatus::running)) return "running";
+    return "queued";
+}
+
 bool TaskData::running() const {
     return std::ranges::any_of(sessions, &TaskSession::active);
 }

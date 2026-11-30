@@ -5,6 +5,7 @@
 #include "model.hpp"
 #include "flock/identity.hpp"
 #include "flock/tasks.hpp"
+#include "flock/task_list.hpp"
 #include "flock/board_inbox.hpp"
 #include "flock/git_events.hpp"
 #include "flock/participation.hpp"
@@ -74,20 +75,22 @@ private:
         if (event.contains("sessionWake") && event.contains("task")) {
             // The conversation decides what follows a finished Run: open the PR and wait for its events.
             const auto taskId = event.at("task").at("taskId");
-            if (!openPullRequest) return {"complete", {{"report", "Change checked"}}, {}};
+            if (!openPullRequest) {
+                if (steps.empty()) return {"complete_task", {{"taskId", taskId}, {"report", "Change checked"}}, {}};
+                return {"reply", {{"text", "The change is checked."}}, {}};
+            }
             if (steps.empty()) {
                 auto args = openArgs();
                 args["taskId"] = taskId;
                 return {"git_open_pr", std::move(args), {}};
             }
-            if (steps.back().at("tool") == "git_open_pr")
-                return {"wait_for_event", {{"note", "Waiting for the pull request"}, {"checkAgainAfterMinutes", 5}}, {}};
             return {"reply", {{"text", "I opened the pull request and I'm watching it."}}, {}};
         }
         if (!event.contains("gitEvent")) {
-            if (event.at("text") == initialAsk) {
-                if (steps.empty()) return {"start_task", {{"request", initialAsk}}, {}};
-                createdTask = steps.back().at("result").at("taskId");
+            const auto text = event.at("text").get<std::string>();
+            if (text == initialAsk || text.starts_with("start: ")) {
+                if (steps.empty()) return {"start_task", {{"request", text == initialAsk ? text : text.substr(7)}}, {}};
+                if (text == initialAsk) createdTask = steps.back().at("result").at("taskId");
             }
             return {"reply", {{"text", "Received your request."}}, {}};
         }
@@ -162,7 +165,7 @@ struct Fixture {
         task = model.createdTask;
         check(task > 0, "The initial request did not create a task");
         for (int i = 0; i < 8; ++i) runtime.tick();
-        check(Tasks(store).task(task).task.state == TaskState::external_waiting && host->createCalls == 1, "Could not open fixture PR");
+        check(Tasks(store).task(task).open() && host->createCalls == 1, "Could not open fixture PR");
     }
 
     void ask(std::string_view requestId, std::string_view text) {
@@ -182,9 +185,10 @@ struct Fixture {
 void keepsWorkInOriginatingSession() {
     Fixture f;
     f.model.openPullRequest = false;
-    const auto other = TaskIntake(f.store).submit(intake("owner", "other-project"), &testRequester);
+    ConversationIntake(f.store).receive(testRequester, intake("owner", "other-project"), "other", "start: Check the other project");
     for (int i = 0; i < 8; ++i) f.runtime.tick();
-    check(Tasks(f.store).task(other).task.state == TaskState::completed, "Unrelated Session did not run");
+    const auto other = TaskList(f.store).tasks("owner", 0, 1).at(0);
+    check(other.id != f.task && other.state == TaskState::completed, "Unrelated Session did not run");
     const auto firstFailure = failure("failed-job");
     f.notify(firstFailure);
     const auto& sends = f.sessions.sessionSends;
@@ -298,20 +302,10 @@ void waitsForSupervisedApproval() {
     check(card->at("displayTarget") == "https://github.com/org/flock/pull/1" &&
               preview == Json{{"diagnosis", "The migration test needs attention."}, {"pullRequest", card->at("displayTarget")}},
           "Approval did not show the PR and diagnosis");
-    const auto waiting = Tasks(f.store).task(f.task).task;
-    check(waiting.externalCheckAt == f.now + 5 * 60, "The fixture did not schedule the PR check");
-    f.now += 5 * 60;
-    f.runtime.runConversations();
-    const auto awaitingApproval = Tasks(f.store).task(f.task).task;
-    check(awaitingApproval.state == TaskState::external_waiting && awaitingApproval.generation == waiting.generation &&
-              awaitingApproval.externalCheckAt == waiting.externalCheckAt && f.sessions.sessionSends.empty(),
-          "The due PR check disturbed the pending fix approval");
     Inbox(f.store).decideInbox(testRequester, target(*card), "allow_once");
     f.runtime.runConversations();
     check(f.sessions.sessionSends.size() == 1 && includes(TaskHistory(f.store).history(f.task).dump(), "I asked the original Session"),
           "Approved follow-up was not sent and reported");
-    f.runtime.runConversations();
-    check(Tasks(f.store).task(f.task).task.state == TaskState::queued, "The due PR check did not wake the task after the fix approval");
 }
 void rejectsStaleSupervisedApproval() {
     Fixture f;

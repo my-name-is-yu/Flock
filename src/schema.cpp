@@ -155,7 +155,7 @@ CREATE TABLE session_participations(
 CREATE TABLE session_asks(
  person_id TEXT NOT NULL, request_id TEXT NOT NULL,
  participation_id INTEGER NOT NULL REFERENCES session_participations(id),
- request_digest TEXT NOT NULL, task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
+ request_digest TEXT NOT NULL, message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
  PRIMARY KEY(person_id,request_id));
 CREATE TABLE session_invitations(
  source_message_id INTEGER NOT NULL, step INTEGER NOT NULL,
