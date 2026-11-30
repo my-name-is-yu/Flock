@@ -733,6 +733,30 @@ void multiFieldSessionQuestionsAreAnsweredInConversation() {
           "the Bot did not turn the person's answer into the Session's fields");
 }
 
+void blockedSessionAnswersWakeTheBot() {
+    Fixture f;
+    f.script("Measure the build", {start()});
+    f.receive("measure", "Measure the build");
+    const Id id = TaskList(*f.store).tasks("alpha").front().task.id;
+    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
+    std::vector<Json> wakes;
+    f.model.onWake = [&](const ModelInput& input) {
+        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
+        wakes.push_back(input.event.at("task"));
+        if (wakes.size() == 1) {
+            PolicyRules{*f.store}.changeRule(localOwner, RuleKind::never, Action::t3_send,
+                                             Resource::sessionRead("desktop", "session-1").target, true);
+            return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, {}};
+        }
+        return Decision{"reply", {{"text", "I could not send the account to the Session."}}, {}};
+    };
+    f.advanceUntil([&] { return wakes.size() == 2; }, "a blocked Session answer did not wake the Bot");
+    const auto wait = f.task(id).at("wait");
+    check(!wakes[1].value("rejection", "").empty() && f.t3.sent.size() == 1 &&
+              (wait.is_null() || (wait.at("reason") != "t3_input" && wait.at("reason") != "settings")),
+          "the Bot was not told why its Session answer was blocked");
+}
+
 void questionWakeSurvivesAConnectionDrop() {
     Fixture f;
     f.script("Measure the build", {start()});
@@ -4931,6 +4955,7 @@ int main(int argc, char** argv) {
         questionAnswerReachesTheBotBeforeContinuingWork();
         sessionQuestionsReachTheBotFirst();
         multiFieldSessionQuestionsAreAnsweredInConversation();
+        blockedSessionAnswersWakeTheBot();
         questionWakeSurvivesAConnectionDrop();
         answersStayOnTheirQuestion();
         personCanCloseAWaitingTask();

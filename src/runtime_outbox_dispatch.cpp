@@ -61,6 +61,17 @@
 namespace flockv0 {
 namespace {
 constexpr Seconds deliveryCheckInterval = 5;
+
+// A conversation task's Bot hears why its Session answer did not go through, and decides what to do next.
+bool wakeBotOnRefusedAnswer(TaskEvents& events, TaskData& task, std::string_view key, std::string detail) {
+    if (!task.sourceMessageId || !task.question || !task.activeRun) return false;
+    task.actionId.clear();
+    task.t3CheckAt.reset();
+    events.event(task, "answer-rejected/" + std::string(key), {{"kind", "question"}, {"rejection", bounded(std::move(detail), 2048)}});
+    task.question->target = questionTarget(task);
+    task.state = TaskState::deciding;
+    return true;
+}
 }
 
 void runtime::OutboxDispatch::stop(TaskData task) {
@@ -398,15 +409,10 @@ SELECT id,?,stopped_through FROM session_participations WHERE id=? AND stopped_t
                 outboxStorage.recordUnconfirmedAnswer(task.id, *saved);
             else
                 outboxStorage.setOutboxPhase(key, OutboxPhase::closed);
-            if (!gone && !cancelling && task.sourceMessageId && task.question && task.activeRun) {
-                task.actionId.clear();
-                task.t3CheckAt.reset();
-                const auto detail = bounded(outcome.detail.empty() ? "The Session did not accept the answer." : outcome.detail, 2048);
-                taskEvents.event(task, "answer-rejected/" + key, {{"kind", "question"}, {"rejection", detail}});
-                task.question->target = questionTarget(task);
-                task.state = TaskState::deciding;
+            if (!gone && !cancelling &&
+                wakeBotOnRefusedAnswer(taskEvents, task, key,
+                                       outcome.detail.empty() ? "The Session did not accept the answer." : outcome.detail))
                 return true;
-            }
             questions.closeQuestion(task, gone ? "question_gone" : "answer_rejected", gone ? "resolved_or_expired" : "requires_t3");
             task.actionId.clear();
             task.t3CheckAt.reset();
@@ -424,6 +430,12 @@ SELECT id,?,stopped_through FROM session_participations WHERE id=? AND stopped_t
             const auto wait = waitStorage.currentWait(task.id);
             if (!wait || wait->reason() != WaitReason::settings || wait->text != detail)
                 waitStorage.wait(task, SimpleWaitReason::settings, detail);
+            return true;
+        }
+        if (reply && outcome.kind == Delivery::Kind::Settings && delivery == DeliveryOutcome::DefinitelyUnsent &&
+            action.phase == OutboxPhase::ready && !cancelling && !task.replanning &&
+            wakeBotOnRefusedAnswer(taskEvents, task, key, outcome.detail)) {
+            outboxStorage.setOutboxPhase(key, OutboxPhase::closed);
             return true;
         }
         const bool sendStarted = saved->phase == OutboxPhase::started;
@@ -515,10 +527,13 @@ void runtime::OutboxDispatch::deliver(const TaskData& task, Outbox action) {
             current.actionId.clear();
             current.t3CheckAt.reset();
             waitStorage.clearWait(current, "action_closed");
+            database.writeJournal(id, JournalKind::policy_action_closed, {{"actionId", cmd.actionId}, {"text", approvalError(gate)}});
             if (current.state != TaskState::cancelling) {
+                const bool answer = cmd.tool == CommandTool::answer_session_question;
+                if (answer && wakeBotOnRefusedAnswer(taskEvents, current, cmd.actionId, std::string(approvalError(gate)))) return true;
                 if (current.activeRun) {
                     current.state = TaskState::running;
-                    if (cmd.tool == CommandTool::answer_session_question) {
+                    if (answer) {
                         waitStorage.unlockQuestion(current, "policy_rejected");
                         waitStorage.wait(current, SimpleWaitReason::t3_input, "Check the Session's question in T3.");
                     }
@@ -528,7 +543,6 @@ void runtime::OutboxDispatch::deliver(const TaskData& task, Outbox action) {
                     taskEvents.event(current, "policy/" + cmd.actionId, {{"kind", "policy_outcome"}, {"text", approvalError(gate)}});
                 }
             }
-            database.writeJournal(id, JournalKind::policy_action_closed, {{"actionId", cmd.actionId}, {"text", approvalError(gate)}});
             return true;
         });
     };
