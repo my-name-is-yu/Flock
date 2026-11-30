@@ -1,12 +1,16 @@
 #pragma once
 #include "flock/json.hpp"
 #include "flock/person.hpp"
+#include "flock/types.hpp"
+#include <nlohmann/json.hpp>
 #include <httplib.h>
 
 #include <cstddef>
+#include <string>
 #include <string_view>
 
 namespace flockv0 {
+class Store;
 struct WebCallbacks;
 }
 
@@ -20,5 +24,9 @@ void error(httplib::Response&, int status, std::string_view code, std::string_vi
 
 Person person(const WebCallbacks&, const httplib::Request&);
 bool hasWebIdentities(const WebCallbacks&);
+// Post the person's message to the Bot conversation, or return the receipt of the same message sent earlier.
+Json personMessage(Store&, const WebCallbacks&, const Person&, const std::string& bot, const std::string& text,
+                   const std::string& clientMessageId, Id replyTo, const Json& attachments = Json::array());
+std::string answerMessageId(Id task, Id wait);
 std::string_view conversationMediaKind(std::string_view mime);
 }

@@ -370,6 +370,29 @@ void TaskControl::operate(const Person& actor, const TaskTarget& target, std::st
     transaction.commit();
 }
 
+Id TaskControl::answerAnchor(const Person& actor, const TaskTarget& target) {
+    std::lock_guard lock(database_.mutex);
+    Transaction transaction(database_.db, Transaction::Mode::read);
+    const auto anchor = operations_.answerAnchor(actor, target);
+    transaction.commit();
+    return anchor;
+}
+
+Id TaskOperations::answerAnchor(const Person& actor, const TaskTarget& target) {
+    // Anything that would refuse the answer is left to operate, which explains the refusal.
+    const auto& [bot, id, waitId, revision, generation] = target;
+    if (!permissions.allows(actor, Action::bot_decide, bot) || botLifecycle.botPaused(bot)) return 0;
+    if (!database.query("SELECT 1 FROM tasks WHERE id=?", {id}).next()) return 0;
+    const auto task = taskRecords.load(id);
+    if (task.botId != bot || task.currentRevision.value_or(0) != revision || task.generation != generation ||
+        task.state != TaskState::waiting || !waitStorage.waitIsActionable(task))
+        return 0;
+    const auto wait = waitStorage.currentWait(id);
+    if (!wait || wait->id != waitId || wait->reason() != WaitReason::user_question) return 0;
+    if ((task.question ? task.question->target : waitQuestionTarget(*wait)) != questionTarget(task, waitId)) return 0;
+    return waitStorage.waitAnchor(id, waitId);
+}
+
 void TaskOperations::operate(const Person& actor, const TaskTarget& target, std::string_view operation, const Json& input, Id sourceMessage,
                              std::optional<InboxKind> expectedKind) {
     const auto& [bot, id, waitId, revision, generation] = target;

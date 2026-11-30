@@ -698,7 +698,8 @@ void exercise(const std::filesystem::path& path) {
                          {"targetRevision", question.at("currentRevision")},
                          {"targetGeneration", question.at("generation")}};
     reopened.post("/api/operations", answer);
-    reopened.post("/api/operations", answer, 409);
+    // A repeated card answer is the same message to the Bot.
+    reopened.post("/api/operations", answer);
     tick(*runtime, 2);
     check(t3.replies.size() == 2 && t3.replies.back().target.threadId == "thread-triage" &&
               t3.replies.back().target.runId == "run-triage-1" && t3.replies.back().questionId == "scope-question" &&

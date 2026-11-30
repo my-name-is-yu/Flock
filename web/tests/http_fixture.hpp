@@ -35,6 +35,15 @@ struct FixedModel : Model {
         const auto& event = input.event;
         if (event.contains("sessionWake") && event.contains("task") && event.at("turn").empty())
             return {{{"complete", {{"report", "Draft complete"}}, "The Session report matches the request"}}};
+        const auto anchor = event.value("replyTo", Json());
+        if (event.at("turn").empty() && anchor.is_object() && anchor.value("kind", "") == "task_question" && anchor.value("current", false))
+            return {{{"answer_task_question",
+                      {{"taskId", anchor.at("taskId")},
+                       {"waitId", anchor.at("waitId")},
+                       {"text", event.at("text")},
+                       {"revisionId", anchor.at("revisionId")},
+                       {"generation", anchor.at("generation")}},
+                      "Pass on the person's answer"}}};
         return {{{"reply", {{"text", "Done."}}, {}}}};
     }
 };

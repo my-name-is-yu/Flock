@@ -4,6 +4,8 @@
 #include "http.hpp"
 #include "views.hpp"
 #include "flock/board_inbox.hpp"
+#include "flock/task_control.hpp"
+#include "flock/task_target.hpp"
 #include "flock/json.hpp"
 #include "flock/person.hpp"
 #include "flock/policy.hpp"
@@ -82,8 +84,20 @@ void boardInboxRoutes(httplib::Server& server, Store& store, const WebCallbacks&
                                      targetId(body, "targetRevision"),
                                      targetId(body, "targetGeneration")};
             if (!validBotId(target.botId)) return error(res, 400, "invalid_bot");
-            Inbox(store).decideInbox(person(callbacks, req), target, body.at("decision").get<std::string>(),
-                                     body.value("data", Json::object()));
+            const auto actor = person(callbacks, req);
+            const auto decision = body.at("decision").get<std::string>();
+            const auto data = body.value("data", Json::object());
+            // The person's answer goes to the Bot as their reply to its question.
+            if (kind == InboxKind::user_question && decision == "answer" && target.itemId == target.waitId && data.is_object() &&
+                data.contains("text") && data.at("text").is_string()) {
+                const TaskTarget task{target.botId, target.taskId, target.waitId, target.targetRevision, target.targetGeneration};
+                if (const auto anchor = TaskControl(store).answerAnchor(actor, task)) {
+                    personMessage(store, callbacks, actor, target.botId, data.at("text"), answerMessageId(target.taskId, target.waitId),
+                                  anchor);
+                    return reply(res, 200, {{"accepted", true}});
+                }
+            }
+            Inbox(store).decideInbox(actor, target, decision, data);
             reply(res, 200, {{"accepted", true}});
         } catch (const Json::exception&) {
             error(res, 400, "invalid_input");
