@@ -598,6 +598,19 @@ void automationConversation(const std::filesystem::path& db) {
           "Webhook trigger provenance was not retained");
 }
 
+void webhookReachesEveryMatchingTrigger(const std::filesystem::path& db) {
+    Store store(db);
+    const auto now = utc(2026, 1, 4);
+    for (const auto* request : {"Check the deployment", "Post the release note"})
+        Automations(store).createAutomation(owner, alpha, {{"kind", "trigger"}, {"source", "deploy"}, {"request", request}}, now);
+    const auto delivered = Automations(store).receiveWebhook(owner, "deploy", "evt-1", Json::object(), now);
+    const auto replay = Automations(store).receiveWebhook(owner, "deploy", "evt-1", Json::object(), now);
+    const auto fired = firings(db, alpha.botId);
+    check(delivered.at("messages").size() == 2 && replay.at("duplicate") == true && fired.size() == 2 &&
+              fired.at(0).at("request") == "Check the deployment" && fired.at(1).at("request") == "Post the release note",
+          "Two matching triggers on one Bot did not each reach the Bot once");
+}
+
 void webhookPolicy(const std::filesystem::path& db) {
     const Person sender{"alpha-ingress"}, other{"beta-ingress"};
     const auto now = utc(2026, 1, 4);
@@ -812,6 +825,7 @@ int main() {
         pausedSchedules(temp.path / "paused-schedules.sqlite3");
         isolatedFirings(temp.path / "firings.sqlite3");
         automationConversation(temp.path / "webhook.sqlite3");
+        webhookReachesEveryMatchingTrigger(temp.path / "webhook-every-trigger.sqlite3");
         webhookPolicy(temp.path / "webhook-policy.sqlite3");
         pausedWebhookFanout(temp.path / "paused-webhook.sqlite3");
         webhookMatchesRawPublicFields(temp.path / "webhook-filters.sqlite3");

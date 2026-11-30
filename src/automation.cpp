@@ -485,7 +485,7 @@ AND json_extract(definition,'$.source')=? ORDER BY id
         if (request.find_first_not_of(" \r\n\t") == request.npos) continue;
         if (!payload) payload = scrub.payload(event);
         const auto id = rows.number(0);
-        const auto message = handToBot(database_, secrets_.redactor(bot), bot, key, routing, request,
+        const auto message = handToBot(database_, secrets_.redactor(bot), bot, key + ":" + std::to_string(id), routing, request,
                                        TaskTrigger{id, now, WebhookTaskTrigger{scrub.text(source), *payload}});
         receipts.push_back({{"messageId", message}, {"botId", bot}, {"triggerId", id}});
     }
