@@ -21,9 +21,13 @@ void BotSetupStorage::validate(std::string_view bot, const Json& patch) const {
         throw Conflict("Choose a model for the Bot");
     if (const auto avatar = patch.find("avatar"); avatar != patch.end()) {
         if (!avatar->is_object()) throw Conflict("Choose an avatar style");
+        const bool upload = field(*avatar, "kind") == "upload";
         for (auto entry = avatar->begin(); entry != avatar->end(); ++entry)
-            if (entry.key() != "kind" && entry.key() != "color" && entry.key() != "icon" && entry.key() != "example")
+            if (entry.key() != "kind" && entry.key() != "color" && entry.key() != "icon" && entry.key() != "example" &&
+                (!upload || (entry.key() != "messageId" && entry.key() != "attachmentId")))
                 throw Conflict("This avatar setting cannot be changed by the Bot");
+        if (upload && avatar->contains("messageId") != avatar->contains("attachmentId"))
+            throw Conflict("Name the image by its messageId and attachmentId");
     }
     if (secrets.redactor(bot).containsProtected(patch)) throw Conflict("Bot settings contain protected material");
 }
@@ -48,7 +52,7 @@ std::optional<Json> BotSetupStorage::recorded(std::string_view operation) {
 }
 
 Json BotSetupStorage::apply(std::string_view bot, std::string_view operation, const Json& patch, const Json& catalog, Seconds now, Id task,
-                            Id message) {
+                            Id message, const AvatarImage* image) {
     Id event = 0;
     save(store, bot,
          {patch, operation,
@@ -63,7 +67,8 @@ Json BotSetupStorage::apply(std::string_view bot, std::string_view operation, co
                    .task = task ? std::optional<Id>(task) : std::nullopt,
                    .operationId = operation},
                   {{"before", before}, {"after", after}, {"dependencies", dependencies}, {"undone", false}, {"sourceMessageId", message}});
-          }},
+          },
+          nullptr, image},
          catalog);
     return {{"ok", true}, {"status", event ? "applied" : "unchanged"}, {"eventId", event}};
 }

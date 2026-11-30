@@ -162,6 +162,19 @@ std::vector<TaskAttachmentRef> AttachmentStorage::selectForTask(const conversati
     return refs;
 }
 
+AttachmentFile AttachmentStorage::personAttachment(const conversation::Message& message, const Json& args,
+                                                   const SecretRedactor& scrub) const {
+    if (message.botOrigin || (message.principalSource != conversation::PrincipalSource::web &&
+                              message.principalSource != conversation::PrincipalSource::trusted))
+        throw Conflict("Only a person's Flock Web message can provide an image");
+    auto row =
+        db_.query("SELECT a.payload FROM message_attachments a JOIN messages m ON m.id=a.message_id "
+                  "WHERE m.bot_id=? AND m.person_id=? AND a.message_id<=? AND a.message_id=? AND a.attachment_id=?",
+                  {message.bot, message.admittedActor.id, message.id, toolId(args, "messageId"), toolText(args, "attachmentId", 128)});
+    if (!row.next()) throw Conflict("That image is not one the person attached in this conversation");
+    return readFile(row.json(0), scrub, "Attachment");
+}
+
 std::vector<AttachmentFile> AttachmentStorage::taskAttachments(
     std::string_view bot, const std::vector<TaskAttachmentRef>& refs, const SecretRedactor& scrub) const {
     std::vector<AttachmentFile> files;

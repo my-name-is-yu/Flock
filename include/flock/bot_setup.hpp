@@ -7,6 +7,7 @@
 #include <string_view>
 
 namespace flockv0 {
+class AvatarImage;
 class Store;
 struct Person;
 
@@ -20,6 +21,8 @@ struct BotSetupEdit {
     std::string_view change;
     std::function<void(const Json& before, const Json& after, const Json& dependencies)> record = {};
     const Json* expected = nullptr;
+    // An image from the person's message for an avatar of kind upload.
+    const AvatarImage* image = nullptr;
 };
 
 using SaveBotSetup = std::function<void(Store&, std::string_view, const BotSetupEdit&, const Json& catalog)>;
