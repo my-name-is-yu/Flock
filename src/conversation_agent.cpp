@@ -1361,6 +1361,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         if (entry == conversationCheckpoints.end()) return true;
         const auto& checkpoint = entry->second;
         bool effortFallback = false;
+        Json rejected;
         Transaction transaction(database.db);
         const auto* completedCalls = std::get_if<std::vector<ModelCall>>(&checkpoint.outcome);
         const bool ownsTurnQueue = conversationTurns.isNextTurn(id);
@@ -1406,6 +1407,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
                     if (error.retryFrom)
                         conversationTurns.deferConversation(id, *error.retryFrom);
                     else if (effortFallback) {
+                        rejected = message.routing.at("config");
                         database.exec("UPDATE messages SET routing=json_remove(routing,'$.config.reasoningEffort') WHERE id=?", {id});
                         message.routing["config"].erase("reasoningEffort");
                         conversationTurns.deferConversation(id, clock());
@@ -1416,7 +1418,10 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
         }
         transaction.commit();
         conversationCheckpoints.erase(entry);
-        if (effortFallback) {
+        // Clear the Bot's effort only while it still has the model and effort that were rejected.
+        const auto live = effortFallback ? botSetup.liveIntake(intake, message.bot, message.text) : std::nullopt;
+        if (live && live->config.value("model", "") == rejected.value("model", "") &&
+            live->config.value("reasoningEffort", "") == rejected.value("reasoningEffort", "")) {
             try {
                 botSetup.apply(message.bot, "effort-default:" + std::to_string(id), {{"reasoningEffort", ""}}, Json::array(), clock(), 0,
                                id);

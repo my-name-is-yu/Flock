@@ -2341,9 +2341,11 @@ void unsupportedEffortFallsBackToModelDefault(const std::filesystem::path& direc
     bots.updateRunSettings(store, id, {{"model", "planner"}, {"reasoningEffort", "xhigh"}}, unixTime(), report, catalog);
     struct EffortModel final : Model {
         unsigned rejected = 0;
+        std::function<void()> beforeRejecting;
         ModelTurn decide(const ModelInput& input) override {
-            if (!input.config.value("reasoningEffort", "").empty()) {
+            if (input.config.value("reasoningEffort", "") == "xhigh") {
                 ++rejected;
+                if (beforeRejecting) beforeRejecting();
                 throw ModelError("This model doesn’t support the selected reasoning effort.", false, Json::object(),
                                  ModelErrorCode::unsupported_reasoning_effort);
             }
@@ -2377,6 +2379,26 @@ void unsupportedEffortFallsBackToModelDefault(const std::filesystem::path& direc
           "An unsupported effort did not fall back to the model default with an Undo note");
     browser.post("/api/bots/setup/undo", {{"botId", id}, {"eventId", note->at("id")}});
     check(browser.get("/api/view?bot=" + id).at("bot").at("reasoningEffort") == "xhigh", "Undo did not restore the chosen effort");
+
+    // A setting the person changed while the rejected request was running stays.
+    model.beforeRejecting = [&] { bots.updateRunSettings(store, id, {{"reasoningEffort", "high"}}, unixTime(), report, catalog); };
+    const auto later =
+        browser.post("/api/messages", {{"botId", id}, {"clientMessageId", "plan-again"}, {"text", "Plan it again"}}, 201).at("messageId");
+    for (int i = 0; i < 4; ++i) {
+        runtime.runConversations();
+        now += 5;
+    }
+    const auto after = browser.get("/api/conversation?bot=" + id).at("events");
+    check(model.rejected == 2 && browser.get("/api/view?bot=" + id).at("bot").at("reasoningEffort") == "high" &&
+              std::ranges::none_of(after,
+                                   [&](const Json& event) {
+                                       return event.at("kind") == "bot_setup_updated" && event.at("data").at("sourceMessageId") == later;
+                                   }) &&
+              std::ranges::any_of(after,
+                                  [&](const Json& event) {
+                                      return event.at("kind") == "conversation_reply" && event.at("data").at("replyToMessageId") == later;
+                                  }),
+          "A stale effort rejection cleared a setting the person changed");
 }
 }
 
