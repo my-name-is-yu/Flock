@@ -21,17 +21,12 @@
 namespace flockv0::conversation {
 enum class PrincipalSource { gitWebhook = 0, trusted = 1, web = 2, channel = 3, session = 4, automation = 5 };
 
-struct QuestionAnchor {
-    Id messageId, taskId;
-};
-
 struct Message {
     Id id = 0, replyTo = 0;
     std::string bot, text, channelScope;
     Json routing;
     Person admittedActor;
     PrincipalSource principalSource = PrincipalSource::gitWebhook;
-    std::optional<QuestionAnchor> question;
     // Set when the message came from a Bot or a Session and not from the person.
     bool botOrigin = false;
 };

@@ -1,6 +1,5 @@
 #include "database.hpp"
 #include "record_decode.hpp"
-#include "flock/wait.hpp"
 
 #include <array>
 #include <chrono>
@@ -216,7 +215,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           data,
           sqlValue(conversationBot),
           sqlValue(keys.waitId),
-          keys.waitReason ? Json(waitReasonName(*keys.waitReason)) : Json(nullptr),
+          keys.waitReason ? Json(*keys.waitReason) : Json(nullptr),
           sqlFlag(keys.answerInConversation),
           sqlValue(keys.actionId),
           sqlValue(keys.environmentId),

@@ -10,9 +10,10 @@
 #include "conversation_call.hpp"
 #include "bot_lifecycle_storage.hpp"
 #include "bot_setup_storage.hpp"
-#include "wait_storage.hpp"
 #include "task_routing.hpp"
 #include "task_records.hpp"
+#include "task_sends.hpp"
+#include "flock/task.hpp"
 #include "session_read_storage.hpp"
 #include "session_participation_storage.hpp"
 #include "session_message_storage.hpp"
@@ -47,11 +48,6 @@
 #include <nlohmann/json.hpp>
 
 namespace flockv0 {
-bool hasDestinationSelector(const Json& args) {
-    return args.is_object() && (args.contains("destination") || args.contains("environmentId") || args.contains("projectId") ||
-                                args.contains("gatewayEnvironmentId"));
-}
-
 using conversation::Message;
 using conversation_storage::hasText;
 using conversation_storage::text;
@@ -89,28 +85,11 @@ CallOutcome TurnRunner::executeConversationStep(const Message& message, int step
     const auto key = tool_batch::turnCallKey(message.id, step);
     if (calls.size() == 2 && tool == botSetupTool && calls[1].tool == "reply" && decision.rejection.empty() && calls[1].rejection.empty())
         return executeBotSetup(message, step, decision, key, ctx, &calls[1]);
-    if (calls.size() == 1 && tool == "send_to_task" && decision.args.is_object() && decision.args.contains("taskId")) {
-        bool destinationTask = false;
-        try {
-            std::lock_guard lock(database.mutex);
-            Transaction transaction(database.db);
-            destinationTask =
-                !conversationTurns.ownTask(conversation_storage::identifier(decision.args, "taskId", true), message).runResults().empty();
-            transaction.commit();
-        } catch (const ToolError&) {
-        }
-        if (destinationTask)
-            return sessionMessageStorage.sendSessionMessage(message, step, decision, tool_batch::turnCallKey(message.id, step), ctx);
-    }
-    if (calls.size() == 1 && tool == "cancel_task" && hasDestinationSelector(decision.args))
-        return sessionMessageStorage.cancelDestinationRun(message, step, decision, tool_batch::turnCallKey(message.id, step),
-                                                          decision.rejection.empty(), ctx.shutdown);
     if (effectType == "array" || calls.size() > 1 || isBotTool(tool) ||
         tool_batch::conversationRead(tool) != tool_batch::ConversationRead::none) {
         const ToolContext tools{message.bot, message.id, settings};
         const auto readStore = [&](const Decision& call, std::string_view key) {
-            return applyLocalConversationCall(message, step, call, key, ctx.clock(), ApprovalWait::defer, nullptr, TaskDestinations{},
-                                              settings);
+            return applyLocalConversationCall(message, step, call, key, ctx.clock(), ApprovalWait::defer, settings);
         };
         return conversationTools.runToolBatch(message, tools, step, calls, ctx, readStore) ? advance : stop;
     }
@@ -118,8 +97,8 @@ CallOutcome TurnRunner::executeConversationStep(const Message& message, int step
     if (offered || effectType == "object") {
         if (tool == "message_session" || tool == "fix_pull_request")
             return sessionMessageStorage.sendSessionMessage(message, step, decision, key, ctx);
-        if (tool == "interrupt_session")
-            return sessionMessageStorage.runSessionEffect(message, step, decision, key, offered, ctx.t3, ctx.shutdown);
+        if (tool == "start_task" || tool == "send_to_task" || tool == "answer_session_question")
+            return taskSends.send(message, step, decision, key, ctx);
     }
 
     if (!offered) {
@@ -413,19 +392,6 @@ CallOutcome TurnRunner::executeConversationReply(const Message& message, int ste
             return finished;
         }
         auto reply = text(args, "text", 8000, true);
-        const auto continuesQuestion = args.find("continuesQuestion");
-        const conversation::QuestionAnchor* question = nullptr;
-        if (continuesQuestion != args.end() && !continuesQuestion->is_null()) {
-            if (!continuesQuestion->is_boolean()) throw ToolError("continuesQuestion must be a boolean");
-            if (continuesQuestion->get<bool>()) {
-                if (!message.question) throw ToolError("Use continuesQuestion only for a reply about the attached task question");
-                const auto taskId = message.question->taskId;
-                if (const auto error =
-                        conversationTurns.questionAnswerError(taskRecords.load(taskId), message, waitStorage.currentWait(taskId)))
-                    throw ToolError(error);
-                question = &*message.question;
-            }
-        }
         Json suggestions = Json::array();
         if (const auto list = args.find("suggestions"); list != args.end() && !list->is_null()) {
             if (!list->is_array() || list->size() > 4) throw ToolError("suggestions must be up to 4 strings");
@@ -440,7 +406,7 @@ CallOutcome TurnRunner::executeConversationReply(const Message& message, int ste
         if (const auto resource = channelStorage.channelToolPolicy(id, "reply")) {
             const auto gate = policyApprovals.approveAction(
                 policyApprovals.policyOrigin(message), *resource, key,
-                Json{{"text", reply}, {"suggestions", suggestions}, {"continuesQuestion", question != nullptr}}, clock());
+                Json{{"text", reply}, {"suggestions", suggestions}}, clock());
             if (gate == ApprovalGate::waiting) {
                 transaction.commit();
                 return waiting;
@@ -448,7 +414,7 @@ CallOutcome TurnRunner::executeConversationReply(const Message& message, int ste
             if (gate != ApprovalGate::allow) throw ToolError(std::string(approvalError(gate)));
         }
         saveReplyResult({{"ok", true}});
-        conversationTurns.finishTurn(message, std::move(reply), suggestions, ConversationReplyRoute::reply, question);
+        conversationTurns.finishTurn(message, std::move(reply), suggestions, ConversationReplyRoute::reply);
         transaction.commit();
         return finished;
     } catch (const ToolError& error) {
@@ -462,6 +428,16 @@ std::optional<Resource> TurnRunner::conversationCallResource(const Message& mess
     const auto& tool = decision.tool;
     if (tool == "create_schedule" || tool == "create_reminder" || tool == "create_trigger" || tool == "remove_schedule")
         return Resource{Action::automation_change, message.bot};
+    if (tool == "interrupt_session") {
+        try {
+            const auto task = conversationTurns.ownTask(conversation_storage::identifier(decision.args, "taskId", true), message);
+            const auto& session = selectTaskSession(task, decision.args);
+            if (!session.threadId.empty())
+                return Resource{Action::t3_send, Resource::sessionRead(session.environmentId, session.threadId).target};
+        } catch (const ToolError&) {
+        }
+        return std::nullopt;
+    }
     const bool shared = decision.args.contains("docId");
     if (tool == "write_memory" || tool == "revert_memory_edit")
         return shared ? Resource{Action::shared_memory_write, field(decision.args, "docId")}
@@ -475,45 +451,21 @@ std::optional<Resource> TurnRunner::conversationCallResource(const Message& mess
 CallOutcome TurnRunner::executeLocalConversationCall(const Message& message, int step, const Decision& decision, std::string_view key,
                                                      const ConversationCallContext& ctx, const BotTools& settings) {
     using enum CallOutcome;
-    Json result;
-    std::optional<WorkSession> selectedSession;
-    TaskDestinations linked;
-    if (decision.tool == "start_task" && decision.args.is_object() && !field(decision.args, "sessionRef").empty()) {
-        try {
-            selectedSession = sessionReadStorage.resolveWorkSession(message, field(decision.args, "sessionRef"), ctx.t3);
-        } catch (const StorageError&) {
-            throw;
-        } catch (const std::exception&) {
-            result = toolFailure("The selected T3 Session could not be verified. Search for it again.");
-        }
-    }
-    if ((decision.tool == "start_task" || decision.tool == "change_task") && !selectedSession && result.is_null())
-        linked = taskRouting.discoverTaskDestinations(ctx.t3, message,
-                                                      decision.tool == "start_task" || decision.args.contains("projectId") ||
-                                                          decision.args.contains("environments") || decision.args.contains("commit"),
-                                                      decision.tool == "change_task" ? &decision.args : nullptr);
     std::lock_guard lock(database.mutex);
     Transaction transaction(database.db);
     if (!conversationTurns.authorizeTurn(message)) {
         transaction.commit();
         return stop;
     }
-    if (!result.is_null()) {
-        saveConversationCallResult(message, step, std::move(result));
-        transaction.commit();
-        return advance;
-    }
     if (ctx.shutdown.stop_requested()) return stop;
-    auto completed = applyLocalConversationCall(message, step, decision, key, ctx.clock(), ApprovalWait::pause,
-                                                selectedSession ? &*selectedSession : nullptr, linked, settings);
+    auto completed = applyLocalConversationCall(message, step, decision, key, ctx.clock(), ApprovalWait::pause, settings);
     if (completed) saveConversationCallResult(message, step, std::move(*completed));
     transaction.commit();
     return completed ? advance : waiting;
 }
 
 std::optional<Json> TurnRunner::applyLocalConversationCall(const Message& message, int step, const Decision& decision, std::string_view key,
-                                                           Seconds now, ApprovalWait waitMode, const WorkSession* selectedSession,
-                                                           const TaskDestinations& linked, const BotTools& settings) {
+                                                           Seconds now, ApprovalWait waitMode, const BotTools& settings) {
     if (!allowsTurnTool(message, decision.tool)) return toolFailure("This action needs a message from the person");
     if (const auto resource = conversationCallResource(message, decision)) {
         using enum Action;
@@ -530,7 +482,7 @@ std::optional<Json> TurnRunner::applyLocalConversationCall(const Message& messag
     }
     database.exec("SAVEPOINT turn_tool");
     try {
-        auto result = applyTurnTool(message, step, decision, now, selectedSession, linked, settings);
+        auto result = applyTurnTool(message, step, decision, now, settings);
         database.exec("RELEASE turn_tool");
         return result;
     } catch (const StorageError&) {

@@ -5,7 +5,7 @@
 #include "conversation_turns.hpp"
 #include "memory_learnings.hpp"
 #include "memory_storage.hpp"
-#include "flock/outbox.hpp"
+#include "flock/session_context.hpp"
 
 #include "conversation_storage.hpp"
 #include "database.hpp"
@@ -117,28 +117,6 @@ VALUES(?,?,?,?,?,?,?,?,?,?)
     return {{"docKey", key}, {"revisionId", database.last()}, {"version", before.version + 1}, {"diffSummary", summary}};
 }
 
-SessionContext lastSessionContext(Database& database, const SessionContextTarget& target) {
-    SessionContext context;
-    if (target.threadId.empty()) return context;
-    auto prior = database.query(R"SQL(
-SELECT t.bot_id,r.cancelled_before_start,
-       o.role_hash,o.role_section,o.role_excerpt_bytes,o.memory_version,o.memory_section,o.memory_excerpt_bytes
-FROM runs r JOIN tasks t ON t.id=r.task_id JOIN outbox o ON o.id=r.action_id
-WHERE r.environment_id=? AND r.thread_id=?
-ORDER BY r.rowid DESC
-)SQL",
-                                {target.environmentId, target.threadId});
-    while ((!context.role || !context.memory) && prior.next()) {
-        if (prior.string(0) != target.bot) break;
-        if (prior.number(1)) continue;
-        if (!context.role && !prior.null(2))
-            context.role = SessionRole{prior.string(2), prior.string(3), static_cast<std::size_t>(prior.number(4))};
-        if (!context.memory && !prior.null(5))
-            context.memory = SessionMemory{prior.number(5), prior.string(6), static_cast<std::size_t>(prior.number(7))};
-    }
-    return context;
-}
-
 struct SessionSectionText {
     std::string heading;
     std::string_view cleared, truncated;
@@ -207,7 +185,8 @@ SessionContext MemoryStorage::sessionContext(const SessionContextTarget& target,
     const auto doc = findMemory(database_.db, key);
     const auto version = doc ? doc->version : Id{0};
     const auto memory = doc ? scrub.text(doc->content) : seedPrivateMemory(key, bot, scrub, now);
-    const auto prior = lastSessionContext(database_, target);
+    // Each new Session gets the Bot's standing context once, when the task starts it.
+    const SessionContext prior;
     const auto name = bounded(scrub.text(target.displayName.empty() ? bot : target.displayName), 128);
     SessionContext context;
     context.role = sessionExcerpt(sha256Hex(role), role,

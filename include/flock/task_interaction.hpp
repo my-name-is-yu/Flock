@@ -1,7 +1,12 @@
 #pragma once
 
 #include "flock/decision.hpp"
-#include "flock/wait.hpp"
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
 
 namespace flockv0 {
 struct QuestionOption {
@@ -25,25 +30,5 @@ struct TaskDecision : Decision {
     std::int64_t attemptId = 0;
     std::string rejection{};
     std::optional<nlohmann::json> setup{};
-};
-
-struct QuestionTarget {
-    std::optional<std::int64_t> waitId;
-    std::int64_t eventId;
-    std::optional<WaitRun> run;
-    std::string requestId;
-
-    bool operator==(const QuestionTarget&) const = default;
-};
-
-struct TaskQuestion {
-    std::vector<QuestionField> fields;
-    QuestionTarget target;
-    std::optional<std::int64_t> suspendedWaitId{};
-};
-
-struct RecordedTaskBlocker {
-    std::string reason;
-    std::optional<std::int64_t> waitId;
 };
 }

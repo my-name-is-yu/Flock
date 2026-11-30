@@ -40,7 +40,7 @@ Json BotSettingsStorage::readiness(const conversation::Message& message, std::st
     const auto name = args.contains("environmentId") ? argument(args, "environmentId") : std::string{};
     const auto resolve = [&](const TaskDestinations* linked) {
         std::lock_guard lock(database.mutex);
-        return taskRouting.taskRoute(bot, routing, name, nullptr, linked);
+        return taskRouting.taskRoute(bot, routing, name, linked);
     };
     auto route = resolve(nullptr);
     std::string access;

@@ -1,7 +1,6 @@
 #include "database.hpp"
 #include "journal_storage.hpp"
 #include "journal_conversation.hpp"
-#include "journal.hpp"
 #include "record_decode.hpp"
 #include "task_context_storage.hpp"
 #include "flock/types.hpp"

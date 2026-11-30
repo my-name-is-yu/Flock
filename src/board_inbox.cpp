@@ -1,22 +1,15 @@
 #include "policy_internal.hpp"
 #include "flock/decision_errors.hpp"
 #include "inbox_storage.hpp"
-#include "task_operations.hpp"
-#include "task_storage.hpp"
 #include "flock/board_inbox.hpp"
 #include "flock/types.hpp"
 #include "flock/person.hpp"
 #include "flock/json.hpp"
-#include "flock/task.hpp"
-#include "flock/wait.hpp"
 #include "database.hpp"
 #include "flock/secrets.hpp"
-#include "wait_storage.hpp"
 #include "flock/policy.hpp"
 #include "policy_approvals.hpp"
 #include "secret_storage.hpp"
-#include "task_records.hpp"
-#include "flock/task_target.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -31,7 +24,7 @@ namespace flockv0 {
 namespace {
 using enum InboxKind;
 constexpr std::pair<InboxKind, std::string_view> kinds[] = {
-    {user_question, "user_question"}, {protected_input, "protected_input"}, {policy_approval, "policy_approval"}};
+    {protected_input, "protected_input"}, {policy_approval, "policy_approval"}};
 
 Json key(const InboxTarget& item) {
     return {{"botId", item.botId},
@@ -45,11 +38,6 @@ Json key(const InboxTarget& item) {
 
 std::string title(std::string_view request) {
     return bounded(request.substr(0, request.find_first_of("\r\n")), 160);
-}
-
-std::string taskTitle(const TaskData& task) {
-    const auto intent = task.intent;
-    return title(intent.empty() ? task.request : intent);
 }
 
 Id messageAnchor(const Database& database, std::string_view bot, Id message) {
@@ -66,18 +54,12 @@ void addAnchor(Json& view, Id anchor) {
 
 bool validDecision(InboxKind kind, std::string_view decision) {
     switch (kind) {
-    case user_question: return decision == "answer";
     case protected_input: return decision == "supply";
     case policy_approval:
         return decision == "allow_once" || decision == "always_allow" || decision == "deny" || decision == "allow_next_time";
     }
     return false;
 }
-}
-
-std::optional<InboxKind> inboxWaitKind(WaitReason reason) {
-    if (reason == WaitReason::user_question) return user_question;
-    return {};
 }
 
 std::string_view inboxKindName(InboxKind kind) {
@@ -160,23 +142,6 @@ Json InboxStorage::inbox(const Person& actor, std::string_view bot) const {
                  {"prompt", std::move(prompt)}},
                 messageAnchor(database, id, message), createdAt);
         };
-        static const auto waitSql = "SELECT w.id,w.reason,w.data," + taskProjection() + R"SQL(
-FROM tasks t JOIN waits w ON w.task_id=t.id AND w.resolution IS NULL
-WHERE t.bot_id=? AND t.state='waiting'
-ORDER BY w.id DESC
-)SQL";
-        auto waits = database.query(waitSql.c_str(), {id});
-        while (waits.next()) {
-            const auto task = taskRecords.readTask(waits, 3);
-            const auto wait = decodeWaitRow(waits);
-            const auto waitId = wait.id;
-            const auto reason = wait.reason();
-            const auto kind = inboxWaitKind(reason);
-            if (!kind || !waitStorage.waitIsActionable(task)) continue;
-            Json view{{"requestTitle", taskTitle(task)}, {"request", task.request}, {"prompt", wait.text}, {"choices", wait.choices()}};
-            add({id, *kind, waitId, waitId, task.id, task.currentRevision.value_or(0), task.generation}, std::move(view),
-                waitStorage.waitAnchor(task.id, waitId));
-        }
         auto inputs = database.query(R"SQL(
 SELECT p.id,p.name,m.text,m.id FROM protected_inputs p
 LEFT JOIN messages m ON m.id=p.source_message_id AND m.bot_id=p.bot
@@ -220,11 +185,10 @@ Json InboxStorage::decisionHistory(const Person& actor, std::string_view bot) co
         auto rows = database.query(R"SQL(
 SELECT d.id,d.item_kind,d.item_id,d.wait_id,coalesce(d.task_id,0),d.target_revision,d.target_generation,
        d.decided_by,d.decided_at,d.decision,
-       coalesce(nullif(r.intent,''),nullif(t.request,''),m.text,''),
+       coalesce(nullif(t.request,''),m.text,''),
        coalesce(a.action,''),coalesce(a.target,'')
 FROM inbox_decisions d
 LEFT JOIN tasks t ON t.id=d.task_id AND t.bot_id=d.bot_id
-LEFT JOIN task_revisions r ON r.id=d.target_revision AND r.task_id=t.id
 LEFT JOIN policy_approvals a ON d.item_kind='policy_approval' AND a.id=d.item_id AND a.bot=d.bot_id
 LEFT JOIN protected_inputs p ON d.item_kind='protected_input' AND p.id=d.item_id AND p.bot=d.bot_id
 LEFT JOIN messages m ON m.bot_id=d.bot_id AND m.id=CASE d.item_kind
@@ -277,9 +241,7 @@ void InboxStorage::decideInbox(const Person& actor, const InboxTarget& item, std
         if (item.waitId || item.taskId || item.targetRevision || item.targetGeneration) throw RequestChanged{};
         policy_storage::fulfillSecret(database, policy, secretStorage, inboxDecisions, actor, item.botId, item.itemId, textInput("value"));
     } else {
-        if (item.itemId != item.waitId) throw RequestChanged{};
-        taskOperations.operate(actor, {item.botId, item.taskId, item.waitId, item.targetRevision, item.targetGeneration}, decision,
-                               {{"text", textInput("text")}}, 0, kind);
+        throw std::invalid_argument("Invalid inbox decision");
     }
     transaction.commit();
 }

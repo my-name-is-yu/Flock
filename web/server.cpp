@@ -9,7 +9,6 @@
 #include "flock/decision_errors.hpp"
 #include "flock/notifications.hpp"
 #include "flock/tasks.hpp"
-#include "flock/task_target.hpp"
 #include "flock/git_events.hpp"
 #include "flock/conversations.hpp"
 #include "flock/web.hpp"

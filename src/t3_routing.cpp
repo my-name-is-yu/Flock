@@ -2,7 +2,6 @@
 #include "flock/digest.hpp"
 #include "flock/limits.hpp"
 #include "conversation_storage.hpp"
-#include "task_storage.hpp"
 #include "flock/types.hpp"
 #include "flock/json.hpp"
 #include "flock/t3.hpp"
@@ -82,8 +81,7 @@ void TaskDestinations::chooseProject(TaskRoute& route, std::string_view project)
     route.projectId = project;
 }
 
-TaskDestinations TaskRouting::discoverTaskDestinations(T3& t3, const conversation::Message& message, bool listProjects,
-                                                       const Json* change) {
+TaskDestinations TaskRouting::discoverTaskDestinations(T3& t3, const conversation::Message& message, bool listProjects) {
     const auto& bot = message.bot;
     std::set<std::string> gateways;
     {
@@ -144,7 +142,7 @@ TaskDestinations TaskRouting::discoverTaskDestinations(T3& t3, const conversatio
             }
         }
     }
-    if (!listProjects && (!change || field(*change, "environment").empty())) return result;
+    if (!listProjects) return result;
 
     std::map<std::pair<std::string, std::string>, TaskRoute> routes;
     {
@@ -155,34 +153,16 @@ TaskDestinations TaskRouting::discoverTaskDestinations(T3& t3, const conversatio
             auto key = catalogKey(route);
             routes.try_emplace(std::move(key), std::move(route));
         };
-        if (!change) {
-            const auto defaultRoute = taskRoute(bot, routing, {});
-            if (!defaultRoute.environmentId.empty()) {
-                result.direct.push_back({{}, defaultRoute});
-                add(defaultRoute);
-            }
-            for (const auto& gateway : gateways) {
-                if (gateway == defaultRoute.environmentId) continue;
-                TaskRoute route{gateway, {}, gateway};
-                result.direct.push_back({gateway, route});
-                add(std::move(route));
-            }
+        const auto defaultRoute = taskRoute(bot, routing, {});
+        if (!defaultRoute.environmentId.empty()) {
+            result.direct.push_back({{}, defaultRoute});
+            add(defaultRoute);
         }
-        if (change) {
-            const auto id = change->find("taskId");
-            if (id != change->end() && id->is_number_integer()) {
-                auto row = database.query("SELECT environment_id,project_id,data FROM tasks WHERE id=? AND bot_id=?", {*id, bot});
-                if (row.next()) {
-                    const auto data = row.json(2);
-                    TaskData task{.environmentId = row.string(0), .projectId = row.string(1)};
-                    if (data.contains("gatewayEnvironmentId")) task.gatewayEnvironmentId = field(data, "gatewayEnvironmentId");
-                    const auto name = field(*change, "environment");
-                    if (name.empty())
-                        add({task.environmentId, task.projectId, task.gatewayEnvironmentId.value_or("")});
-                    else
-                        add(taskRoute(bot, routing, name, &task));
-                }
-            }
+        for (const auto& gateway : gateways) {
+            if (gateway == defaultRoute.environmentId) continue;
+            TaskRoute route{gateway, {}, gateway};
+            result.direct.push_back({gateway, route});
+            add(std::move(route));
         }
     }
     for (const auto& [key, route] : routes) {
@@ -199,8 +179,7 @@ std::string TaskRouting::defaultT3Environment(std::string_view bot, std::string_
     return connected.size() == 1 ? *connected.begin() : std::string{};
 }
 
-TaskRoute TaskRouting::taskRoute(std::string_view bot, const Json& routing, std::string_view name, const TaskData* movingTask,
-                                 const TaskDestinations* linked) {
+TaskRoute TaskRouting::taskRoute(std::string_view bot, const Json& routing, std::string_view name, const TaskDestinations* linked) {
     using conversation_storage::ToolError;
     const auto configured = field(routing, "environmentId");
     const auto directRoute = [&](std::string environment) {
@@ -209,11 +188,6 @@ TaskRoute TaskRouting::taskRoute(std::string_view bot, const Json& routing, std:
     };
     if (name.empty())
         return directRoute(defaultT3Environment(bot, configured, field(routing.value("sessionOrigin", Json::object()), "environmentId")));
-    if (movingTask && name == movingTask->environmentId) {
-        const auto gateway = movingTask->gatewayEnvironmentId.value_or(movingTask->environmentId);
-        if (gateway != name && !registeredT3Environments(bot).contains(gateway)) return {};
-        return {movingTask->environmentId, movingTask->projectId, gateway};
-    }
     const auto connected = registeredT3Environments(bot);
     if (name == configured || connected.contains(std::string(name))) return directRoute(std::string(name));
     if (!linked) return {};
@@ -238,8 +212,16 @@ TaskRoute TaskRouting::taskRoute(std::string_view bot, const Json& routing, std:
     return *discovered;
 }
 
-StartDestinations TaskRouting::startDestinations(const conversation::Message& message, const Json& args, bool resume,
-                                                 const WorkSession* selectedSession, const TaskDestinations& linked) {
+namespace {
+std::string unavailableDestination(const TaskDestinations& linked, std::string_view environment) {
+    if (environment.empty()) return "Choose a connected T3 environment to start work. Use task.environments or connect T3 in Settings.";
+    if (linked.unavailable.empty()) return "Unknown environment " + std::string(environment) + "; use one of task.environments";
+    return "The linked destination is unavailable through its T3 gateway. Check the link and gateway; Flock will not use a different environment.";
+}
+}
+
+StartDestinations TaskRouting::startDestinations(const conversation::Message& message, const Json& args, const WorkSession* selectedSession,
+                                                 const TaskDestinations& linked) {
     using conversation_storage::text;
     using conversation_storage::ToolError;
     const auto& bot = message.bot;
@@ -248,7 +230,7 @@ StartDestinations TaskRouting::startDestinations(const conversation::Message& me
     const auto sessionRef = text(args, "sessionRef", 128, false);
     const auto project = text(args, "projectId", 1024, args.contains("projectId"));
     StartDestinations destinations;
-    const auto routeForName = [&](std::string_view name) { return taskRoute(bot, routing, name, nullptr, &linked); };
+    const auto routeForName = [&](std::string_view name) { return taskRoute(bot, routing, name, &linked); };
     const auto resolveProject = [&](TaskRoute& route, std::string_view name) {
         if (route.projectId.empty()) route.projectId = rememberedT3Project(bot, route.environmentId);
         if (route.projectId.empty())
@@ -256,10 +238,8 @@ StartDestinations TaskRouting::startDestinations(const conversation::Message& me
         if (route.projectId.empty()) throw ToolError("Choose a listed projectId for " + std::string(name) + ".");
     };
     destinations.commit = verifiedCommit(text(args, "commit", 64, false));
-    if (resume && !destinations.commit.empty())
-        throw ToolError("Commit verification is not supported when resuming a cancelled task; start a new task on its saved destination.");
     if (const auto environments = args.find("environments"); environments != args.end()) {
-        if (!environment.empty() || !project.empty() || !sessionRef.empty() || selectedSession || resume)
+        if (!environment.empty() || !project.empty() || !sessionRef.empty() || selectedSession)
             throw ToolError("Choose either multiple environments or a single destination for this request");
         if (!environments->is_array() || environments->empty()) throw ToolError("Choose one or more names or IDs from task.environments");
         std::set<std::pair<std::string, std::string>> selected;
@@ -270,84 +250,73 @@ StartDestinations TaskRouting::startDestinations(const conversation::Message& me
             const auto name = text(selection, "environment", maxEnvironmentSelectorBytes, true);
             const auto selectedProject = text(selection, "projectId", 1024, selection.contains("projectId"));
             auto route = routeForName(name);
-            if (route.environmentId.empty())
-                throw ToolError(
-                    linked.unavailable.empty()
-                        ? "Choose names or IDs from task.environments"
-                        : "The linked destination is unavailable through its T3 gateway. Check the link and gateway; Flock will not use a different environment.");
+            if (route.environmentId.empty()) throw ToolError(unavailableDestination(linked, name));
             linked.chooseProject(route, selectedProject);
             resolveProject(route, name);
             if (!selected.emplace(route.environmentId, route.projectId).second)
                 throw ToolError("Choose each environment and project only once");
-            if (destinations.primary.environmentId.empty()) destinations.primary = route;
+            if (!selectedProject.empty()) rememberT3Project(bot, route.environmentId, route.projectId);
             destinations.targets.push_back({name, std::move(route)});
         }
-        permissions.secretRedactor(bot).requirePublic({runTargetsJson(destinations.targets), destinations.commit});
+        if (destinations.targets.size() == 1) destinations.targets.front().name.clear();
         return destinations;
     }
     if (!sessionRef.empty() && (!selectedSession || !sessionReadStorage.permitsWorkSession(message, *selectedSession)))
         throw ToolError("The selected T3 Session is unavailable. Search for it again and check its connection.");
     if (selectedSession) {
-        if (!environment.empty() || !project.empty() || resume)
-            throw ToolError("A selected T3 Session fixes the destination. Omit environment, projectId, and resume.");
-        destinations.primary = {selectedSession->target.environmentId, selectedSession->projectId, {}};
-    } else
-        destinations.primary = environment.empty() ? taskRoute(bot, routing, environment) : routeForName(environment);
-    if (destinations.primary.environmentId.empty())
-        throw ToolError(
-            environment.empty()
-                ? "Choose a connected T3 environment to start work. Use task.environments or connect T3 in Settings."
-                : (linked.unavailable.empty()
-                       ? "Unknown environment " + environment + "; use one of task.environments"
-                       : "The linked destination is unavailable through its T3 gateway. Check the link and gateway; Flock will not use a different environment."));
-    linked.chooseProject(destinations.primary, project);
-    const auto& name = environment.empty() ? destinations.primary.environmentId : environment;
-    if (!selectedSession) resolveProject(destinations.primary, name);
-    if (!destinations.commit.empty()) {
-        destinations.targets.push_back({name, destinations.primary});
-        permissions.secretRedactor(bot).requirePublic({runTargetsJson(destinations.targets), destinations.commit});
+        if (!environment.empty() || !project.empty())
+            throw ToolError("A selected T3 Session fixes the destination. Omit environment and projectId.");
+        permissions.secretRedactor(bot).requirePublic(selectedSession->target.threadId);
+        destinations.targets.push_back(
+            {{}, {selectedSession->target.environmentId, selectedSession->projectId, selectedSession->target.gatewayEnvironmentId},
+             selectedSession->target.threadId});
+        return destinations;
     }
+    auto route = environment.empty() ? taskRoute(bot, routing, environment) : routeForName(environment);
+    if (route.environmentId.empty()) throw ToolError(unavailableDestination(linked, environment));
+    linked.chooseProject(route, project);
+    resolveProject(route, environment.empty() ? route.environmentId : environment);
+    if (!project.empty()) rememberT3Project(bot, route.environmentId, route.projectId);
+    destinations.targets.push_back({{}, std::move(route)});
     return destinations;
 }
 
-TaskChange TaskRouting::taskChange(const conversation::Message& message, const Json& args, const TaskData& task,
-                                   const TaskDestinations& linked) {
+RunTarget TaskRouting::newSessionTarget(const conversation::Message& message, const Json& args, const TaskSession* current,
+                                        const TaskDestinations& linked) {
     using conversation_storage::text;
     using conversation_storage::ToolError;
-    using limits::session_prompt::maxDecisionTextBytes;
-    TaskChange change{text(args, "intent", maxDecisionTextBytes, false), text(args, "doneWhen", maxDecisionTextBytes, false), {}};
     const auto environment = text(args, "environment", maxEnvironmentSelectorBytes, false);
     const auto project = text(args, "projectId", 1024, args.contains("projectId"));
-    if (change.intent.empty() && change.doneWhen.empty() && environment.empty() && project.empty())
-        throw ToolError("change_task needs intent, doneWhen, environment, or projectId; use send_to_task for other instructions");
-    if (!environment.empty() || !project.empty()) {
-        change.route = environment.empty()
-                           ? TaskRoute{task.environmentId, task.projectId, task.gatewayEnvironmentId.value_or(task.environmentId)}
-                           : taskRoute(message.bot, message.routing, environment, &task, &linked);
-        if (change.route.environmentId.empty()) throw ToolError("Unknown environment " + environment + "; use one of task.environments");
-        linked.chooseProject(change.route, project);
-        if (project.empty() && (change.route.environmentId != task.environmentId ||
-                                change.route.gatewayEnvironmentId != task.gatewayEnvironmentId.value_or(task.environmentId) ||
-                                change.route.projectId.empty())) {
-            const auto* projects = linked.projects(change.route);
-            if (projects) {
-                change.route.projectId =
-                    selectT3Project(*projects, change.route.projectId, rememberedT3Project(message.bot, change.route.environmentId));
-                if (change.route.projectId.empty())
-                    throw ToolError(projects->empty() ? "Add or unarchive a project in the selected T3 environment."
-                                                      : "Choose a listed projectId for the selected T3 environment.",
-                                    {{"projects", projectChoices(*projects, permissions.secretRedactor(message.bot))}});
-            } else {
-                // A named linked route already contains a project verified through its gateway.
-                if (change.route.projectId.empty())
-                    throw ToolError("Flock couldn’t list projects for the selected destination. Check its T3 connection.");
-                linked.chooseProject(change.route, std::string(change.route.projectId));
-            }
-        }
-        permissions.secretRedactor(message.bot)
-            .requirePublic({change.route.environmentId, change.route.projectId, change.route.gatewayEnvironmentId});
+    RunTarget target;
+    if (current) target = {current->name, {current->environmentId, current->projectId, current->gatewayEnvironmentId}};
+    if (!environment.empty()) {
+        target = {{}, taskRoute(message.bot, message.routing, environment, &linked)};
+        if (target.route.environmentId.empty()) throw ToolError(unavailableDestination(linked, environment));
+    } else if (!current) {
+        target.route = taskRoute(message.bot, message.routing, {});
+        if (target.route.environmentId.empty()) throw ToolError(unavailableDestination(linked, {}));
     }
-    return change;
+    linked.chooseProject(target.route, project);
+    if (target.route.projectId.empty()) {
+        const auto* projects = linked.projects(target.route);
+        target.route.projectId = projects ? selectT3Project(*projects, {}, rememberedT3Project(message.bot, target.route.environmentId))
+                                          : rememberedT3Project(message.bot, target.route.environmentId);
+        if (target.route.projectId.empty())
+            throw ToolError(projects && projects->empty() ? "Add or unarchive a project in the selected T3 environment."
+                                                          : "Choose a listed projectId for the selected T3 environment.",
+                            projects ? Json{{"projects", projectChoices(*projects, permissions.secretRedactor(message.bot))}} : Json::object());
+    }
+    if (!project.empty()) rememberT3Project(message.bot, target.route.environmentId, target.route.projectId);
+    permissions.secretRedactor(message.bot).requirePublic({target.route.environmentId, target.route.projectId, target.route.gatewayEnvironmentId});
+    return target;
+}
+
+Json runTargetJson(const RunTarget& target) {
+    const auto& [environment, project, gateway] = target.route;
+    Json data{{"name", target.name}, {"environmentId", environment}, {"projectId", project}};
+    if (!gateway.empty() && gateway != environment) data["gatewayEnvironmentId"] = gateway;
+    if (!target.threadId.empty()) data["threadId"] = target.threadId;
+    return data;
 }
 
 }

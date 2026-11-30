@@ -123,7 +123,7 @@ bool GitStorage::canReceiveGitWebhook(std::string_view bot, const Json& event) {
                .query(R"SQL(
 SELECT 1 FROM git_pr_watches w JOIN tasks t ON t.id=w.task_id AND t.bot_id=w.bot_id
 WHERE w.host=? AND w.repo=? AND w.pr_number=? AND w.task_id=? AND w.bot_id=?
-AND t.state NOT IN ('completed','cancelled','cancelling')
+AND t.state='open'
 )SQL",
                       {repo.host, repo.repo, event.at("prNumber"), event.at("taskId"), bot})
                .next() &&
@@ -171,12 +171,11 @@ void GitStorage::deliverGitWebhooks() {
     auto rows = database.query(R"SQL(
 WITH matches AS (
  SELECT e.id,e.host,e.event_id,e.repo,e.data,w.pr_number,w.task_id,w.bot_id,w.run,w.url,
-        t.state='deciding' AND coalesce(json_extract(task_event.data,'$.kind'),'')<>'external_check' AS deciding,
+        0 AS deciding,
         json_array_length(e.data,'$.prNumbers')>0 AS explicit_pr,
         count(*) OVER event_watches AS watch_count, min(w.pr_number) OVER event_watches AS first_watch
  FROM git_webhook_events e JOIN git_pr_watches w ON w.host=e.host AND w.repo=e.repo AND e.id>w.event_cursor
  JOIN tasks t ON t.id=w.task_id
- LEFT JOIN events task_event ON task_event.task_id=t.id AND task_event.id=json_extract(t.data,'$.eventId')
  WHERE EXISTS (SELECT 1 FROM json_each(e.data,'$.prNumbers') p WHERE p.value=w.pr_number)
     OR (json_array_length(e.data,'$.prNumbers')=0 AND json_extract(e.data,'$.headSha') IN (
         (SELECT h.head_sha FROM git_pr_heads h
@@ -266,8 +265,17 @@ WHERE json_extract(result,'$.data.id')=?1
             (*location)["url"] = url + "#discussion_r" + std::to_string(commentId);
             *location = scrub.record(std::move(*location));
         }
-        const Json routing{
-            {"environmentId", task.environmentId}, {"projectId", task.projectId}, {"config", task.config}, {"gitEvent", event}};
+        // The notification turn keeps the routing of the request that started the task.
+        Json routing{{"environmentId", ""}, {"projectId", ""}, {"config", Json::object()}};
+        if (task.sourceMessageId) {
+            auto source = database.query("SELECT routing FROM messages WHERE id=?", {*task.sourceMessageId});
+            if (source.next()) {
+                const auto saved = source.json(0);
+                for (const auto key : {"environmentId", "projectId", "config"})
+                    if (saved.contains(key)) routing[key] = saved.at(key);
+            }
+        }
+        routing["gitEvent"] = event;
         const auto message =
             database.writeJournal({.bot = bot, .kind = JournalKind::git_webhook, .time = unixTime(), .task = taskId}, scrub.record(event));
         database.exec(R"SQL(

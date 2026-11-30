@@ -66,16 +66,15 @@ SELECT id FROM messages WHERE bot_id=? AND id IN (
             storage.conversationTurns.finishTurn(storage.conversationMessages.load(id), botPausedMessage, nullptr,
                                                  ConversationReplyRoute::bot_paused);
         auto tasks = storage.database.query(R"SQL(
-SELECT id FROM tasks WHERE bot_id=? AND state NOT IN ('completed','cancelled','cancelling') ORDER BY id
+SELECT id FROM tasks WHERE bot_id=? AND state='open' ORDER BY id
 )SQL",
                                             {bot});
         std::vector<Id> openTasks;
         while (tasks.next()) openTasks.push_back(tasks.number(0));
         for (const auto id : openTasks) {
             auto task = storage.taskRecords.load(id);
-            if (terminal(task) || task.state == TaskState::cancelling) continue;
-            task.cancelledByBotPause = true;
-            storage.taskOperations.requestCancellation(task);
+            storage.taskRecords.cancel(task, "The Bot was paused.");
+            storage.taskRecords.stopRuns(id, std::nullopt, clock());
         }
         storage.policyApprovals.settlePolicyApprovals();
         storage.sessionParticipationStorage.stopPausedBotParticipation(bot);

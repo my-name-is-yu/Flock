@@ -6,25 +6,20 @@
 #include "flock/policy.hpp"
 #include "flock/limits.hpp"
 #include "connector_credentials.hpp"
-#include "journal_task.hpp"
-#include "outbox_storage.hpp"
 #include "store_access.hpp"
-#include "task_storage.hpp"
 #include "flock/types.hpp"
 #include "flock/intake.hpp"
 #include "flock/json.hpp"
 #include "flock/task.hpp"
-#include "flock/wait.hpp"
 #include "t3_credentials.hpp"
 #include "database.hpp"
+#include "conversation_turns.hpp"
+#include "conversation_storage.hpp"
 #include "flock/secrets.hpp"
-#include "wait_storage.hpp"
-#include "task_routing.hpp"
 #include "bot_lifecycle_storage.hpp"
 #include "secret_storage.hpp"
 #include "session_participation_storage.hpp"
 #include "task_records.hpp"
-#include "flock/task_target.hpp"
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -46,11 +41,11 @@ std::string redactConnectionTokens(std::string text) {
     return connector_credentials::redact(redactT3Tokens(std::move(text)), tokenPrefix, "[External MCP token]");
 }
 
-Json currentRun(const TaskData& task) {
-    if (task.state == TaskState::cancelled || task.replanning || task.newSessionRequired) return nullptr;
-    const auto& run = task.activeRun ? task.activeRun : task.lastRun;
-    if (!run || run->environmentId != task.environmentId || run->assignment.revisionId != task.currentRevision) return nullptr;
-    return assignedRunJson(run);
+// The task's latest Session that started a Run.
+const TaskSession* currentSession(const TaskData& task) {
+    for (auto session = task.sessions.rbegin(); session != task.sessions.rend(); ++session)
+        if (!session->threadId.empty()) return &*session;
+    return nullptr;
 }
 }
 
@@ -129,12 +124,18 @@ WHERE c.id=? AND c.token_digest IS NOT NULL AND b.bot_id=?
     }
     if (item.botId != bot) throw Conflict(std::string(botUnavailable));
     item.request = request;
-    item.environmentId = storage.taskRouting.defaultT3Environment(bot, item.environmentId, {});
-    if (item.environmentId.empty()) throw Conflict("Connect T3 or configure a T3 environment for this Bot before submitting tasks");
-    const auto task = storage.taskOperations.submitRequest(item, &actor);
-    storage.database.exec("INSERT INTO external_mcp_receipts VALUES(?,?,?,?)", {connection.id, requestId, fingerprint, task});
+    // The Bot decides how to do the work: the request opens a task and reaches the Bot as a message.
+    TaskData task{.state = TaskState::open, .botId = std::string(bot), .request = request, .requester = actor.id,
+                  .createdAt = unixTime()};
+    storage.taskRecords.insert(task);
+    const auto note = request + "\n\n(Flock opened task " + std::to_string(task.id) +
+                      " for this request from an external MCP client. Do the work with send_to_task and finish it with complete_task.)";
+    task.sourceMessageId = storage.conversationTurns.enqueueConversation(
+        actor, item, conversation::PrincipalSource::trusted, "external-mcp/" + connection.id + "/" + std::string(requestId), note);
+    storage.taskRecords.save(task);
+    storage.database.exec("INSERT INTO external_mcp_receipts VALUES(?,?,?,?)", {connection.id, requestId, fingerprint, task.id});
     tx.commit();
-    return task;
+    return task.id;
 }
 
 ExternalMcp::OwnedTask ExternalMcp::authorizeTask(const ExternalMcpConnection& connection, Id taskId) const {
@@ -164,32 +165,16 @@ Json ExternalMcp::status(const ExternalMcpConnection& connection, Id taskId) con
     const auto publicText = [&](std::string_view text) { return redactConnectionTokens(scrub.text(text)); };
     Json data{{"taskId", taskId},    {"bot", owner.bot},  {"status", taskStateName(task.state)},
               {"question", nullptr}, {"result", nullptr}, {"sessionRun", nullptr}};
-    if (const auto wait = storage.waitStorage.currentWait(taskId)) {
-        data["waitReason"] = waitReasonName(wait->reason());
-        if (task.state == TaskState::waiting && wait->reason() == WaitReason::user_question && storage.waitStorage.waitIsActionable(task)) {
-            auto choices = Json::array();
-            for (const auto& choice : wait->choices()) choices.push_back(publicText(choice));
-            const auto target = TaskTarget::from(task, wait->id);
-            data["question"] = {{"waitId", target.waitId},
-                                {"targetRevision", target.revision},
-                                {"targetGeneration", target.generation},
-                                {"text", publicText(wait->text)},
-                                {"choices", std::move(choices)}};
+    const auto* session = currentSession(task);
+    for (const auto& item : task.sessions)
+        if (task.open() && item.status == TaskSessionStatus::question && item.question) {
+            std::string text;
+            for (const auto& field : item.question->fields) text += (text.empty() ? "" : "\n") + field.prompt;
+            data["question"] = {{"text", publicText(text)}};
         }
-    }
-    Json run;
-    if (task.state == TaskState::completed) {
-        auto row = storage.database.query("SELECT id,data FROM journal WHERE task_id=? AND kind='completed'"
-                                          " ORDER BY id DESC LIMIT 1",
-                                          {taskId});
-        if (row.next()) {
-            const auto completion = decodeCompletion(row.number(0), row.json(1));
-            data["result"] = {{"text", publicText(completion.text)}};
-            if (const auto* source = completion.source()) run = sourceRunJson(*source);
-        }
-    } else
-        run = currentRun(task);
-
+    if (task.state == TaskState::completed) data["result"] = {{"text", publicText(task.report)}};
+    Json run = session ? Json{{"environmentId", session->environmentId}, {"threadId", session->threadId}, {"link", session->link}}
+                       : Json::object();
     const auto environment = field(run, "environmentId");
     const auto thread = field(run, "threadId");
     if (!environment.empty() && !thread.empty() && Policy{store_}.allows(owner.bot, Resource::sessionRead(environment, thread))) {
@@ -202,14 +187,26 @@ Json ExternalMcp::status(const ExternalMcpConnection& connection, Id taskId) con
     return data;
 }
 
-void ExternalMcp::answer(const ExternalMcpConnection& connection, Id taskId, Id waitId, Id revision, Id generation, std::string_view text) {
-    if (text.find('\0') != text.npos) throw Conflict("Invalid task answer");
+void ExternalMcp::answer(const ExternalMcpConnection& connection, Id taskId, std::string_view text) {
+    if (text.find('\0') != text.npos || text.find_first_not_of(" \t\r\n") == text.npos) throw Conflict("Invalid task answer");
     auto& storage = StoreAccess::get(store_);
     std::lock_guard lock(storage.database.mutex);
     Transaction tx(storage.database.db);
     const auto owner = authorizeTask(connection, taskId);
-    storage.taskOperations.operate(owner.actor, {owner.bot, taskId, waitId, revision, generation}, "answer",
-                                   {{"text", redactConnectionTokens(std::string(text))}}, 0, InboxKind::user_question);
+    if (storage.botLifecycle.botPaused(owner.bot)) throw BotPaused{};
+    const auto task = storage.taskRecords.load(taskId);
+    if (!task.open()) throw Conflict("The task already ended");
+    Intake route{owner.bot, {}, {}, {}};
+    if (task.sourceMessageId) {
+        const auto source = storage.conversationMessages.load(*task.sourceMessageId);
+        route.environmentId = field(source.routing, "environmentId");
+        route.projectId = field(source.routing, "projectId");
+        route.config = source.routing.value("config", Json::object());
+    }
+    const auto answer = redactConnectionTokens(storage.secretStorage.sharedRedactor().text(text));
+    storage.conversationTurns.enqueueConversation(owner.actor, route, conversation::PrincipalSource::trusted,
+                                                  "external-mcp/" + connection.id + "/answer/" + actionId(),
+                                                  "(Reply about task " + std::to_string(taskId) + " from the external MCP client.)\n\n" + answer);
     tx.commit();
 }
 }

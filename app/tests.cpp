@@ -7,7 +7,6 @@
 #include "flock/conversation_intake.hpp"
 #include "flock/task_control.hpp"
 #include "flock/task_history.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/task_list.hpp"
 #include "bots.hpp"
 #include "flock/secret_ref.hpp"
@@ -40,9 +39,7 @@
 #include "flock/t3_command.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
-#include "flock/wait.hpp"
 #include "flock/workspace_tools.hpp"
-#include "flock/task_target.hpp"
 
 #include <nlohmann/json.hpp>
 

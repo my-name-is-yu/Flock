@@ -9,33 +9,27 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 32;
+constexpr Id schemaVersion = 33;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
 CREATE TABLE tasks(
-  id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, environment_id TEXT NOT NULL,
-  project_id TEXT NOT NULL, state TEXT NOT NULL, generation INTEGER NOT NULL,
-  request TEXT NOT NULL, source_message_id INTEGER, current_revision INTEGER,
-  replanning INTEGER NOT NULL CHECK(replanning IN (0,1)),
-  pending_environment_id TEXT, pending_project_id TEXT, pending_gateway_environment_id TEXT,
-  pending_pinned INTEGER CHECK(pending_pinned IN (0,1)),
-  active_run TEXT, active_thread_id TEXT, active_run_id TEXT, last_run TEXT,
-  action_id TEXT NOT NULL, trigger_data TEXT,
+  id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('open','completed','cancelled')),
+  request TEXT NOT NULL, done_when TEXT NOT NULL,
+  source_message_id INTEGER, trigger_data TEXT,
   origin_environment_id TEXT, origin_thread_id TEXT, origin_gateway_environment_id TEXT, origin_title TEXT,
-  selected_environment_id TEXT, selected_thread_id TEXT, selected_gateway_environment_id TEXT, selected_project_id TEXT,
-  run_outcome TEXT, external_check_at INTEGER, data TEXT NOT NULL,
-  CHECK(external_check_at IS NULL OR state='external_waiting'));
-CREATE TABLE task_run_destinations(
-  task_id INTEGER NOT NULL REFERENCES tasks(id), position INTEGER NOT NULL,
-  name TEXT NOT NULL, environment_id TEXT NOT NULL, project_id TEXT NOT NULL,
-  action_id TEXT, status TEXT NOT NULL, data TEXT NOT NULL,
-  PRIMARY KEY(task_id,position),
-  CHECK(action_id IS NOT NULL OR status='queued'));
-CREATE INDEX tasks_route ON tasks(environment_id,project_id,id)
-  WHERE state NOT IN ('completed','cancelled');
+  created_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX tasks_bot ON tasks(bot_id,id DESC);
-CREATE INDEX tasks_external_check ON tasks(external_check_at) WHERE external_check_at IS NOT NULL;
+CREATE INDEX tasks_open ON tasks(bot_id,id DESC) WHERE state='open';
+CREATE TABLE task_sessions(
+  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
+  name TEXT NOT NULL, environment_id TEXT NOT NULL, gateway_environment_id TEXT NOT NULL,
+  project_id TEXT NOT NULL, thread_id TEXT NOT NULL, run_id TEXT NOT NULL, link TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('sending','running','question','finished','failed','interrupted','unknown')),
+  data TEXT NOT NULL);
+CREATE INDEX task_sessions_task ON task_sessions(task_id,id);
+CREATE INDEX task_sessions_thread ON task_sessions(environment_id,thread_id) WHERE thread_id<>'';
 CREATE TABLE journal(
   id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id),
   time INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, conversation_bot_id TEXT,
@@ -50,45 +44,17 @@ CREATE TABLE journal(
   CHECK(task_id IS NOT NULL OR conversation_bot_id IS NOT NULL));
 CREATE INDEX journal_task ON journal(task_id,id);
 CREATE UNIQUE INDEX bot_setup_operation ON journal(operation_id) WHERE kind='bot_setup_updated';
-CREATE INDEX journal_wait_anchor ON journal(task_id,wait_id,id)
-  WHERE kind='waiting' AND conversation_bot_id IS NULL;
-CREATE INDEX journal_sent_action ON journal(task_id,action_id,id) WHERE kind='send_started';
-CREATE INDEX journal_report_run ON journal(task_id,run_environment_id,run_thread_id,run_id,revision_id)
-  WHERE kind='report';
 CREATE INDEX journal_report_result ON journal(task_id,run_environment_id,run_thread_id,result_run_id,id)
   WHERE kind='report';
-CREATE TABLE events(
-  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
-  dedupe TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
-  retry_at INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '[]',
-  UNIQUE(task_id,dedupe));
-CREATE TABLE t3_events(
-  environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, item_type TEXT NOT NULL, item_id TEXT NOT NULL,
-  PRIMARY KEY(environment_id,thread_id,item_type,item_id));
 CREATE TABLE bot_t3_projects(
   bot_id TEXT NOT NULL, environment_id TEXT NOT NULL, project_id TEXT NOT NULL,
   PRIMARY KEY(bot_id,environment_id));
-CREATE TABLE waits(
-  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
-  reason TEXT NOT NULL, data TEXT NOT NULL, resolution TEXT);
-CREATE UNIQUE INDEX waits_open ON waits(task_id) WHERE resolution IS NULL;
-CREATE TABLE outbox(
-  id TEXT PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
-  phase TEXT NOT NULL, auth_generation TEXT NOT NULL DEFAULT '', data TEXT NOT NULL,
-  tool TEXT NOT NULL, environment_id TEXT NOT NULL, project_id TEXT NOT NULL, revision_id INTEGER,
-  session_participation_id INTEGER, stop_operation TEXT, instruction TEXT NOT NULL,
-  instruction_deferred INTEGER NOT NULL DEFAULT 0 CHECK(instruction_deferred IN (0,1)),
-  memory_version INTEGER, memory_section TEXT, memory_excerpt_bytes INTEGER,
-  role_hash TEXT, role_section TEXT, role_excerpt_bytes INTEGER,
-  CHECK((memory_version IS NULL)=(memory_section IS NULL) AND (memory_version IS NULL)=(memory_excerpt_bytes IS NULL)),
-  CHECK((role_hash IS NULL)=(role_section IS NULL) AND (role_hash IS NULL)=(role_excerpt_bytes IS NULL)));
-CREATE INDEX outbox_task ON outbox(task_id);
 CREATE TABLE runs(
-  action_id TEXT PRIMARY KEY REFERENCES outbox(id), task_id INTEGER NOT NULL REFERENCES tasks(id),
+  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
+  session_id INTEGER NOT NULL REFERENCES task_sessions(id),
   environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, run_id TEXT NOT NULL, link TEXT NOT NULL,
-  cancelled_before_start INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_before_start IN (0,1)),
   UNIQUE(environment_id,thread_id,run_id));
-CREATE INDEX runs_task ON runs(task_id,action_id);
+CREATE INDEX runs_task ON runs(task_id,id);
 CREATE TABLE session_read_refs(
   ref TEXT PRIMARY KEY, bot TEXT NOT NULL, kind INTEGER NOT NULL,
   environment TEXT NOT NULL, thread TEXT NOT NULL, payload TEXT NOT NULL,
@@ -130,14 +96,6 @@ CREATE TABLE bot_creation_intents(
 CREATE INDEX journal_bot ON journal(conversation_bot_id,id) WHERE conversation_bot_id IS NOT NULL;
 CREATE INDEX journal_task_results ON journal(task_id,id DESC)
   WHERE kind IN ('completed','report','cancelled');
-CREATE INDEX journal_instruction_message ON journal(message_id,task_id,instruction_step)
-  WHERE kind IN ('instruction_accepted','instruction_delivered');
-CREATE INDEX journal_instruction_delivered ON journal(task_id,message_id,instruction_step,revision_id)
-  WHERE kind='instruction_delivered';
-CREATE INDEX conversation_active_tasks ON tasks(bot_id,id DESC)
-  WHERE state NOT IN ('completed','cancelled');
-CREATE INDEX conversation_terminal_tasks ON tasks(bot_id,id DESC)
-  WHERE state IN ('completed','cancelled');
 CREATE TABLE messages(
   id INTEGER PRIMARY KEY REFERENCES journal(id), bot_id TEXT NOT NULL,
   client_message_id TEXT NOT NULL, sequence INTEGER NOT NULL,
@@ -173,19 +131,13 @@ CREATE TABLE session_message_waits(
   bot TEXT NOT NULL, environment TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, title TEXT NOT NULL,
   gateway_environment TEXT NOT NULL DEFAULT '',
   notified INTEGER NOT NULL DEFAULT 0,
-  task_id INTEGER REFERENCES tasks(id), action_id TEXT REFERENCES outbox(id),
+  task_id INTEGER REFERENCES tasks(id), task_session_id INTEGER REFERENCES task_sessions(id),
   delivery TEXT NOT NULL DEFAULT 'started', link TEXT NOT NULL DEFAULT '',
   run_finished INTEGER NOT NULL DEFAULT 0, interrupt_at INTEGER, session_missing INTEGER NOT NULL DEFAULT 0,
   wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
   wake_skipped INTEGER NOT NULL DEFAULT 0 CHECK(wake_skipped IN (0,1)),
   PRIMARY KEY(message_id,environment,thread,run));
-CREATE TABLE task_revisions(
-  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
-  number INTEGER NOT NULL, intent TEXT NOT NULL, done_when TEXT NOT NULL,
-  source_message_id INTEGER REFERENCES messages(id),
-  UNIQUE(task_id,number));
 CREATE INDEX session_message_interrupts_due ON session_message_waits(interrupt_at) WHERE interrupt_at IS NOT NULL;
-CREATE INDEX session_message_missing_targets ON session_message_waits(task_id,action_id) WHERE session_missing=1;
 CREATE TABLE conversation_model_failures(
   attempt_id INTEGER PRIMARY KEY REFERENCES model_attempts(id),
   message_id INTEGER NOT NULL REFERENCES conversation_turns(message_id),
@@ -274,8 +226,7 @@ CREATE UNIQUE INDEX local_machine_open_request
 CREATE TABLE model_attempts(
   id INTEGER PRIMARY KEY, budget_id TEXT NOT NULL,
   purpose TEXT NOT NULL, time INTEGER NOT NULL,
-  message_id INTEGER REFERENCES messages(id), task_id INTEGER REFERENCES tasks(id),
-  event_id INTEGER REFERENCES events(id), usage TEXT);
+  message_id INTEGER REFERENCES messages(id), task_id INTEGER REFERENCES tasks(id), usage TEXT);
 
 CREATE TABLE message_attachments(
  message_id INTEGER NOT NULL REFERENCES messages(id), attachment_id TEXT NOT NULL,
@@ -293,7 +244,7 @@ CREATE TABLE conversation_expansion_cursors(
         FOREIGN KEY(query_message_id,query_step) REFERENCES conversation_steps(message_id,step),
         UNIQUE(bot_id,message_id,byte_offset,redaction_revision,end_message_id,query_message_id,query_step));
 CREATE VIEW compactable_messages AS
-        SELECT j.id,coalesce(j.conversation_bot_id,t.bot_id) bot_id,j.kind,j.task_id,j.data,j.wait_id,
+        SELECT j.id,coalesce(j.conversation_bot_id,t.bot_id) bot_id,j.kind,j.task_id,j.data,
           CASE j.kind
             WHEN 'conversation_message' THEN j.id
             WHEN 'conversation_reply' THEN j.reply_to_message_id
@@ -306,10 +257,7 @@ CREATE VIEW compactable_messages AS
           END text
         FROM journal j LEFT JOIN messages m ON m.id=j.id LEFT JOIN tasks t ON t.id=j.task_id
         WHERE (j.conversation_bot_id IS NOT NULL AND j.kind IN ('conversation_message','conversation_reply'))
-          OR (j.conversation_bot_id IS NULL AND (
-            j.kind IN ('completed','cancelled','report')
-            OR (j.kind='waiting' AND j.wait_reason='user_question')
-            OR (j.kind='user_answer' AND j.user_answer_conversation IS NOT 1)));
+          OR (j.conversation_bot_id IS NULL AND j.kind IN ('completed','cancelled','report'));
 
 CREATE TABLE memory_documents(
   doc_key TEXT PRIMARY KEY, scope_kind TEXT NOT NULL, owner_bot TEXT, doc_id TEXT NOT NULL,
@@ -374,64 +322,20 @@ CREATE TABLE inbox_decisions(
     UNIQUE(bot_id,item_kind,item_id,wait_id));
 CREATE INDEX inbox_decisions_by_bot ON inbox_decisions(bot_id,id);
 
-CREATE VIEW task_before_dispatch AS
-SELECT task.id FROM tasks task
-WHERE task.project_id<>'' AND task.active_run IS NULL AND task.last_run IS NULL
-  AND NOT EXISTS (SELECT 1 FROM task_run_destinations WHERE task_id=task.id)
-  AND NOT EXISTS (SELECT 1 FROM outbox WHERE task_id=task.id AND phase IN ('started','accepted'));
-CREATE VIEW automation_before_dispatch AS
-SELECT task.id FROM tasks task JOIN task_before_dispatch eligible ON eligible.id=task.id
-WHERE task.trigger_data IS NOT NULL;
-CREATE VIEW project_route_queue AS
-WITH candidates AS (
-  SELECT task.id,task.state AS slot_state,task.project_id,task.environment_id,NULL AS action_id
-  FROM tasks task
-  WHERE NOT EXISTS (SELECT 1 FROM task_run_destinations WHERE task_id=task.id)
-    AND task.project_id<>''
-    AND task.state NOT IN ('completed','cancelled','external_waiting')
-    AND NOT (task.state='waiting' AND EXISTS (
-      SELECT 1 FROM task_before_dispatch undispatched
-      JOIN waits wait ON wait.task_id=undispatched.id AND wait.resolution IS NULL
-      WHERE undispatched.id=task.id AND (
-        (wait.reason='user_question' AND task.action_id='') OR
-        (wait.reason='bot_notes_unavailable' AND task.trigger_data IS NOT NULL)
-      )
-    ))
-  UNION ALL
-  SELECT task.id,CASE WHEN outbox.phase IN ('started','accepted') THEN task.state ELSE 'queued' END,
-         route.project_id,route.environment_id,outbox.id
-  FROM tasks task CROSS JOIN task_run_destinations route ON route.task_id=task.id
-  LEFT JOIN outbox ON outbox.task_id=task.id AND outbox.id=route.action_id
-  WHERE task.state NOT IN ('completed','cancelled')
-    AND route.status IN ('queued','running','confirmation_pending')
-)
-SELECT task.id,task.environment_id,task.project_id,task.action_id,
-       ROW_NUMBER() OVER (PARTITION BY task.environment_id,task.project_id ORDER BY task.slot_state='queued', task.id) AS position
-FROM candidates task;
-CREATE VIEW project_route_slots AS
-WITH queue AS (
-  SELECT id,environment_id,project_id,action_id,
-         FIRST_VALUE(id) OVER (PARTITION BY environment_id,project_id ORDER BY position) AS head_id
-  FROM project_route_queue
-)
-SELECT q.id,q.environment_id,q.project_id,q.action_id,
-       CASE WHEN q.id<>q.head_id THEN q.head_id END AS blocker_id
-FROM queue q;
-CREATE VIEW task_project_slots AS
-SELECT id,CASE WHEN count(blocker_id)=count(*) THEN min(blocker_id) END AS blocker_id
-FROM project_route_slots GROUP BY id;
 
 CREATE TABLE session_message_sends(
   action TEXT PRIMARY KEY,
   message_id INTEGER NOT NULL REFERENCES messages(id),
   environment TEXT NOT NULL, thread TEXT NOT NULL, gateway_environment TEXT NOT NULL,
-  instruction TEXT NOT NULL, interrupt_at INTEGER, step INTEGER);
+  instruction TEXT NOT NULL, interrupt_at INTEGER, step INTEGER,
+  tool TEXT NOT NULL DEFAULT 'message_session', project TEXT NOT NULL DEFAULT '',
+  task_session_id INTEGER REFERENCES task_sessions(id));
 CREATE INDEX session_message_sends_by_message ON session_message_sends(message_id);
 CREATE INDEX session_message_sends_due ON session_message_sends(interrupt_at) WHERE interrupt_at IS NOT NULL;
 CREATE TABLE bot_pauses(bot TEXT PRIMARY KEY);
 
 CREATE TRIGGER stop_terminal_pr_watches AFTER UPDATE OF state ON tasks
-WHEN new.state IN ('completed','cancelled','cancelling') AND old.state<>new.state
+WHEN new.state IN ('completed','cancelled') AND old.state<>new.state
 BEGIN
   DELETE FROM git_pr_watches WHERE task_id=new.id;
 END;
@@ -447,7 +351,7 @@ CREATE TABLE external_mcp_allowed_bots(
 );
 CREATE TABLE external_mcp_receipts(
  connection_id TEXT NOT NULL REFERENCES external_mcp_connections(id), request_id TEXT NOT NULL,
- request_digest TEXT NOT NULL, task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
+ request_digest TEXT NOT NULL, message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
  PRIMARY KEY(connection_id,request_id)
 );
 

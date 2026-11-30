@@ -17,7 +17,6 @@ struct sqlite3_stmt;
 namespace flockv0 {
 struct RunRef;
 class Store;
-enum class WaitReason;
 
 enum class JournalKind {
     waiting,
@@ -73,7 +72,7 @@ enum class JournalKind {
 
 struct JournalKeys {
     std::optional<Id> waitId, revisionId;
-    std::optional<WaitReason> waitReason;
+    std::optional<std::string_view> waitReason;
     std::optional<bool> answerInConversation, stopRequested;
     const RunRef* run = nullptr;
     std::optional<std::string_view> environmentId, resultRunId, status, actionId;

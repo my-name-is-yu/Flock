@@ -5,7 +5,6 @@
 #include "views.hpp"
 #include "flock/board_inbox.hpp"
 #include "flock/task_control.hpp"
-#include "flock/task_target.hpp"
 #include "flock/json.hpp"
 #include "flock/person.hpp"
 #include "flock/policy.hpp"

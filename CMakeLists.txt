@@ -106,37 +106,22 @@ add_library(flock_core STATIC
   src/git_webhooks.cpp
   src/identity.cpp
   src/image_headers.cpp
-  src/journal.cpp
   src/journal_conversation.cpp
   src/journal_git.cpp
-  src/journal_task.cpp
   src/local_machine.cpp
   src/markdown.cpp
   src/memory_learnings.cpp
   src/memory_store.cpp
   src/model_calls.cpp
-  src/outbox.cpp
   src/parallel_tools.cpp
   src/participation.cpp
   src/percent_encoding.cpp
   src/policy.cpp
   src/policy_approval.cpp
   src/private_files.cpp
-  src/project_slots.cpp
-  src/run_reports.cpp
   src/runtime.cpp
   src/runtime_lifecycle.cpp
   src/runtime_maintenance.cpp
-  src/runtime_outbox_destinations.cpp
-  src/runtime_outbox_dispatch.cpp
-  src/runtime_run_observer.cpp
-  src/runtime_run_reports.cpp
-  src/runtime_session_prompts.cpp
-  src/runtime_task_decisions.cpp
-  src/runtime_task_questions.cpp
-  src/runtime_task_scheduler.cpp
-  src/runtime_task_turn.cpp
-  src/runtime_task_updates.cpp
   src/schema.cpp
   src/secrets.cpp
   src/session_question.cpp
@@ -149,11 +134,12 @@ add_library(flock_core STATIC
   src/task_context.cpp
   src/task_destinations.cpp
   src/task_interaction.cpp
-  src/task_storage.cpp
+  src/task_records.cpp
+  src/task_sends.cpp
+  src/task_views.cpp
   src/tool_batch.cpp
   src/traffic_recording.cpp
   src/usage_report.cpp
-  src/wait.cpp
 )
 target_include_directories(flock_core PUBLIC include)
 if(TARGET SQLite3::SQLite3)

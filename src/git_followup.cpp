@@ -5,8 +5,6 @@
 #include "conversation_turns.hpp"
 #include "git_storage.hpp"
 #include "conversation_storage.hpp"
-#include "journal.hpp"
-#include "journal_task.hpp"
 #include "flock/git_host.hpp"
 #include "flock/types.hpp"
 #include "flock/intake.hpp"
@@ -23,7 +21,6 @@
 #include "session_participation_storage.hpp"
 #include "journal_storage.hpp"
 #include "task_records.hpp"
-#include "task_events.hpp"
 #include "web_identity_state.hpp"
 
 #include <optional>
@@ -44,7 +41,7 @@ std::optional<GitStorage::GitPrFollowup> GitStorage::gitPrFollowup(const convers
     const auto taskId = event.at("taskId").get<Id>();
     const auto task = taskRecords.load(taskId);
     try {
-        const auto config = intake ? intake(message.bot, {}).config : task.config;
+        const auto config = intake ? intake(message.bot, {}).config : message.routing.value("config", Json::object());
         if (!config.value("fixPullRequests", true)) return std::nullopt;
     } catch (const std::exception&) {
         return std::nullopt;
@@ -113,8 +110,7 @@ SELECT coalesce(max(m.id),0) FROM messages m WHERE m.bot_id=? AND m.person_id=? 
             .next();
     using enum GitPrFollowup::Status;
     return GitPrFollowup{std::move(destination),
-                         {message.bot, "git-pr/" + operation, std::move(requester), anchor, message.id, taskId,
-                          task.currentRevision.value_or(0), task.generation, true},
+                         {message.bot, "git-pr/" + operation, std::move(requester), anchor, message.id, taskId, 0, 0, true},
                          operation,
                          std::move(target),
                          alreadyRequested ? attempted : available};
@@ -154,24 +150,12 @@ Json GitStorage::applyGitTaskDecision(const conversation::Message& message, cons
     using conversation_storage::text;
     using conversation_storage::ToolError;
     if (message.principalSource != conversation::PrincipalSource::gitWebhook) throw ToolError("Use this action on the task's own turn");
-    const auto& event = message.routing.at("gitEvent");
-    auto task = taskRecords.load(event.at("taskId").get<Id>());
-    if (!taskRecords.externalWaitingNote(task)) throw ToolError("The task is no longer waiting for an external event");
-    if (!task.actionId.empty() || task.activeRun || !task.pendingInstructions.empty())
-        throw ToolError("The task still has work to process");
-    const bool replacesCheck = task.state != TaskState::external_waiting;
+    auto task = taskRecords.load(message.routing.at("gitEvent").at("taskId").get<Id>());
+    if (!task.open()) throw ToolError("The task already ended");
+    if (!gitNotificationCanComplete(message)) throw ToolError("This notification does not confirm a pull request closed or merged");
     const auto& args = decision.args;
-    if (decision.tool == "wait_for_event") {
-        if (args.size() != 2 || !args.contains("note") || !args.contains("checkAgainAfterMinutes"))
-            throw ToolError("Provide a waiting note and a re-check time");
-        waitForExternalEvent(task, args, policyApprovals.now());
-        taskRecords.save(task);
-    } else {
-        if (!gitNotificationCanComplete(message)) throw ToolError("This notification does not confirm a pull request closed or merged");
-        if (args.size() != 1) throw ToolError("Provide a report");
-        taskRecords.completeWithReport(task, text(args, "report", limits::session_prompt::maxDecisionTextBytes, true), decision.reason);
-    }
-    if (replacesCheck) TaskEvents(database).consumeEvent(task);
+    if (!args.contains("report")) throw ToolError("Provide a report");
+    taskRecords.complete(task, text(args, "report", limits::session_prompt::maxDecisionTextBytes, true));
     return {{"ok", true}, {"taskId", task.id}, {"effect", taskStateName(task.state)}};
 }
 }

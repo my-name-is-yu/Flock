@@ -1,7 +1,6 @@
 #pragma once
 
 #include "runtime_components.hpp"
-#include "runtime_task_scheduler.hpp"
 #include "flock/types.hpp"
 
 #include <filesystem>
@@ -48,14 +47,12 @@ public:
     void requestStop() { shutdown.request_stop(); }
     std::stop_token stopToken() const { return shutdown.get_token(); }
     void drain();
-    bool isActive(const TaskScheduler::Work& work) const { return tasks.contains(work); }
 
     void collectCompleted();
     void startChannels();
     void wakeSessions();
     void stepSessionWake();
     void startConversations(const std::function<Seconds()>& clock, const std::function<void(Id)>& run);
-    void startTasks(TaskScheduler& scheduler, const std::function<void(const TaskScheduler::Work&)>& step);
 private:
     template <class Key> void collect(std::map<Key, std::future<void>>& workers, std::string_view operation);
     void collect(std::future<void>& worker, std::string_view operation);
@@ -68,7 +65,6 @@ private:
     Maintenance& maintenance;
     std::stop_source shutdown;
     std::map<std::string, std::future<void>> conversations;
-    std::map<TaskScheduler::Work, std::future<void>> tasks;
     std::future<void> channels, sessionWake;
 };
 }

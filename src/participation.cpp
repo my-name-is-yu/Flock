@@ -462,8 +462,8 @@ bool SessionParticipationStorage::inviteSessionBot(const conversation::Message& 
                 auto launch = database.query(R"SQL(
 SELECT m.id,m.bot_id,json_extract(m.routing,'$.sessionInvitationDepth'),
        json_extract(m.routing,'$.sessionOrigin.environmentId'),json_extract(m.routing,'$.sessionOrigin.threadId')
-FROM runs r JOIN tasks t ON t.id=r.task_id JOIN outbox o ON o.id=r.action_id JOIN messages m ON m.id=t.source_message_id
-WHERE t.bot_id=?1 AND r.environment_id=?3 AND r.thread_id=?4 AND o.tool='delegate' AND m.person_id=?2
+FROM runs r JOIN tasks t ON t.id=r.task_id JOIN messages m ON m.id=t.source_message_id
+WHERE t.bot_id=?1 AND r.environment_id=?3 AND r.thread_id=?4 AND m.person_id=?2
 )SQL",
                                              {message.bot, actor.id, target.environmentId, target.threadId});
                 if (!launch.next()) throw Conflict("Invite a Bot into a Session you participate in or launched");
@@ -628,9 +628,6 @@ WHERE id IN stopping AND state<>'removed'
 INSERT OR IGNORE INTO session_queue_cancellations(participation_id,run,stop_id)
 SELECT p.id,w.run,?2 FROM stopping s JOIN session_participations p ON p.id=s.id
 JOIN session_message_waits w ON w.bot=p.bot_id AND w.environment=p.environment_id AND w.thread=p.thread_id
-UNION ALL
-SELECT s.id,r.run_id,?2 FROM stopping s JOIN outbox o ON o.session_participation_id=s.id
-JOIN runs r ON r.action_id=o.id
 )SQL")
                       .c_str(),
                   {id, cutoff});
@@ -673,49 +670,33 @@ WHERE t.status IN ('paused','policy_waiting') AND (
     for (const auto turn : closedTurns)
         conversationTurns.finishTurn(conversationMessages.load(turn), "The T3 Session participation has ended.", nullptr,
                                      ConversationReplyRoute::session_access);
-    // Persist each cancellation intent with the stop. Runtime recovers in-flight launches and
-    // interrupts their own assigned Runs through the ordinary task cancellation path.
+    // Tasks started from the ended Session stop with it, and so do their Runs.
     auto children = database.query((stopCascade + R"SQL(
-SELECT t.id,p.id FROM stopping s JOIN session_participations p ON p.id=s.id
+SELECT DISTINCT t.id FROM stopping s JOIN session_participations p ON p.id=s.id
 JOIN tasks t ON t.bot_id=p.bot_id
 JOIN messages m ON m.id=t.source_message_id AND m.bot_id=p.bot_id AND m.person_id=p.person_id
-WHERE t.origin_environment_id=p.environment_id AND t.origin_thread_id=p.thread_id
-  AND t.state NOT IN ('completed','cancelled','cancelling')
-  AND t.selected_environment_id IS NULL
-  AND NOT (t.active_thread_id IS p.thread_id AND t.environment_id=p.environment_id)
+WHERE t.origin_environment_id=p.environment_id AND t.origin_thread_id=p.thread_id AND t.state='open'
 ORDER BY t.id
 )SQL")
                                        .c_str(),
                                    {id, cutoff});
-    std::vector<std::pair<Id, Id>> cancellations;
-    while (children.next()) cancellations.emplace_back(children.number(0), children.number(1));
-    for (const auto& [taskId, participation] : cancellations) {
+    std::vector<Id> cancellations;
+    while (children.next()) cancellations.push_back(children.number(0));
+    for (const auto taskId : cancellations) {
         auto task = taskRecords.load(taskId);
-        if (!terminal(task) && task.state != TaskState::cancelling) taskOperations.requestCancellation(task, {participation, cutoff});
+        taskRecords.cancel(task, "The T3 Session participation has ended.");
+        taskRecords.stopRuns(taskId, std::nullopt, cutoff);
     }
-    auto selected = database.query((stopCascade + R"SQL(
-SELECT t.id,m.id,p.person_id,p.environment_id,p.thread_id
-FROM stopping s JOIN session_participations p ON p.id=s.id
-JOIN tasks t ON t.bot_id=p.bot_id
-JOIN messages m ON m.id=t.source_message_id
-LEFT JOIN outbox o ON o.id=t.action_id
-WHERE t.selected_environment_id=p.environment_id AND t.selected_thread_id=p.thread_id
-  AND t.state NOT IN ('completed','cancelled','cancelling')
-  AND t.active_run IS NULL AND o.phase IS NOT 'started'
+    // Work the Bot sent into the ended Session is no longer watched.
+    database.exec((stopCascade + R"SQL(
+UPDATE task_sessions SET status='interrupted' WHERE status IN ('sending','running','question') AND id IN (
+ SELECT x.id FROM stopping s JOIN session_participations p ON p.id=s.id
+ JOIN tasks t ON t.bot_id=p.bot_id AND t.state='open'
+ JOIN task_sessions x ON x.task_id=t.id AND x.environment_id=p.environment_id AND x.thread_id=p.thread_id
+)
 )SQL")
-                                       .c_str(),
-                                   {id, cutoff});
-    std::vector<Id> unassigned;
-    while (selected.next()) {
-        const auto source = conversationMessages.load(selected.number(1));
-        if (source.admittedActor.id == selected.string(2) ||
-            sessionReadStorage.connectedSessionAccess(source, {selected.string(3), selected.string(4)}))
-            unassigned.push_back(selected.number(0));
-    }
-    for (const auto taskId : unassigned) {
-        auto task = taskRecords.load(taskId);
-        taskOperations.requestCancellation(task);
-    }
+                      .c_str(),
+                  {id, cutoff});
     auto approvals = database.query((stopCascade + R"SQL(
 UPDATE policy_approvals SET status='stale' WHERE status IN ('pending','approved') AND turn<>0
  AND action IN ('t3.send','session.read') AND EXISTS (
@@ -785,25 +766,13 @@ UPDATE session_message_waits SET notified=1,run_finished=1,interrupt_at=NULL
 WHERE bot=(SELECT bot_id FROM session_participations WHERE id=?) AND environment=? AND thread=? AND run=?
 )SQL",
                               {item.participant, item.target.environmentId, item.target.threadId, item.run});
-                auto run = database.query(R"SQL(
-SELECT r.task_id FROM runs r JOIN outbox o ON o.id=r.action_id
-WHERE r.environment_id=? AND r.thread_id=? AND r.run_id=?
- AND o.session_participation_id=?
+                // Queue cancellation confirms this Run never started.
+                database.exec(R"SQL(
+UPDATE task_sessions SET status='interrupted' WHERE status IN ('sending','running','question') AND id IN (
+ SELECT r.session_id FROM runs r JOIN tasks t ON t.id=r.task_id AND t.state='open'
+ WHERE r.environment_id=? AND r.thread_id=? AND r.run_id=?)
 )SQL",
-                                          {item.target.environmentId, item.target.threadId, item.run, item.participant});
-                if (run.next()) {
-                    auto task = taskRecords.load(run.number(0));
-                    const auto& active = task.activeRun;
-                    if (!terminal(task) && active && active->ref.runId == item.run && active->ref.threadId == item.target.threadId &&
-                        active->environmentId == item.target.environmentId) {
-                        // Queue cancellation confirms this Run never started.
-                        task.activeRun.reset();
-                        if (task.state == TaskState::cancelling)
-                            taskRecords.save(task);
-                        else
-                            taskOperations.requestCancellation(task);
-                    }
-                }
+                              {item.target.environmentId, item.target.threadId, item.run});
             }
             break;
         }

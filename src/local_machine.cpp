@@ -5,7 +5,7 @@
 #include "flock/channels.hpp"
 #include "database.hpp"
 #include "local_machine_storage.hpp"
-#include "task_storage.hpp"
+#include "task_records.hpp"
 #include "flock/types.hpp"
 #include "flock/person.hpp"
 #include "flock/json.hpp"
@@ -181,10 +181,9 @@ SELECT t.id,r.environment_id FROM runs r JOIN tasks t ON t.id=r.task_id
 LEFT JOIN channel_tasks c ON c.task_id=t.id
 WHERE t.bot_id=? AND r.thread_id=? AND r.run_id=?
 AND (?='' OR c.scope_key=?)
-AND t.state IN ('running','waiting')
-AND t.active_thread_id=r.thread_id
-AND t.active_run_id=r.run_id
-AND t.environment_id=r.environment_id LIMIT 2
+AND t.state='open'
+AND EXISTS (SELECT 1 FROM task_sessions s WHERE s.id=r.session_id AND s.run_id=r.run_id
+            AND s.status IN ('sending','running','question')) LIMIT 2
 )SQL",
                                   {bot, thread, run, scope, scope});
     if (!session.next()) throw Conflict("This Bot does not own that active Session");
@@ -237,10 +236,9 @@ JOIN local_machine_connections c ON c.task_id=t.id AND c.bot_id=t.bot_id
 AND c.environment_id=r.environment_id AND c.thread_id=r.thread_id
 WHERE r.environment_id=? AND r.thread_id=? AND r.run_id=?
 AND c.machine_id=? AND c.machine_owner=? AND c.status='approved'
-AND t.state IN ('running','waiting')
-AND t.active_thread_id=r.thread_id
-AND t.active_run_id=r.run_id
-AND t.environment_id=r.environment_id
+AND t.state='open'
+AND EXISTS (SELECT 1 FROM task_sessions s WHERE s.id=r.session_id AND s.run_id=r.run_id
+            AND s.status IN ('sending','running','question'))
 )SQL",
                                      {environment, authenticatedRun.threadId, authenticatedRun.runId, machineId, owner});
     if (!connection.next() || !permitsLocalMachineOwner(owner, connection.string(0)))
@@ -277,19 +275,20 @@ FROM local_machine_connections ORDER BY id DESC
 void LocalMachineStorage::decideLocalConnection(const Person& actor, Id id, bool approve) {
     std::lock_guard lock(database.mutex);
     Transaction tx(database.db);
-    static const auto sql = "SELECT c.bot_id,c.machine_id,c.machine_owner,c.status,c.thread_id,c.environment_id," + taskProjection() +
-                            " FROM local_machine_connections c JOIN tasks t ON t.id=c.task_id WHERE c.id=?";
-    auto row = database.query(sql.c_str(), {id});
+    auto row = database.query("SELECT c.bot_id,c.machine_id,c.machine_owner,c.status,c.thread_id,c.environment_id,c.task_id"
+                              " FROM local_machine_connections c JOIN tasks t ON t.id=c.task_id WHERE c.id=?",
+                              {id});
     if (!row.next() || row.string(2) != actor.id || !permissions.allows(actor, Action::bot_decide, row.string(0)))
         throw ChannelAccessDenied("Only the machine owner can review this connection");
     if (row.string(3) != "pending") throw Conflict("Local connection is no longer pending");
     if (approve) {
         const auto machine = localMachines.find(row.string(1));
-        const auto task = taskRecords.readTask(row, 6);
-        const auto& active = task.activeRun;
-        if (machine == localMachines.end() || machine->second->owner() != actor.id ||
-            (task.state != TaskState::running && task.state != TaskState::waiting) || !active || active->ref.threadId != row.string(4) ||
-            active->ref.runId.empty() || task.environmentId != row.string(5))
+        const auto task = taskRecords.load(row.number(6));
+        const bool sessionActive = std::ranges::any_of(task.sessions, [&](const TaskSession& session) {
+            return session.active() && !session.runId.empty() && session.threadId == row.string(4) &&
+                   session.environmentId == row.string(5);
+        });
+        if (machine == localMachines.end() || machine->second->owner() != actor.id || !task.open() || !sessionActive)
             throw Conflict("Session or machine is no longer active");
     }
     database.exec("UPDATE local_machine_connections SET status=?,decided_by=?,decided_at=? WHERE id=?",

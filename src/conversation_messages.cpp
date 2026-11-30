@@ -26,28 +26,8 @@ LEFT JOIN channel_messages c ON c.message_id=m.id WHERE m.id=?
                     row.string(3),
                     row.json(4),
                     {row.string(5), row.number(6) != 0},
-                    static_cast<PrincipalSource>(row.number(7)),
-                    std::nullopt};
+                    static_cast<PrincipalSource>(row.number(7))};
     message.botOrigin = botOrigin(message);
-    if (!message.replyTo || message.replyTo >= id) return message;
-    auto anchor = database.query(R"SQL(
-SELECT q.id,q.task_id FROM journal target
-LEFT JOIN conversation_turns turn ON turn.reply_id=target.id
-LEFT JOIN messages original ON original.id=turn.message_id
-LEFT JOIN channel_messages source ON source.message_id=original.id
-JOIN journal q ON q.id=CASE
-  WHEN target.kind='waiting' THEN target.id
-  WHEN target.kind='conversation_reply' AND original.bot_id=? AND (?='' OR source.scope_key=?)
-    THEN target.task_question_message_id
-END
-JOIN tasks t ON t.id=q.task_id
-LEFT JOIN channel_tasks c ON c.task_id=t.id
-WHERE target.id=? AND q.id<=target.id AND q.kind='waiting' AND q.wait_reason='user_question'
-  AND t.bot_id=? AND (?='' OR c.scope_key=?)
-)SQL",
-                                 {message.bot, message.channelScope, message.channelScope, message.replyTo, message.bot,
-                                  message.channelScope, message.channelScope});
-    if (anchor.next()) message.question = conversation::QuestionAnchor{anchor.number(0), anchor.number(1)};
     return message;
 }
 

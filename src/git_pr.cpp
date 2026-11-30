@@ -39,6 +39,14 @@ bool terminalPrOperation(std::string_view status) {
 }
 }
 
+namespace {
+RunRef taskGitRun(const TaskData& task) {
+    for (auto session = task.sessions.rbegin(); session != task.sessions.rend(); ++session)
+        if (!session->runId.empty()) return {session->threadId, session->runId, session->link, session->gatewayEnvironmentId};
+    return {};
+}
+}
+
 bool GitStorage::gitPrWatchUnavailable(const GitRepository& repo, Id pr, Id task) const {
     return gitPrMutationsInFlight.contains({repo.host, repo.repo, pr}) ||
            database
@@ -50,7 +58,7 @@ GitStorage::GitWatchResult GitStorage::watchGitPr(const TaskData& task, const Js
                                                   Id pr, std::string_view url, std::string_view headSha) {
     using enum GitWatchResult;
     if (gitPrWatchUnavailable(repo, pr, task.id)) return unavailable;
-    if (terminal(task) || task.state == TaskState::cancelling) return taskEnded;
+    if (!task.open()) return taskEnded;
     const auto priorObservation = database
                                       .query(R"SQL(
 SELECT 1 FROM git_pr_watches WHERE (host,repo,pr_number)=(?1,?2,?3)
@@ -228,10 +236,9 @@ Json GitStorage::associateGitPr(GitHost& host, const GitContext& context, const 
             (head != base && !permissions.allows(context.botId, Action::repository_read, head.resource())))
             throw Conflict("Repository access denied");
         const auto task = taskRecords.load(context.taskId);
-        const auto& run = task.activeRun ? task.activeRun : task.lastRun;
-        if (task.botId != context.botId || !run || run->ref != context.run || run->assignment.revisionId != task.currentRevision)
+        if (task.botId != context.botId || context.run.runId.empty() || taskGitRun(task) != context.run)
             throw Conflict("The task's Session changed before the PR could be associated");
-        if (terminal(task) || task.state == TaskState::cancelling) throw Conflict("The task already ended");
+        if (!task.open()) throw Conflict("The task already ended");
         if (gitPrWatchUnavailable(base, number, task.id)) throw Conflict("The PR already belongs to another task");
         auto watch =
             database.query("SELECT task_id,url FROM git_pr_watches WHERE (host,repo,pr_number)=(?,?,?)", {base.host, base.repo, number});
@@ -268,10 +275,9 @@ SELECT 1 FROM git_pr_operations WHERE host=? AND base_repo=? AND base_ref=? AND 
         (head != base && !permissions.allows(context.botId, Action::repository_read, head.resource())))
         throw Conflict("Repository access denied");
     const auto task = taskRecords.load(context.taskId);
-    const auto& run = task.activeRun ? task.activeRun : task.lastRun;
-    if (task.botId != context.botId || !run || run->ref != context.run || run->assignment.revisionId != task.currentRevision)
+    if (task.botId != context.botId || context.run.runId.empty() || taskGitRun(task) != context.run)
         throw Conflict("The task's Session changed before the PR could be associated");
-    if (terminal(task) || task.state == TaskState::cancelling) throw Conflict("The task already ended");
+    if (!task.open()) throw Conflict("The task already ended");
     if (gitPrWatchUnavailable(base, number, task.id)) throw Conflict("The PR already belongs to another task");
     auto operation = database.query(R"SQL(
 SELECT 1 FROM git_pr_operations WHERE host=? AND base_repo=? AND base_ref=? AND head_repo=? AND head_ref=?

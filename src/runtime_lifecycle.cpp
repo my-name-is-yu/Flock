@@ -3,7 +3,6 @@
 #include "policy_approvals.hpp"
 #include "flock/participation.hpp"
 #include "runtime_maintenance.hpp"
-#include "runtime_task_turn.hpp"
 #include "flock/types.hpp"
 #include "conversation_turns.hpp"
 #include "session_message_storage.hpp"
@@ -50,7 +49,6 @@ runtime::DatabaseLock::~DatabaseLock() {
 void runtime::Workers::drain() {
     requestStop();
     conversations.clear();
-    tasks.clear();
     if (channels.valid()) channels.wait();
     if (sessionWake.valid()) sessionWake.wait();
 }
@@ -73,7 +71,6 @@ void runtime::Workers::collect(std::future<void>& worker, std::string_view opera
 
 void runtime::Workers::collectCompleted() {
     collect(conversations, "conversation worker");
-    collect(tasks, "task worker");
     collect(channels, "channel worker");
 }
 
@@ -102,8 +99,4 @@ void runtime::Workers::startConversations(const std::function<Seconds()>& clock,
     }
 }
 
-void runtime::Workers::startTasks(TaskScheduler& scheduler, const std::function<void(const TaskScheduler::Work&)>& step) {
-    for (const auto& work : scheduler.nextBatch(batchLimit - tasks.size(), [this](const auto& job) { return isActive(job); }))
-        tasks.emplace(work, std::async(std::launch::async, step, work));
-}
 }
