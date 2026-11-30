@@ -129,7 +129,6 @@ Json sessionToolDefinitions() {
 
 Json externalToolDefinitions() {
     const Json id{{"type", "integer"}, {"minimum", 1}};
-    const Json version{{"type", "integer"}, {"minimum", 0}};
     const auto schema = [](Json properties, Json required) -> Json {
         return {
             {"type", "object"}, {"additionalProperties", false}, {"properties", std::move(properties)}, {"required", std::move(required)}};
@@ -149,14 +148,8 @@ Json externalToolDefinitions() {
           {"annotations", {{"readOnlyHint", true}}},
           {"inputSchema", schema({{"taskId", id}}, {"taskId"})}},
          {{"name", answerTool},
-          {"description", "Answer the pending question from flock_get_task. Copy its waitId, targetRevision and "
-                          "targetGeneration. Refresh the task if the question changed or has already been answered."},
-          {"inputSchema", schema({{"taskId", id},
-                                  {"waitId", id},
-                                  {"targetRevision", version},
-                                  {"targetGeneration", version},
-                                  {"text", byteLimitedString(limits::messages::maxWaitAnswerBytes)}},
-                                 {"taskId", "waitId", "targetRevision", "targetGeneration", "text"})}}});
+          {"description", "Reply to the Bot about one of your tasks, such as an answer to its question from flock_get_task."},
+          {"inputSchema", schema({{"taskId", id}, {"text", byteLimitedString(limits::messages::maxWaitAnswerBytes)}}, {"taskId", "text"})}}});
 }
 
 Json callExternalTool(const WebCallbacks& callbacks, ExternalMcp& external, const ExternalMcpConnection& connection, const Json& tool,
@@ -177,10 +170,8 @@ Json callExternalTool(const WebCallbacks& callbacks, ExternalMcp& external, cons
         return structuredResult(data);
     }
     if (tool == answerTool) {
-        if (arguments.size() != 5) throw InvalidToolArguments{};
-        external.answer(connection, taskInteger(arguments, "taskId", 1), taskInteger(arguments, "waitId", 1),
-                        taskInteger(arguments, "targetRevision", 0), taskInteger(arguments, "targetGeneration", 0),
-                        requestText(arguments, "text", limits::messages::maxWaitAnswerBytes));
+        if (arguments.size() != 2) throw InvalidToolArguments{};
+        external.answer(connection, taskInteger(arguments, "taskId", 1), requestText(arguments, "text", limits::messages::maxWaitAnswerBytes));
         return structuredResult({{"accepted", true}});
     }
     return nullptr;

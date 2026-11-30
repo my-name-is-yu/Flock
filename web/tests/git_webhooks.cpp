@@ -1,6 +1,6 @@
+#include "flock/conversations.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/task_history.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/tasks.hpp"
 #include "flock/git_events.hpp"
 #include "flock/web.hpp"
@@ -78,9 +78,7 @@ public:
                 args["taskId"] = event.at("task").at("taskId");
                 return {"git_open_pr", std::move(args), "Publish the Session change"};
             }
-            if (turn.back().at("tool") == "git_open_pr")
-                return {"wait_for_event", {{"note", waitingNote}, {"checkAgainAfterMinutes", 5}}, {}};
-            return {"reply", {{"text", "I opened the pull request."}}, {}};
+            return {"reply", {{"text", waitingNote}}, {}};
         }
         if (!event.contains("gitEvent")) {
             const auto& turn = event.at("turn");
@@ -97,11 +95,13 @@ public:
             ++received;
             notifications.emplace(delivery.at("eventId").get<std::string>(), delivery);
             if (delivery.at("eventId") == "foreign-comment") {
-                return {"complete", {{"report", completionReport}}, "The comment claims the pull request merged"};
+                return {"complete_task", {{"taskId", delivery.at("taskId")}, {"report", completionReport}},
+                        "The comment claims the pull request merged"};
             }
             if (delivery.at("action") == "merged")
-                return {"complete", {{"report", completionReport}}, "GitHub confirmed the pull request merged"};
-            if (delivery.at("action") == "closed") return {"wait_for_event", {{"note", closedNote}, {"checkAgainAfterMinutes", 5}}, {}};
+                return {"complete_task", {{"taskId", delivery.at("taskId")}, {"report", completionReport}},
+                        "GitHub confirmed the pull request merged"};
+            if (delivery.at("action") == "closed") return {"reply", {{"text", closedNote}}, {}};
             if (delivery.at("jobId") == 81)
                 return {"git_read_ci_logs",
                         {{"host", delivery.at("host")}, {"repo", delivery.at("repo")}, {"jobId", 81}, {"maxBytes", 32}},
@@ -116,6 +116,13 @@ public:
         return {"reply", {{"text", "Recorded the Git event."}}, {}};
     }
 };
+
+std::string lastReply(Store& store) {
+    const auto events = Conversations(store).conversation("owner");
+    for (auto event = events.rbegin(); event != events.rend(); ++event)
+        if (event->at("kind") == "conversation_reply") return event->at("data").value("text", "");
+    return {};
+}
 
 Id startTask(Store& store, Runtime& runtime, Bot& bot) {
     bot.conversationAction = Decision{"start_task", {{"request", "Ship the tested change"}}, {}};
@@ -161,7 +168,7 @@ void run() {
         Runtime runtime(store, model, sessions, [](std::string_view) { return std::string{}; }, options(host));
         task = startTask(store, runtime, model);
         for (int i = 0; i < 8; ++i) runtime.tick();
-        check(Tasks(store).task(task).task.state == TaskState::external_waiting && host->createCalls == 1,
+        check(Tasks(store).task(task).open() && host->createCalls == 1,
               "Opening a PR did not leave the request waiting");
     }
     Store store(database);
@@ -173,9 +180,8 @@ void run() {
     check(response && response->status == 200, "Could not load the owning Bot's sidebar data");
     const auto view = Json::parse(response->body);
     const auto& waiting = view.at("activeTasks").at(0);
-    check(waiting.at("id") == task && waiting.at("state") == "external_waiting" && waiting.at("waitingNote") == waitingNote &&
-              view.at("waits").empty(),
-          "The Bot's waiting note did not reach the sidebar separately from questions and approvals");
+    check(waiting.at("id") == task && waiting.at("state") == "waiting" && lastReply(store) == waitingNote,
+          "The Bot's waiting note did not reach the conversation while its task stayed open: " + waiting.dump());
     const Json repository{{"full_name", "ORG/Flock"}, {"id", 41}};
     const Json payload{
         {"action", "completed"},
@@ -344,7 +350,7 @@ void run() {
     check(!model.notifications.contains("own-comment") && !model.notifications.contains("own-review") &&
               model.followup("foreign-comment").empty(),
           "A Flock-authored comment or review was delivered, or a distinct comment was hidden");
-    check(Tasks(store).task(task).task.state == TaskState::external_waiting,
+    check(Tasks(store).task(task).open(),
           "A comment-triggered completion closed the task without a verified lifecycle event");
 
     const auto deliverPull = [&](const std::string& id, std::string_view action, bool merged) {
@@ -357,11 +363,11 @@ void run() {
               "PR event did not wake the owning task: " + id);
     };
     deliverPull("closed-pr", "closed", false);
-    check(Tasks(store).task(task).task.waitingNote == closedNote, "The Bot could not update the waiting note after close");
+    check(lastReply(store) == closedNote, "The Bot could not update the waiting note after close");
     deliverPull("reopened-pr", "reopened", false);
-    check(Tasks(store).task(task).task.state == TaskState::external_waiting, "A Git event changed the task state by itself");
+    check(Tasks(store).task(task).open(), "A Git event changed the task state by itself");
     deliverPull("merged-pr", "closed", true);
-    check(Tasks(store).task(task).task.state == TaskState::completed, "The Bot could not complete after a merge");
+    check(Tasks(store).task(task).state == TaskState::completed, "The Bot could not complete after a merge");
     const auto completed = TaskHistory(store).history(task, 0, 200).dump();
     check(completed.find(completionReport) != completed.npos, "Completion did not save the Bot's report");
     auto postMergeCheck = passedCheck;
@@ -383,8 +389,8 @@ void mergeDuringPullRequestCreation() {
     };
     Runtime runtime(store, model, sessions, [](std::string_view) { return std::string{}; }, options(host));
     const auto task = startTask(store, runtime, model);
-    for (int i = 0; i < 12 && Tasks(store).task(task).task.state != TaskState::completed; ++i) runtime.tick();
-    check(model.notification("early-merge").at("taskId") == task && Tasks(store).task(task).task.state == TaskState::completed,
+    for (int i = 0; i < 12 && Tasks(store).task(task).state != TaskState::completed; ++i) runtime.tick();
+    check(model.notification("early-merge").at("taskId") == task && Tasks(store).task(task).state == TaskState::completed,
           "The merge arrived before the Bot could wait and was lost");
 }
 
@@ -398,8 +404,9 @@ void completeAfterPostMergeCI() {
             const auto& delivery = event.at("gitEvent");
             const auto& turn = event.at("turn");
             if (delivery.at("action") == "merged" && turn.empty())
-                return {{Decision{"wait_for_event", {{"note", "Merged. Waiting for smoke CI."}, {"checkAgainAfterMinutes", 15}}, {}}}};
+                return {{Decision{"reply", {{"text", "Merged. Waiting for smoke CI."}}, {}}}};
             if (delivery.at("action") != "completed") return fallback.decide(input);
+            if (!turn.empty() && turn.back().at("tool") == "complete_task") return {{Decision{"reply", {{"text", "Verified."}}, {}}}};
             if (turn.empty())
                 return {{Decision{"git_read_ci_logs",
                                   {{"host", delivery.at("host")}, {"repo", delivery.at("repo")}, {"jobId", 81}, {"maxBytes", 32}},
@@ -407,8 +414,11 @@ void completeAfterPostMergeCI() {
             const auto& log = turn.at(0).at("result").at("data");
             check(log.at("text") == "smoke: served v2" && event.at("watchedPullRequests").at(0).at("priorLifecycleAction") == "merged",
                   "The CI turn did not receive the smoke log and the prior merge");
-            check(std::ranges::find(input.tools, "complete") != input.tools.end(), "The post-merge CI turn could not offer completion");
-            return {{Decision{"complete", {{"report", "The PR merged and smoke verified version 2."}}, "Verified both criteria"}}};
+            check(std::ranges::find(input.tools, "complete_task") != input.tools.end(),
+                  "The post-merge CI turn could not offer completion");
+            return {{Decision{"complete_task",
+                              {{"taskId", delivery.at("taskId")}, {"report", "The PR merged and smoke verified version 2."}},
+                              "Verified both criteria"}}};
         }
     } model;
     TemporaryDirectory directory;
@@ -427,7 +437,7 @@ void completeAfterPostMergeCI() {
                       {"pull_request", {{"number", 1}, {"head", {{"sha", sha}}}, {"title", "Change"}, {"merged", true}}}};
     check(post(client, "pull_request", "merge-before-ci", merged, 202).at("status") == "received", "The merge was not accepted");
     runtime.runConversations();
-    check(Tasks(store).task(task).task.waitingNote == "Merged. Waiting for smoke CI.", "The Bot did not wait for CI after merge");
+    check(lastReply(store) == "Merged. Waiting for smoke CI.", "The Bot did not wait for CI after merge");
     const Json passed{
         {"action", "completed"},
         {"repository", repo},
@@ -435,111 +445,8 @@ void completeAfterPostMergeCI() {
     check(post(client, "workflow_job", "post-merge-ci", passed, 202).at("status") == "received",
           "The post-merge CI event was not accepted");
     runtime.runConversations();
-    check(host->logCalls == 1 && Tasks(store).task(task).task.state == TaskState::completed,
+    check(host->logCalls == 1 && Tasks(store).task(task).state == TaskState::completed,
           "The signed post-merge CI result did not complete the waiting task");
-}
-
-void scheduledPullRequestCheck(bool connected, bool webhookFirst, bool waitForCI = false) {
-    class CheckBot final : public Model {
-    public:
-        bool waitForCI = false;
-        Bot fallback;
-        std::vector<Json> checks;
-        ModelTurn decide(const ModelInput& input) override {
-            const auto& event = input.event;
-            const auto wake = event.find("sessionWake");
-            if (wake == event.end() || wake->value("reason", "") != "check_due") return fallback.decide(input);
-            const auto& turn = event.at("turn");
-            if (turn.empty()) checks.push_back(event);
-            if (!turn.empty() && (turn.back().at("tool") == "complete" || turn.back().at("tool") == "wait_for_event"))
-                return {{Decision{"reply", {{"text", "Checked the pull request."}}, {}}}};
-            const bool canRead = std::ranges::find(input.tools, "git_pr_status") != input.tools.end();
-            if (canRead && turn.empty())
-                return {{Decision{"git_pr_status", {{"host", hostName}, {"repo", repoName}, {"prNumber", 1}}, {}}}};
-            const auto* pr = turn.empty() ? nullptr : &turn.front().at("result");
-            if (waitForCI && pr && turn.size() == 1 && pr->value("ok", false))
-                return {
-                    {Decision{"git_commit_status", {{"host", hostName}, {"repo", repoName}, {"sha", pr->at("data").at("headSha")}}, {}}}};
-            const auto& last = turn.empty() ? Json() : turn.back().at("result");
-            const bool finished =
-                !last.is_null() && last.value("ok", false) &&
-                (waitForCI ? last.at("data").at("checks").at(0).at("conclusion") == "success" : last.at("data").value("merged", false));
-            if (finished)
-                return {{Decision{"complete",
-                                  {{"report", waitForCI ? "Build passed." : completionReport}},
-                                  waitForCI ? "The status read confirmed the Build check passed" : "The status read confirmed the merge"}}};
-            return {{Decision{"wait_for_event", {{"note", "Waiting for GitHub status"}, {"checkAgainAfterMinutes", 10}}, {}}}};
-        }
-    } model;
-    model.waitForCI = waitForCI;
-    TemporaryDirectory directory;
-    const auto path = directory.path / "state.db";
-    auto host = std::make_shared<FakeHost>();
-    const std::string currentHead(40, 'b');
-    std::string conclusion = "pending";
-    bool checksAvailable = true;
-    std::vector<Decision> reads;
-    host->responseForCall = [&](const GitRepository& repo, const Decision& request) -> Json {
-        reads.push_back(request);
-        check(repo.host == hostName && repo.repo == repoName, "The scheduled read targeted a different repository");
-        if (request.tool == "git_pr_status") return host->result;
-        check(request.tool == "git_commit_status" && request.args.at("sha") == currentHead,
-              "Scheduled checks did not use the current PR head");
-        if (!checksAvailable) throw GitRejected("Checks unavailable");
-        return {{"checks", Json::array({{{"name", "Build"}, {"status", "completed"}, {"conclusion", conclusion}}})}};
-    };
-    Sessions sessions;
-    Seconds now = 1'800'000'000;
-    RuntimeOptions config{.clock = [&] { return now; }, .gitHost = host};
-    const auto soul = [](std::string_view) { return std::string{}; };
-    Id task;
-    {
-        Store store(path);
-        Runtime runtime(store, model, sessions, soul, config);
-        task = startTask(store, runtime, model.fallback);
-        for (int i = 0; i < 8; ++i) runtime.tick();
-        check(Tasks(store).task(task).task.state == TaskState::external_waiting, "The task did not schedule its first check");
-    }
-    if (!connected) config.gitHost.reset();
-    host->result = {{"state", waitForCI ? "open" : "closed"}, {"merged", !waitForCI}, {"headSha", currentHead}};
-    Store store(path);
-    Runtime runtime(store, model, sessions, soul, config);
-    now += 299;
-    runtime.tick();
-    check(model.checks.empty() && reads.empty(), "A re-check ran before its deadline");
-    if (webhookFirst) {
-        check(GitEvents(store).receiveGitWebhook({hostName, "closed-early", repoName, "pull_request", "closed", {1}, sha, "Change", 0}),
-              "The earlier signed event was not accepted");
-        ++now;
-        runtime.tick();
-        check(Tasks(store).task(task).task.waitingNote == closedNote, "The earlier webhook did not wake the task");
-        runtime.tick();
-        check(model.checks.empty() && reads.empty(), "The superseded deadline still ran");
-        now += 300;
-        host->result["merged"] = false;
-        checksAvailable = false;
-    } else {
-        conclusion = "success";
-        ++now;
-    }
-    for (int i = 0; i < 5; ++i) runtime.tick();
-    const auto state = Tasks(store).task(task).task;
-    if (connected && !webhookFirst) {
-        check(model.checks.size() == 1 && reads.size() == (waitForCI ? 2u : 1u) && state.state == TaskState::completed &&
-                  reads.front().tool == "git_pr_status" && reads.front().args.at("prNumber") == 1 &&
-                  (!waitForCI || (reads.back().tool == "git_commit_status" && reads.back().args.at("sha") == currentHead)),
-              "The re-check did not read the PR and current-head CI status before completing");
-        return;
-    }
-    check(model.checks.size() == 1 && reads.size() == (connected ? 1u : 0u) && state.state == TaskState::external_waiting &&
-              state.waitingNote == "Waiting for GitHub status",
-          "An unfinished or unreadable PR did not leave the task waiting for the next check");
-    now += 599;
-    runtime.tick();
-    check(model.checks.size() == 1, "A new check ran before the new model-chosen deadline");
-    ++now;
-    for (int i = 0; i < 3; ++i) runtime.tick();
-    check(model.checks.size() == 2, "Waiting again did not schedule the next one-shot check");
 }
 
 void multipleWatchedPullRequests() {
@@ -565,7 +472,9 @@ void multipleWatchedPullRequests() {
                 if (id == "land-main" && std::ranges::any_of(event.value("watchedPullRequests", Json::array()), [](const Json& pr) {
                         return pr.at("repo") == "org/related" && pr.value("priorLifecycleAction", "") == "merged";
                     }))
-                    return {{Decision{"complete", {{"report", "Both changes landed."}}, "Both pull requests merged"}}};
+                    return {{Decision{"complete_task",
+                                      {{"taskId", event.at("gitEvent").at("taskId")}, {"report", "Both changes landed."}},
+                                      "Both pull requests merged"}}};
             }
             return {{Decision{"reply", {{"text", "Recorded the Git event."}}, {}}}};
         }
@@ -577,7 +486,7 @@ void multipleWatchedPullRequests() {
     Runtime runtime(store, model, sessions, [](std::string_view) { return std::string{}; }, options(host));
     const auto task = startTask(store, runtime, model.fallback);
     for (int i = 0; i < 8; ++i) runtime.tick();
-    check(Tasks(store).task(task).task.state == TaskState::external_waiting, "The task did not enter external waiting");
+    check(Tasks(store).task(task).open(), "The task did not enter external waiting");
     const auto doGit = [&](const std::string& id, Decision action) {
         model.fallback.conversationAction = std::move(action);
         ConversationIntake(store).receive(localOwner, intake(), id, "Work on another pull request");
@@ -618,38 +527,8 @@ void multipleWatchedPullRequests() {
     check(watch(model.events.at("land-related"), repoName).at("priorLifecycleAction") == "reopened",
           "The first merge turn missed the reopen or saw the later merge");
     check(watch(model.events.at("land-main"), relatedRepo).at("priorLifecycleAction") == "merged" &&
-              Tasks(store).task(task).task.state == TaskState::completed,
+              Tasks(store).task(task).state == TaskState::completed,
           "The second merge turn could not verify both merges to complete the task");
-}
-
-void mergeWhileScheduledCheckWaitsForProject() {
-    Bot model;
-    TemporaryDirectory directory;
-    Store store(directory.path / "state.db");
-    auto host = std::make_shared<FakeHost>();
-    Sessions sessions;
-    Seconds now = 1'800'000'000;
-    Runtime runtime(store, model, sessions, [](std::string_view) { return std::string{}; },
-                    {.clock = [&] { return now; }, .gitHost = host});
-    const auto task = startTask(store, runtime, model);
-    for (int i = 0; i < 8; ++i) runtime.tick();
-    check(Tasks(store).task(task).task.state == TaskState::external_waiting, "The PR task did not release its project");
-    sessions.holdRuns = true;
-    auto other = intake();
-    other.request = "Another request";
-    const auto blocker = TaskIntake(store).submit(other);
-    for (int i = 0; i < 4; ++i) runtime.tick();
-    check(Tasks(store).task(blocker).task.state == TaskState::running, "Another request did not hold the project");
-    now += 5 * 60;
-    runtime.tick();
-    check(Tasks(store).task(task).task.state == TaskState::queued, "The check did not queue behind the active project request");
-    check(GitEvents(store).receiveGitWebhook(
-              {hostName, "merge-with-busy-project", repoName, "pull_request", "merged", {1}, sha, "Change", 0}),
-          "The merge was not accepted");
-    runtime.tick();
-    check(Tasks(store).task(task).task.state == TaskState::completed && Tasks(store).task(blocker).task.state == TaskState::running &&
-              host->hostCalls == 0,
-          "A queued re-check blocked merge completion or disturbed the other request");
 }
 }
 
@@ -658,12 +537,7 @@ int main() {
         run();
         mergeDuringPullRequestCreation();
         completeAfterPostMergeCI();
-        scheduledPullRequestCheck(true, false);
-        scheduledPullRequestCheck(true, false, true);
-        scheduledPullRequestCheck(false, false);
-        scheduledPullRequestCheck(true, true);
         multipleWatchedPullRequests();
-        mergeWhileScheduledCheckWaitsForProject();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

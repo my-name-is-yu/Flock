@@ -3,11 +3,8 @@
 #include "flock/digest.hpp"
 #include "conversation_turns.hpp"
 #include "flock/decision_errors.hpp"
-#include "outbox_storage.hpp"
 #include "conversation_storage.hpp"
 #include "web_identity_state.hpp"
-#include "wait_storage.hpp"
-#include "task_records.hpp"
 #include "secret_storage.hpp"
 #include "flock/secrets.hpp"
 #include "flock/policy.hpp"
@@ -15,7 +12,7 @@
 #include "database.hpp"
 #include "policy_approvals.hpp"
 #include "bot_setup_storage.hpp"
-#include "task_storage.hpp"
+#include "task_records.hpp"
 #include "flock/types.hpp"
 #include "flock/person.hpp"
 #include "flock/json.hpp"
@@ -61,7 +58,7 @@ std::string_view approvalError(ApprovalGate result) {
 PolicyOrigin PolicyApprovals::policyOrigin(const conversation::Message& message) {
     const bool automation = message.principalSource == conversation::PrincipalSource::automation;
     const bool background = automation || message.routing.contains("gitEvent");
-    PolicyOrigin origin{message.bot, message.channelScope, {}, message.id, message.id, 0, 0, 0, background};
+    PolicyOrigin origin{message.bot, message.channelScope, {}, message.id, message.id, 0, background};
     if (automation) {
         auto owner = database.query("SELECT person FROM bot_owners WHERE bot=?", {origin.bot});
         origin.requester = owner.next() ? owner.string(0) : localOwner.id;
@@ -79,19 +76,14 @@ PolicyOrigin PolicyApprovals::policyOrigin(const conversation::Message& message)
 }
 
 PolicyOrigin PolicyApprovals::taskPolicyOrigin(const TaskData& task) {
-    const auto id = task.id;
-    auto source = task.criteriaProposal ? task.criteriaProposal->sourceMessageId.value_or(0) : Id{0};
-    if (!source) source = task.sourceMessageId.value_or(0);
-    for (const auto& instruction : task.pendingInstructions) source = std::max(source, instruction.messageId);
-    PolicyOrigin origin{task.botId, {}, {}, source, 0, id, task.currentRevision.value_or(0), task.generation, !source};
-    if (!source) origin.scope = "task/" + std::to_string(id);
+    const auto source = task.sourceMessageId.value_or(0);
+    PolicyOrigin origin{task.botId, "task/" + std::to_string(task.id), {}, source, 0, task.id, !source};
     if (source) {
         const auto message = conversationMessages.load(source);
         const auto fromMessage = policyOrigin(message);
-        origin.scope = fromMessage.scope;
+        if (message.bot == origin.bot || fromMessage.requester.empty()) origin.scope = fromMessage.scope;
         origin.requester = fromMessage.requester;
         origin.background = fromMessage.background;
-        if (message.bot != origin.bot && !origin.requester.empty()) origin.scope = "task/" + std::to_string(id);
     } else if (const auto& requester = task.requester; requester && !requester->empty()) {
         origin.requester = *requester;
         origin.background = false;
@@ -99,66 +91,14 @@ PolicyOrigin PolicyApprovals::taskPolicyOrigin(const TaskData& task) {
         auto owner = database.query("SELECT person FROM bot_owners WHERE bot=?", {origin.bot});
         origin.requester = owner.next() ? owner.string(0) : localOwner.id;
     }
-    auto reply = database.query(R"SQL(
-SELECT answer.id,json_extract(event.data,'$.policyReply.personId'),json_extract(answer.data,'$.messageId')
-FROM events event JOIN journal answer ON answer.id=json_extract(event.data,'$.policyReply.anchor') AND answer.task_id=event.task_id
-WHERE event.id=? AND event.task_id=? AND json_extract(event.data,'$.kind')='policy_outcome'
-  AND answer.kind='user_answer' AND answer.id>?
-)SQL",
-                                {task.eventId, id, source});
-    if (reply.next()) {
-        const auto person = reply.string(1);
-        const auto messageId = reply.number(2);
-        const auto fromReply = [&] {
-            if (!messageId) return true;
-            const auto message = conversationMessages.load(messageId);
-            return !message.routing.contains("sessionWake") && !message.routing.contains("sessionInvitation") &&
-                   !message.routing.contains("botMessage") && policyOrigin(message).requester == person;
-        };
-        if (!person.empty() && fromReply()) {
-            origin.anchor = reply.number(0);
-            origin.requester = person;
-            origin.background = false;
-        }
-    }
     return origin;
 }
 
-bool PolicyApprovals::currentPolicyApproval(Id turn, Id task, Id revision, Id generation, std::string_view operation) const {
+bool PolicyApprovals::currentPolicyApproval(Id turn, Id task) const {
     if (turn &&
         !database.query("SELECT 1 FROM conversation_turns WHERE message_id=? AND status IN ('policy_waiting','running')", {turn}).next())
         return false;
-    if (!task) return true;
-    if (operation.starts_with(runOutboxOperation) || operation.starts_with(runStopOperation)) {
-        const bool stopOperation = operation.starts_with(runStopOperation);
-        const auto prefix = stopOperation ? runStopOperation : runOutboxOperation;
-        if (stopOperation)
-            return database
-                .query(R"SQL(
-SELECT 1 FROM outbox o JOIN tasks t ON t.id=o.task_id
-WHERE t.id=? AND (o.id=? OR o.stop_operation=?)
-  AND o.phase IN ('started','accepted') AND o.stop_operation IS NOT NULL
-  AND t.state IN ('running','waiting')
-  AND coalesce(t.current_revision,0)=?
-)SQL",
-                       {task, operation.substr(prefix.size()), operation.substr(prefix.size()), revision})
-                .next();
-        return database
-            .query(R"SQL(
-SELECT 1 FROM outbox o JOIN tasks t ON t.id=o.task_id
-WHERE o.id=? AND t.id=? AND o.phase='ready'
-  AND t.state IN ('running','waiting')
-  AND coalesce(t.current_revision,0)=?
-)SQL",
-                   {operation.substr(prefix.size()), task, revision})
-            .next();
-    }
-    return database
-        .query("SELECT 1 FROM tasks WHERE id=? AND generation=?"
-               " AND coalesce(current_revision,0)=?"
-               " AND state NOT IN ('cancelling','cancelled') AND (? OR state<>'completed')",
-               {task, generation, revision, turn ? 1 : 0})
-        .next();
+    return !task || database.query("SELECT 1 FROM tasks WHERE id=? AND state='open'", {task}).next();
 }
 
 void PolicyApprovals::releasePolicyTurn(Id turn) {
@@ -168,21 +108,9 @@ void PolicyApprovals::releasePolicyTurn(Id turn) {
                       {turn, turn});
 }
 
-void PolicyApprovals::releasePolicyTask(Id approval, std::string_view resolution) {
-    auto row = database.query("SELECT task,wait_id,resume_state,operation FROM policy_approvals WHERE id=? AND wait_id<>0", {approval});
-    if (!row.next()) return;
-    auto task = taskRecords.load(row.number(0));
-    const auto wait = waitStorage.currentWait(row.number(0));
-    if (task.state != TaskState::waiting || !wait || wait->id != row.number(1)) return;
-    waitStorage.clearWait(task, resolution);
-    task.state = decodeTaskState(task.id, row.string(2));
-    taskRecords.save(task);
-    database.exec("UPDATE policy_approvals SET generation=? WHERE id=?", {task.generation, approval});
-}
-
 void PolicyApprovals::settlePolicyApprovals(std::optional<Seconds> now) {
     auto rows = database.query(R"SQL(
-SELECT a.id,a.turn,a.task,a.revision,a.generation,a.expires_at,a.mode_revision=s.revision,a.status,a.operation
+SELECT a.id,a.turn,a.task,a.expires_at,a.mode_revision=s.revision,a.status
 FROM policy_approvals a CROSS JOIN policy_settings s
 WHERE a.status IN ('pending','approved')
 )SQL");
@@ -192,15 +120,13 @@ WHERE a.status IN ('pending','approved')
     };
     std::vector<Settlement> settled;
     while (rows.next()) {
-        const bool stale =
-            !rows.number(6) || !currentPolicyApproval(rows.number(1), rows.number(2), rows.number(3), rows.number(4), rows.string(8));
-        const bool expired = rows.string(7) == "pending" && now && rows.number(5) && rows.number(5) <= *now;
+        const bool stale = !rows.number(4) || !currentPolicyApproval(rows.number(1), rows.number(2));
+        const bool expired = rows.string(5) == "pending" && now && rows.number(3) && rows.number(3) <= *now;
         if (stale || expired) settled.push_back({rows.number(0), rows.number(1), rows.number(2), stale ? "stale" : "expired"});
     }
     for (const auto& change : settled) {
         database.exec("UPDATE policy_approvals SET status=? WHERE id=? AND status IN ('pending','approved')", {change.status, change.id});
         releasePolicyTurn(change.turn);
-        releasePolicyTask(change.id, change.status);
         policy_storage::audit(database, Person{}, {}, "approval_closed", {{"itemId", change.id}, {"status", change.status}});
         if (change.task)
             database.writeJournal(change.task, JournalKind::policy_approval, {{"itemId", change.id}, {"status", change.status}});
@@ -209,17 +135,6 @@ WHERE a.status IN ('pending','approved')
 
 void PolicyApprovals::consumePolicyApproval(std::string_view operation) {
     database.exec("UPDATE policy_approvals SET status='used' WHERE operation=? AND status='approved'", {operation});
-}
-
-void PolicyApprovals::keepUnsentTaskApproval(const TaskData& task, std::string_view action, Id readyGeneration, bool sendStarted,
-                                             Seconds now) {
-    // The caller proved nothing was sent and will save the next generation in this transaction.
-    // The next claim still checks the saved approval against the current policy and exact payload.
-    database.exec(R"SQL(
-UPDATE policy_approvals SET status='approved',generation=?
-WHERE operation=? AND task=? AND generation=? AND status=? AND (expires_at IS NULL OR expires_at>?)
-)SQL",
-                  {task.generation + 1, "outbox/" + std::string(action), task.id, readyGeneration, sendStarted ? "used" : "approved", now});
 }
 
 ApprovalGate PolicyApprovals::approveAction(const PolicyOrigin& origin, const Resource& resource, std::string_view operation,
@@ -236,17 +151,14 @@ ApprovalGate PolicyApprovals::approveAction(const PolicyOrigin& origin, const Re
     if (policy.forbidden(origin.bot, resource.action, resource.target)) return deny("never");
     auto row = database.query(R"SQL(
 SELECT a.id,a.action,a.target,a.fingerprint,a.status,a.mode_revision=s.revision,a.expires_at,
-       a.turn,a.task,a.revision,a.generation
+       a.turn,a.task
 FROM policy_approvals a CROSS JOIN policy_settings s WHERE a.operation=?
 )SQL",
                               {operation});
     if (row.next()) {
         const auto status = row.string(4);
         if (row.string(1) != action || row.string(2) != resource.target || row.string(3) != fingerprint(payload) || !row.number(5) ||
-            row.number(7) != origin.turn || row.number(8) != origin.task || row.number(9) != origin.revision ||
-            (!operation.starts_with(runOutboxOperation) && !operation.starts_with(runStopOperation) &&
-             row.number(10) != origin.generation) ||
-            !currentPolicyApproval(origin.turn, origin.task, origin.revision, origin.generation, operation))
+            row.number(7) != origin.turn || row.number(8) != origin.task || !currentPolicyApproval(origin.turn, origin.task))
             return ApprovalGate::stale;
         if (status == "expired" || status == "rule_saved" || (status == "pending" && row.number(6) && row.number(6) <= now))
             return ApprovalGate::expired;
@@ -269,7 +181,7 @@ AND (anchor>=? OR requester='' OR ?='')
     if (result == PolicyResult::allow) return ApprovalGate::allow;
     if (origin.requester.empty()) return deny("no_person_requester");
     if (secretStorage.sharedRedactor().text(origin.requester) != origin.requester) return deny("protected_requester");
-    if (!currentPolicyApproval(origin.turn, origin.task, origin.revision, origin.generation, operation)) return ApprovalGate::stale;
+    if (!currentPolicyApproval(origin.turn, origin.task)) return ApprovalGate::stale;
     const auto scrub = secretStorage.sharedRedactor();
     if (scrub.text(resource.target) != resource.target) return deny("protected_target");
     auto preview = [&](auto&& self, Json value) -> Json {
@@ -292,26 +204,15 @@ AND (anchor>=? OR requester='' OR ?='')
                       1200);
     database.exec(R"SQL(
 INSERT INTO policy_approvals(operation,bot,action,target,fingerprint,preview,scope,requester,anchor,turn,
- task,revision,generation,created_at,expires_at,mode_revision,card_generation)
-SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,revision,? FROM policy_settings WHERE id=1
+ task,created_at,expires_at,mode_revision)
+SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,revision FROM policy_settings WHERE id=1
 )SQL",
                   {operation, origin.bot, action, resource.target, fingerprint(payload), shown, origin.scope, origin.requester,
-                   origin.anchor, origin.turn, origin.task, origin.revision, origin.generation, now,
-                   origin.background ? Json(now + 30 * 60) : Json(nullptr), origin.generation});
+                   origin.anchor, origin.turn, origin.task, now, origin.background ? Json(now + 30 * 60) : Json(nullptr)});
     const auto card = database.last();
     if (origin.turn && waitMode == ApprovalWait::pause)
         database.exec("UPDATE conversation_turns SET status='policy_waiting' WHERE message_id=? AND status='running'", {origin.turn});
     if (origin.task) {
-        if (!origin.turn && operation.starts_with("outbox/")) {
-            auto task = taskRecords.load(origin.task);
-            if (task.state != TaskState::waiting) {
-                const auto resume = taskStateName(task.state);
-                const auto waitId = waitStorage.wait(task, PolicyApprovalWait{card}, std::string(action) + " · " + resource.target);
-                taskRecords.save(task);
-                database.exec("UPDATE policy_approvals SET wait_id=?,resume_state=?,generation=?,card_generation=? WHERE id=?",
-                              {waitId, resume, task.generation, task.generation, card});
-            }
-        }
         database.writeJournal(origin.task, JournalKind::policy_approval, {{"itemId", card}, {"status", "pending"}});
     }
     policy_storage::audit(database, Person{}, origin.bot, "approval_requested",
@@ -322,7 +223,7 @@ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,revision,? FROM policy_settings WHERE id=1
 
 void PolicyApprovals::decidePolicyApproval(const Person& actor, const InboxTarget& item, std::string_view choice) {
     auto row = database.query(R"SQL(
-SELECT a.requester,a.action,a.target,a.status,a.turn,a.task,a.revision,a.generation,a.mode_revision=s.revision,a.wait_id,a.card_generation,a.operation
+SELECT a.requester,a.action,a.target,a.status,a.turn,a.task,a.mode_revision=s.revision
 FROM policy_approvals a CROSS JOIN policy_settings s WHERE a.id=? AND a.bot=?
 )SQL",
                               {item.itemId, item.botId});
@@ -334,11 +235,9 @@ FROM policy_approvals a CROSS JOIN policy_settings s WHERE a.id=? AND a.bot=?
     const bool saveRule = nextTime || choice == "always_allow";
     if (!canSaveRule && (saveRule || currentActor.id.empty() || currentActor.id != row.string(0))) throw AccessDenied{};
     const auto status = row.string(3);
-    if (item.waitId != row.number(9) || item.taskId != row.number(5) || item.targetRevision != row.number(6) ||
-        item.targetGeneration != row.number(10))
-        throw RequestChanged{};
+    if (item.taskId != row.number(5)) throw RequestChanged{};
     if (nextTime ? status != "expired" : status != "pending") throw DecisionUnavailable{};
-    if (!nextTime && (!row.number(8) || !currentPolicyApproval(row.number(4), row.number(5), row.number(6), row.number(7), row.string(11))))
+    if (!nextTime && (!row.number(6) || !currentPolicyApproval(row.number(4), row.number(5))))
         throw RequestChanged{};
     if (saveRule)
         policy_storage::writeRule(database, secretStorage, currentActor, RuleKind::allow, *parseAction(row.string(1)), row.string(2), true,
@@ -353,15 +252,14 @@ AND 'channel-task-update/' || id=(SELECT operation FROM policy_approvals WHERE i
 )SQL",
                   {item.itemId});
     releasePolicyTurn(row.number(4));
-    releasePolicyTask(item.itemId, choice);
     inboxDecisions.record(currentActor, item, choice);
     policy_storage::audit(database, currentActor, item.botId, "approval_decided", {{"itemId", item.itemId}, {"decision", choice}});
 }
 
 Json PolicyApprovals::policyApprovalCards(const Person& actor, std::string_view bot) {
     auto rows = database.query(R"SQL(
-SELECT a.id,a.action,a.target,a.preview,a.requester,a.anchor,a.task,a.revision,a.generation,a.created_at,a.expires_at,
-       a.status,a.scope,a.turn,a.wait_id,a.card_generation,a.operation,o.url
+SELECT a.id,a.action,a.target,a.preview,a.requester,a.anchor,a.task,a.created_at,a.expires_at,
+       a.status,a.scope,a.turn,o.url
 FROM policy_approvals a LEFT JOIN git_pr_operations o ON a.scope GLOB 'git-pr/*' AND o.operation_id=substr(a.scope,8)
 WHERE a.bot=? AND a.status IN ('pending','expired') ORDER BY a.id DESC
 )SQL",
@@ -371,29 +269,26 @@ WHERE a.bot=? AND a.status IN ('pending','expired') ORDER BY a.id DESC
     const bool canSaveRule = policy.allows(currentActor, Action::rules_manage, "installation");
     auto cards = Json::array();
     while (rows.next()) {
-        const bool expired = rows.string(11) == "expired";
-        if (!expired && !currentPolicyApproval(rows.number(13), rows.number(6), rows.number(7), rows.number(8), rows.string(16))) continue;
+        const bool expired = rows.string(9) == "expired";
+        if (!expired && !currentPolicyApproval(rows.number(11), rows.number(6))) continue;
         const bool requester = !currentActor.id.empty() && currentActor.id == rows.string(4);
         const bool canDecide = canSaveRule || (!expired && requester);
         const auto label = rows.string(1) + " · " + rows.string(2);
         Json item{{"botId", bot},
                   {"itemKind", "policy_approval"},
                   {"itemId", rows.number(0)},
-                  {"waitId", rows.number(14)},
                   {"taskId", rows.number(6)},
-                  {"targetRevision", rows.number(7)},
-                  {"targetGeneration", rows.number(15)},
                   {"botName", bot},
                   {"requestTitle", label},
                   {"action", rows.string(1)},
                   {"target", rows.string(2)},
                   {"prompt", rows.string(3)},
-                  {"status", rows.string(11)},
+                  {"status", rows.string(9)},
                   {"canDecide", canDecide},
                   {"canSaveRule", canSaveRule},
-                  {"createdAt", rows.number(9)},
-                  {"expiresAt", rows.number(10)}};
-        if (const auto pr = rows.string(17); !pr.empty()) item["displayTarget"] = pr;
+                  {"createdAt", rows.number(7)},
+                  {"expiresAt", rows.number(8)}};
+        if (const auto pr = rows.string(12); !pr.empty()) item["displayTarget"] = pr;
         if (!canSaveRule && !requester && !policy.allows(currentActor, Action::bot_view, bot)) continue;
         if (rows.number(5)) {
             auto source = database.query("SELECT bot_id FROM messages m JOIN journal j ON j.id=m.id"

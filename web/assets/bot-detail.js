@@ -1,12 +1,10 @@
 import { showAvatar } from './avatars.js';
-import { taskWaitDecision } from './board-inbox.js';
 import { createBotRoleCard } from './bot-role.js';
 import { createSetupSettings } from './bot-setup.js';
 import { createBotWorkspaceCard } from './bot-workspace.js';
 import { responseErrors } from './conversation-copy.mjs';
 import { node } from './dom.js';
 import { createMemoryHistory } from './memory-history.js';
-import { updateQuestionChoiceForm } from './question-choices.js';
 import { createRecurringRequests } from './recurring-requests.js';
 import { placeRows } from './timeline-rows.js';
 import {
@@ -28,7 +26,6 @@ import {
   liveUpdates,
   narrow,
   notificationDestination,
-  operate,
   reducedMotion,
   refreshBots,
   selectBot,
@@ -38,9 +35,9 @@ import {
   view,
   workspace,
 } from './app-state.js';
-import { api, button, changed, linkToRun, waitLabel, waitText } from './app-core.js';
+import { api, button, changed, linkToRun } from './app-core.js';
 import { closeMenu, focusKey } from './sidebar.js';
-import { questionActions, readOnlyChoices, showConversationMessage } from './timeline.js';
+import { showConversationMessage } from './timeline.js';
 import { setNotice } from './composer.js';
 
 export let detail = null;
@@ -394,63 +391,6 @@ function settingsContent(bot, section = 'general') {
   if (section === 'recurring') return [recurringRequests.list, recurringRequests.form];
   return generalContent(bot);
 }
-function waitContent(context, task) {
-  const wait = task.wait;
-  const canDecide = !!context.composer;
-  elements['detail-title'].textContent = waitLabel(wait.reason);
-  const request = node('blockquote', 'wait-request');
-  request.append(node('p', 'wait-request-text', task.request));
-  if (task.createdAt) request.append(node('p', 'wait-request-meta', `Started ${fullTime.format(task.createdAt * 1000)}`));
-  const reason = node('div', 'wait-reason');
-  reason.append(node('p', 'wait-text', waitText(wait)));
-  const content = [request, reason];
-  const actions = node('div', 'wait-actions');
-  const primary = node('div', 'wait-primary');
-  const perform = (operation, fields) => {
-    const current = context.data.waits.find(item => item.id === task.id && item.wait.id === wait.id);
-    if (current) void operate(context, current, operation, fields);
-  };
-  const approveInT3 = canDecide && wait.reason === 't3_input';
-  const runLink = linkToRun(wait.run, approveInT3 ? 'Approve in T3' : 'Open in T3');
-  if (runLink) {
-    runLink.className = approveInT3 ? 'button primary' : 'button quiet';
-    primary.append(runLink);
-  }
-  if (!canDecide) {
-    if (wait.choices?.length) reason.append(readOnlyChoices(wait.choices));
-    if (runLink) content.push(primary);
-    return content;
-  }
-  if (wait.reason === 'user_question') {
-    primary.append(questionActions(context, task, { dialog: true }));
-  }
-  // Stopping can't be undone, so it asks in place, with the safe choice focused, instead of a browser dialog.
-  const stop = button('Stop this request', 'wait-cancel', () => {
-    const botName = context.data.bot?.name ?? 'The Bot';
-    const confirm = node('div', 'wait-stop-confirm');
-    confirm.setAttribute('role', 'group');
-    const prompt = node('p', 'wait-stop-text');
-    prompt.id = 'wait-stop-text';
-    prompt.append(node('strong', null, 'Stop this request?'),
-      ` This requests a stop for ${botName}’s work on this request, including any T3 work assigned to it.`);
-    confirm.setAttribute('aria-labelledby', prompt.id);
-    const keep = button('Keep working', 'button quiet wait-stop-keep', () => {
-      actions.replaceChildren(stop, primary);
-      stop.focus();
-    });
-    const confirmStop = button('Stop request', 'button danger', () => perform('cancel'));
-    const choices = node('div', 'wait-primary');
-    choices.append(keep, confirmStop);
-    confirm.append(prompt, choices);
-    actions.replaceChildren(confirm);
-    keep.focus();
-  });
-  actions.append(stop, primary);
-  const feedback = node('p', 'dialog-feedback');
-  feedback.id = 'detail-feedback';
-  feedback.setAttribute('role', 'status');
-  return [...content, actions, feedback];
-}
 export function showDetailError(text) {
   const output = byId('detail-feedback');
   if (output) output.textContent = text;
@@ -463,9 +403,6 @@ async function cancelActiveTask(context, task) {
     const response = await api('operations', {
       botId: context.id,
       taskId: task.id,
-      waitId: task.problem?.id ?? 0,
-      targetRevision: task.currentRevision ?? 0,
-      targetGeneration: task.generation,
       operation: 'cancel',
     });
     if (response?.accepted !== true) throw new Error('decision_unconfirmed');
@@ -533,9 +470,9 @@ export function renderDetail() {
   renderDetailNav([], null);
   if (detail.kind === 'stop-task') {
     const task = view.data.activeTasks.find((item) => item.id === detail.taskId);
-    if (!task || task.state === 'stopping') {
-      if (changed('detail', detail, task?.state ?? null)) {
-        elements['detail-title'].textContent = task?.state === 'stopping' ? 'Stopping request' : 'Request closed';
+    if (!task) {
+      if (changed('detail', detail, null)) {
+        elements['detail-title'].textContent = 'Request closed';
         replaceDetail(() => [node('p', 'wait-why', 'Check the conversation for the latest update.')]);
       }
       return;
@@ -543,24 +480,8 @@ export function renderDetail() {
     if (changed('detail', detail, task)) replaceDetail(() => stopTaskContent(view, task));
     return;
   }
-  const task = view.data.waits.find((item) => item.id === detail.taskId && item.wait.id === detail.waitId);
-  if (!task) {
-    if (changed('detail', detail, null)) {
-      elements['detail-title'].textContent = 'Request closed';
-      replaceDetail(() => [node('p', 'wait-why', 'Check the conversation for the latest update.')]);
-    }
-    return;
-  }
-  if (changed('detail', detail, task, waitLabel(task.wait.reason), waitText(task.wait)))
-    replaceDetail(() => waitContent(view, task));
-  const item = taskWaitDecision(view.id, task);
-  const busy = decisions.busy(item);
-  for (const control of elements['detail-body'].querySelectorAll('button, input')) {
-    if (!control.closest('.question-choice-form')) control.disabled = busy;
-  }
-  const choiceForm = elements['detail-body'].querySelector('.question-choice-form');
-  if (choiceForm) {
-    const { text, stale } = decisions.choice(item);
-    updateQuestionChoiceForm(choiceForm, text, busy || stale);
+  if (changed('detail', detail, null)) {
+    elements['detail-title'].textContent = 'Request closed';
+    replaceDetail(() => [node('p', 'wait-why', 'Check the conversation for the latest update.')]);
   }
 }

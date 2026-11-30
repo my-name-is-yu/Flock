@@ -6,7 +6,6 @@ export const elements = Object.fromEntries([
   'connection', 'connection-text', 'new-bot-button', 'open-navigation', 'close-navigation', 'profile-avatar', 'profile-avatar-button',
   'profile-name', 'profile-status', 'profile-identity', 'profile-toolbar', 'profile-placeholder', 'conversation', 'older',
   'timeline', 'conversation-source-error', 'jump-to-latest', 'composer-container', 'composer', 'reply-context', 'reply-summary', 'cancel-reply',
-  'decision-reply-context', 'decision-reply-label', 'decision-reply-target',
   'reply-label', 'compose-label', 'message', 'composer-ghost', 'send', 'notice', 'view-only-notice', 'detail', 'detail-title', 'detail-body', 'close-detail',
   'composer-banner', 'composer-banner-title', 'composer-banner-description', 'composer-banner-action',
   'attach-screenshots', 'screenshot-input', 'screenshot-previews',
@@ -62,14 +61,11 @@ export let settingsReturnFocus = null;
 export let messageTap = null;
 export const tapMoved = (event, tap) => Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10;
 export const hasTextSelection = () => window.getSelection()?.isCollapsed === false;
-export const composerLimit = (limits, reply, decision) =>
-  decision || reply?.kind === 'wait' ? limits.waitAnswerBytes : limits.messageBytes;
+export const composerLimit = (limits) => limits.messageBytes;
 export const screenshotAnchor = (reply) => reply?.messageId ?? 0;
 export const screenshotsFor = (composer) => screenshotDrafts.get(composer);
 export let pickerTarget = null;
 
-export const closedQuestion = (context, reply) => reply?.kind === 'wait' &&
-  !context.data.waits.some((task) => task.wait.messageId === reply.messageId);
 export let composition = null;
 
 export const detailNav = byId('detail-nav');
@@ -99,7 +95,7 @@ export let syncRetry;
 export let sessionDateRefresh;
 
 // Provided by app.js at startup: what it mounts, and the operations that redraw or reload the page.
-export let openDetail, selectBot, decisions, botPause, botDeletion, conversationFind, closeDetail, renderComposer, setNotice, operate, render, refreshBots, openNewBot, headerFocusTarget, botEditor, liveUpdates;
+export let openDetail, selectBot, decisions, botPause, botDeletion, conversationFind, closeDetail, renderComposer, setNotice, render, refreshBots, openNewBot, headerFocusTarget, botEditor, liveUpdates;
 
 export function assignConnection(value) {
   connection = value;
@@ -229,9 +225,6 @@ export function assignSetNotice(value) {
   setNotice = value;
 }
 
-export function assignOperate(value) {
-  operate = value;
-}
 
 export function assignRender(value) {
   render = value;

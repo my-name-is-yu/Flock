@@ -1,10 +1,8 @@
-#include "wait_storage.hpp"
 #include "t3_connected_environments.hpp"
 #include "task_routing.hpp"
 #include "flock/types.hpp"
 #include "flock/t3.hpp"
 #include "flock/task.hpp"
-#include "flock/wait.hpp"
 #include "database.hpp"
 #include "flock/secrets.hpp"
 #include "flock/policy.hpp"
@@ -69,53 +67,9 @@ Json projectChoices(const std::vector<T3Project>& projects, const SecretRedactor
     return choices;
 }
 
-void TaskRouting::assignProject(TaskData& task, std::string_view project) {
-    task.projectId = project;
-    rememberT3Project(task.botId, task.environmentId, project);
-}
-
 std::string TaskRouting::selectT3Project(const std::vector<T3Project>& projects, std::string_view preferred, std::string_view remembered) {
     for (const auto id : {preferred, remembered})
         if (std::ranges::find(projects, id, &T3Project::id) != projects.end()) return std::string(id);
     return projects.size() == 1 ? projects.front().id : std::string{};
-}
-
-void TaskRouting::applyProjectCatalog(TaskData& task, const ProjectCatalog& catalog) {
-    const auto& bot = task.botId;
-    const auto& environment = task.environmentId;
-    const auto showSettings = [&](std::string_view text) {
-        const auto wait = waitStorage.currentWait(task.id);
-        if (!wait || wait->reason() != WaitReason::settings || wait->text != text)
-            waitStorage.wait(task, SimpleWaitReason::settings, std::string(text));
-    };
-    if (const auto* problem = std::get_if<std::string>(&catalog)) {
-        showSettings(*problem);
-        return;
-    }
-    const auto& projects = std::get<std::vector<T3Project>>(catalog);
-    const auto remembered = rememberedT3Project(bot, environment);
-    if (!remembered.empty() && std::ranges::find(projects, remembered, &T3Project::id) == projects.end())
-        database.exec("DELETE FROM bot_t3_projects WHERE bot_id=? AND environment_id=? AND project_id=?", {bot, environment, remembered});
-    if (projects.empty()) {
-        showSettings("Add or unarchive a project in this T3 environment.");
-        return;
-    }
-    const auto& pending = task.pendingDestination;
-    const auto preferred = pending && pending->route.environmentId == environment ? pending->route.projectId : std::string{};
-    const auto selected = selectT3Project(projects, preferred, remembered);
-    if (selected.empty()) {
-        std::string text = "Choose a project for this task in its Bot conversation. Available project IDs include ";
-        constexpr std::size_t displayedProjects = 6;
-        for (std::size_t i = 0; i < std::min(displayedProjects, projects.size()); ++i) {
-            if (i > 0) text += ", ";
-            text += bounded(projects[i].id, 256);
-        }
-        showSettings(text + ".");
-        return;
-    }
-    waitStorage.clearWait(task, "connection_restored");
-    task.pendingDestination.reset();
-    task.state = TaskState::queued;
-    assignProject(task, selected);
 }
 }

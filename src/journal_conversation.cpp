@@ -1,7 +1,6 @@
 #include "database.hpp"
 #include "journal_storage.hpp"
 #include "journal_conversation.hpp"
-#include "journal.hpp"
 #include "record_decode.hpp"
 #include "task_context_storage.hpp"
 #include "flock/types.hpp"
@@ -164,7 +163,6 @@ Id JournalStorage::journalConversationReply(std::optional<Id> task, std::string_
     if (!entry.artifacts.is_null()) data["artifacts"] = entry.artifacts;
     const auto reply = database.writeJournal(task, JournalKind::conversation_reply, data,
                                              {.replyToMessageId = entry.replyToMessageId,
-                                              .taskQuestionMessageId = entry.taskQuestionMessageId,
                                               .conversationRoute = route,
                                               .conversationStatus = status},
                                              bot);

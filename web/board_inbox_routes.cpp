@@ -5,7 +5,6 @@
 #include "views.hpp"
 #include "flock/board_inbox.hpp"
 #include "flock/task_control.hpp"
-#include "flock/task_target.hpp"
 #include "flock/json.hpp"
 #include "flock/person.hpp"
 #include "flock/policy.hpp"
@@ -78,24 +77,11 @@ void boardInboxRoutes(httplib::Server& server, Store& store, const WebCallbacks&
             const InboxTarget target{body.at("botId").get<std::string>(),
                                      kind,
                                      targetId(body, "itemId", 1),
-                                     targetId(body, "waitId"),
-                                     targetId(body, "taskId"),
-                                     targetId(body, "targetRevision"),
-                                     targetId(body, "targetGeneration")};
+                                     targetId(body, "taskId")};
             if (!validBotId(target.botId)) return error(res, 400, "invalid_bot");
             const auto actor = person(callbacks, req);
             const auto decision = body.at("decision").get<std::string>();
             const auto data = body.value("data", Json::object());
-            // The person's answer goes to the Bot as their reply to its question.
-            if (kind == InboxKind::user_question && decision == "answer" && canReceiveMessages(callbacks) &&
-                target.itemId == target.waitId && data.is_object() && data.contains("text") && data.at("text").is_string()) {
-                const TaskTarget task{target.botId, target.taskId, target.waitId, target.targetRevision, target.targetGeneration};
-                if (const auto anchor = TaskControl(store).answerAnchor(actor, task)) {
-                    personMessage(store, callbacks, actor, target.botId, data.at("text"),
-                                  answerMessageId(target.taskId, target.waitId, data.at("text").get<std::string>()), anchor);
-                    return reply(res, 200, {{"accepted", true}});
-                }
-            }
             Inbox(store).decideInbox(actor, target, decision, data);
             reply(res, 200, {{"accepted", true}});
         } catch (const Json::exception&) {

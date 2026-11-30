@@ -7,7 +7,6 @@
 #include "flock/conversation_intake.hpp"
 #include "flock/task_control.hpp"
 #include "flock/task_history.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/task_list.hpp"
 #include "bots.hpp"
 #include "flock/secret_ref.hpp"
@@ -40,9 +39,7 @@
 #include "flock/t3_command.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
-#include "flock/wait.hpp"
 #include "flock/workspace_tools.hpp"
-#include "flock/task_target.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -77,30 +74,15 @@ void sessionConversationDispatch(Store&, const Json&);
 namespace {
 class NotesModel final : public Model {
 public:
-    std::optional<Id> editTask;
     ModelTurn decide(const ModelInput& input) override { return {{choose(input)}}; }
     Decision choose(const ModelInput& input) {
-        if (input.event.contains("automation"))
-            return input.event.at("turn").empty() ? Decision{"start_task", {{"request", input.event.at("text")}}, "Run the schedule"}
-                                                  : Decision{"no_reply", Json::object(), "Started"};
-        if (input.event.contains("sessionWake"))
-            return input.event.at("turn").empty() ? Decision{"complete", {{"report", "Checked"}}, "The scheduled work finished"}
-                                                  : Decision{"no_reply", Json::object(), "Closed"};
-        if (editTask && input.event.contains("turn")) {
-            if (!input.event.at("turn").empty()) return {"reply", {{"text", "Saved."}}, "Confirm the edit"};
-            for (const auto& task : input.task.at("tasks")) {
-                if (task.at("taskId") == *editTask)
-                    return {"change_task",
-                            {{"taskId", *editTask},
-                             {"generation", task.at("generation")},
-                             {"revisionId", task.at("revisionId")},
-                             {"instruction", "Check staging instead"},
-                             {"intent", "Check staging instead"}},
-                            "Apply the new scope"};
-            }
-            throw std::runtime_error("The automation was missing from the conversation");
-        }
-        throw std::runtime_error("a task without a conversation called the model");
+        const auto& event = input.event;
+        if (event.contains("sessionWake"))
+            return event.at("turn").empty()
+                       ? Decision{"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", "Checked"}}, "The work finished"}
+                       : Decision{"no_reply", Json::object(), "Closed"};
+        if (event.at("turn").empty()) return {"start_task", {{"request", event.at("text")}}, "Start the requested work"};
+        return {"no_reply", Json::object(), "Started"};
     }
 };
 
@@ -126,83 +108,6 @@ public:
     InterruptOutcome interrupt(const std::string&, const Json&, const RunRef&) override { return InterruptOutcome::Requested; }
 };
 
-enum class NotesRecovery { Restore, Edit };
-enum class NotesFailurePoint { Planning, Dispatch, ProfileDefaults };
-
-void unavailableAutomationNotesDoNotOwnTheProject(NotesRecovery recovery, NotesFailurePoint failure) {
-    TemporaryDirectory temp;
-    const auto folder = temp.path / "bots";
-    createBot(folder / "release", botConfig(), "Release role", "");
-    createBot(folder / "triage", botConfig(), "Triage role", "");
-    const Bots bots(folder);
-    Store store(temp.path / "tasks.db", {.memorySeed = [&](std::string_view bot) { return bots.initialMemory(bot); },
-                                         .saveBotSetup = [](Store&, std::string_view, const BotSetupEdit&,
-                                                            const Json&) { throw std::runtime_error("unexpected Bot setup write"); }});
-    const auto due = utc(2026, 1, 2, 0, 0);
-    const Json schedule = {{"kind", "schedule"}, {"cron", "0 0 * * *"}, {"timezone", "Etc/UTC"}, {"request", "Daily check"}};
-    for (const auto* bot : {"release", "triage"})
-        Automations(store).createAutomation(localOwner, bots.get(bot).intake(""), schedule, due - 60);
-    const auto makeNotesUnreadable = [&] {
-        std::filesystem::rename(folder / "release", folder / "release.saved");
-        std::filesystem::create_symlink("release", folder / "release");
-    };
-    Automations(store).fireDueAutomations(due);
-    NotesModel model;
-    NotesT3 t3;
-    RuntimeOptions options;
-    options.clock = [&] { return due; };
-    const bool profileDefaultsFail = failure == NotesFailurePoint::ProfileDefaults;
-    if (profileDefaultsFail) options.intake = [&](std::string_view bot, std::string_view request) { return bots.get(bot).intake(request); };
-    Runtime runtime(store, model, t3, [&](std::string_view bot) { return bots.soul(bot); }, options);
-    runtime.runConversations();
-    const Id release = TaskList(store).tasks("release").at(0).task.id;
-    const Id triage = TaskList(store).tasks("triage").at(0).task.id;
-    if (failure != NotesFailurePoint::Dispatch) makeNotesUnreadable();
-    std::string savedAction;
-    if (failure == NotesFailurePoint::Dispatch) {
-        for (int i = 0; i < 8 && Tasks(store).task(release).task.state != TaskState::sending; ++i) runtime.tick();
-        savedAction = Tasks(store).task(release).task.actionId;
-        check(!savedAction.empty() && t3.commands.empty(), "the automation did not save its work before dispatch");
-        makeNotesUnreadable();
-    }
-
-    for (int i = 0; i < 10 && t3.commands.empty(); ++i) runtime.tick();
-    check(t3.commands.size() == 1 && t3.commands.front().ownerBotId == "triage" &&
-              Tasks(store).task(triage).task.state == TaskState::running,
-          "unreadable automation notes prevented a healthy Bot from running in the same project");
-    const auto paused = Tasks(store).task(release);
-    check(paused.task.state == TaskState::waiting && paused.wait && paused.wait->reason() == WaitReason::bot_notes_unavailable &&
-              paused.task.actionId.empty() == profileDefaultsFail && (savedAction.empty() || paused.task.actionId == savedAction) &&
-              paused.task.projectId == Tasks(store).task(triage).task.projectId,
-          "the unreadable Bot's request lost its workspace or recovery action");
-
-    std::filesystem::remove(folder / "release");
-    std::filesystem::rename(folder / "release.saved", folder / "release");
-    if (recovery == NotesRecovery::Edit) {
-        model.editTask = release;
-        ConversationIntake(store).receive(localOwner, bots.get("release").intake(""), "edit-automation", "Check staging instead");
-        runtime.runConversations();
-        check(Tasks(store).task(release).task.intent == "Check staging instead", "the conversation did not save the edit");
-    }
-    runtime.tick();
-    const auto retried = Tasks(store).task(release);
-    check(retried.task.state == TaskState::queued && retried.blockedBy && retried.blockedBy->id == triage && t3.commands.size() == 1,
-          recovery == NotesRecovery::Edit ? "editing the paused automation did not requeue it behind the active Run"
-                                          : "retrying an unreadable Bot's request overtook an active Run");
-
-    t3.finished = true;
-    for (int i = 0; i < 10 && t3.commands.size() == 1; ++i) runtime.tick();
-    check(t3.commands.size() == 2 && t3.commands.back().ownerBotId == "release" &&
-              t3.commands.back().instruction.find("Release role") != std::string::npos,
-          "the repaired Bot did not resume with its restored role");
-    if (recovery == NotesRecovery::Edit)
-        check(t3.commands.back().instruction.find("Check staging instead") != std::string::npos &&
-                  t3.commands.back().actionId != savedAction,
-              "the resumed automation lost the edit");
-    else if (!savedAction.empty())
-        check(t3.commands.back().actionId == savedAction, "the resumed automation did not use the original action");
-}
-
 void notesAndRoutingOnRestart() {
     TemporaryDirectory temp;
     const auto folder = temp.path / "bots";
@@ -214,16 +119,14 @@ void notesAndRoutingOnRestart() {
     const auto seed = [&](std::string_view bot) { return bots.initialMemory(bot); };
     NotesModel model;
     NotesT3 t3;
-    Id firstId, secondId;
+    Id firstId;
     {
         Store store(db, {.memorySeed = seed});
         Runtime runtime(store, model, t3, soul);
-        firstId = TaskIntake(store).submit(bots.get("first").intake("Request for first Bot"));
-        secondId = TaskIntake(store).submit(bots.get("second").intake("Request for second Bot"));
-        for (int i = 0; i < 4; ++i) runtime.tick();
-        check(Tasks(store).task(firstId).task.state == TaskState::running && Tasks(store).task(secondId).blockedBy.value().id == firstId &&
-                  t3.commands.size() == 1,
-              "same-project tasks must queue across Bots");
+        ConversationIntake(store).receive(localOwner, bots.get("first").intake(""), "first", "Request for first Bot");
+        runtime.runConversations();
+        check(t3.commands.size() == 1, "the first Bot did not start its Session");
+        firstId = TaskList(store).tasks("first").at(0).id;
         const auto& launched = t3.commands[0];
         check(launched.environmentId == "env-canonical" && launched.projectId == "project-canonical" &&
                   launched.instruction.find("First version") != std::string::npos,
@@ -240,8 +143,10 @@ void notesAndRoutingOnRestart() {
     {
         Store store(db, {.memorySeed = seed});
         Runtime runtime(store, model, t3, soul);
-        for (int i = 0; i < 6 && t3.commands.size() < 2; ++i) runtime.tick();
-        check(Tasks(store).task(firstId).task.state == TaskState::completed, "first Bot did not complete after restart");
+        for (int i = 0; i < 6 && Tasks(store).task(firstId).open(); ++i) runtime.tick();
+        check(Tasks(store).task(firstId).state == TaskState::completed, "first Bot did not complete after restart");
+        ConversationIntake(store).receive(localOwner, bots.get("second").intake(""), "second", "Request for second Bot");
+        runtime.runConversations();
         check(t3.commands.size() == 2 && t3.commands[1].ownerBotId == "second" &&
                   t3.commands[1].instruction.find("Second version") != std::string::npos &&
                   t3.commands[1].instruction.find("Second-only memory") != std::string::npos &&
@@ -270,7 +175,10 @@ void notesAcrossConversationAndWork() {
         ModelTurn decide(const ModelInput& input) override {
             auto next = choose(input);
             if (!input.event.contains("sessionWake")) return {{std::move(next)}};
-            return {{{"complete", {{"report", input.event.at("task").at("report")}}, "The Session returned the required evidence"},
+            const auto& task = input.event.at("task");
+            return {{{"complete_task",
+                      {{"taskId", task.at("taskId")}, {"report", task.at("sessions").at(0).at("report").at("excerpt")}},
+                      "The Session returned the required evidence"},
                      std::move(next)}};
         }
         Decision choose(const ModelInput& input) {
@@ -350,12 +258,12 @@ void notesAcrossConversationAndWork() {
         runtime.runConversations();
         const auto tasks = TaskList(store).tasks(bot.botId);
         check(tasks.size() == 1, "the request should create one Task for this Bot");
-        const Id task = tasks.at(0).task.id;
-        for (int step = 0; step < 10 && Tasks(store).task(task).task.state != TaskState::completed; ++step) runtime.tick();
+        const Id task = tasks.at(0).id;
+        for (int step = 0; step < 10 && Tasks(store).task(task).state != TaskState::completed; ++step) runtime.tick();
         runtime.runConversations();
         const auto result = lastTaskEvent(store, task, "completed");
         check(result.at("kind") == "completed" && result.at("data").at("text") == "Returned evidence for the original criterion" &&
-                  result.at("data").at("doneWhen") == criterion && Tasks(store).task(task).runs.size() == 1,
+                  Tasks(store).task(task).doneWhen == criterion && Tasks(store).task(task).sessions.size() == 1,
               "the task should complete with the Session report and preserve the saved criterion");
         check(Conversations(store).conversation(bot.botId).back().at("data").at("text") == expectedReport,
               "the Bot's report to the person should apply its notes");
@@ -430,7 +338,7 @@ void notesAcrossConversationAndWork() {
     ConversationIntake(store).receive(localOwner, firstIntake, "repaired-notes", "Please retry", failure.at("messageId"));
     runtime.runConversations();
     const auto tasks = TaskList(store).tasks(firstIntake.botId);
-    check(model.requests.size() == beforeFailure + 2 && tasks.size() == 2 && tasks.front().task.request.starts_with(originalRequest),
+    check(model.requests.size() == beforeFailure + 2 && tasks.size() == 2 && tasks.front().request.starts_with(originalRequest),
           "replying after note repair must let the Bot retry the original request");
 }
 
@@ -506,7 +414,7 @@ void responseContract() {
         {{"kind", "conversation_turn"}, {"text", "Check the release"}, {"turn", Json::array()}},
         Json::array({{{"text", "Older turn"}}}),
         {"New SOUL", "Current MEMORY"},
-        {"reply", "start_task", "complete", "wait_for_event"},
+        {"reply", "start_task", "complete_task", "cancel_task"},
         "Still missing a report",
         {{"modelProvider", "chatgpt"}, {"model", "fixture-slug"}, {"secret", "must-stay-local"}},
     };
@@ -558,11 +466,9 @@ void responseContract() {
 
     input.tools = {"start_task",
                    "send_to_task",
-                   "change_task",
-                   "answer_task_question",
+                   "answer_session_question",
                    "cancel_task",
-                   "record_task_blocker",
-                   "withdraw_task_question",
+                   "complete_task",
                    "message_session",
                    "invite_bot",
                    "message_bot",
@@ -573,7 +479,6 @@ void responseContract() {
                    "reply",
                    "compact_conversation",
                    "expand_context",
-                   "continue_fresh_session",
                    "list_secrets",
                    "request_secret_input",
                    "list_connections",
@@ -597,7 +502,6 @@ void responseContract() {
     check(turn.at("tools").at(0).at("tools").size() == input.tools.size() &&
               turnTool("compact_conversation")["required"].back() == "summary" &&
               turnTool("expand_context")["properties"].contains("compactionId") &&
-              turnTool("continue_fresh_session")["required"].back() == "taskId" &&
               turnTool("request_secret_input")["required"] == Json::array({"name"}) &&
               turnTool("message_session")["required"] == Json::array({"environmentId", "threadId", "text"}) &&
               turnTool("invite_bot")["required"] == Json::array({"botId", "environmentId", "threadId", "note"}) &&
@@ -606,7 +510,6 @@ void responseContract() {
               turnTool("leave_session")["required"] == Json::array({"environmentId", "threadId"}) &&
               turnTool("start_task")["required"] == Json::array({"request"}) &&
               turnTool("start_task")["properties"]["sessionRef"]["type"] == "string" &&
-              turnTool("start_task")["properties"]["resume"]["type"] == "boolean" &&
               turnTool("start_task")["properties"]["sourceResultMessageId"]["type"] == "integer" &&
               turnTool("start_task")["properties"]["environments"]["minItems"] == 1 &&
               !turnTool("start_task")["properties"]["environments"].contains("maxItems") &&
@@ -618,21 +521,14 @@ void responseContract() {
               turnTool("start_task")["properties"]["sessionModel"]["properties"]["providerInstanceId"]["type"] == "string" &&
               turnTool("start_task")["properties"]["sessionModel"]["required"] == Json::array({"model", "providerInstanceId"}) &&
               turnTool("start_task")["properties"]["sessionModel"]["additionalProperties"] == false &&
-              turnTool("change_task")["required"] == Json::array({"taskId", "generation", "revisionId", "instruction"}) &&
-              turnTool("change_task")["properties"]["revisionId"]["minimum"] == 0 &&
-              turnTool("change_task")["properties"]["projectId"]["type"] == "string" &&
-              turnTool("cancel_task")["required"] == Json::array({"taskId", "generation"}) &&
-              turnTool("cancel_task")["properties"]["destination"]["type"] == "string" &&
-              turnTool("cancel_task")["properties"]["environmentId"]["type"] == "string" &&
-              turnTool("cancel_task")["properties"]["projectId"]["type"] == "string" &&
+              turnTool("cancel_task")["required"] == Json::array({"taskId"}) &&
+              turnTool("complete_task")["required"] == Json::array({"taskId", "report"}) &&
+              turnTool("answer_session_question")["required"] == Json::array({"taskId", "answers"}) &&
               turnTool("find_tasks")["required"] == Json::array() && turnTool("find_tasks")["properties"]["taskId"]["type"] == "integer" &&
-              turnTool("send_to_task")["properties"]["generation"]["minimum"] == 0 &&
+              turnTool("send_to_task")["required"] == Json::array({"taskId", "instruction"}) &&
+              turnTool("send_to_task")["properties"]["newSession"]["type"] == "boolean" &&
               turnTool("reply")["properties"]["suggestions"]["maxItems"] == 4,
           "conversation provider request must offer the conversation tools");
-    check(turnTool("record_task_blocker")["required"] == Json::array({"taskId", "generation", "blockerReason"}) &&
-              turnTool("withdraw_task_question")["required"] == Json::array({"taskId", "generation", "waitId"}) &&
-              turnTool("withdraw_task_question")["properties"]["generation"]["minimum"] == 0,
-          "blocker and withdrawal schemas must expose their exact task targets");
     for (auto name : {"list_secrets", "list_connections", "check_environment_readiness"})
         check(turnTool(name).at("required") == Json::array(), "unexpected mandatory access-tool parameter");
     check(turnTool("request_bot_change").at("required") == Json::array({"operation", "targetBotId", "name"}) &&
@@ -746,32 +642,34 @@ void responseContract() {
     input.images.clear();
 
     const Json call = {{"type", "function_call"},
-                       {"name", "complete"},
+                       {"name", "complete_task"},
                        {"namespace", "flock"},
                        {"status", "completed"},
-                       {"arguments", R"({"reason":"Evidence provided","report":"Done"})"}};
-    input.tools = {"complete"};
+                       {"arguments", R"({"reason":"Evidence provided","report":"Done","taskId":3})"}};
+    input.tools = {"complete_task"};
     const auto completeRequest = responseRequest(input);
     const auto valid = responseDecision(Json::array({{{"type", "reasoning"}}, call}), completeRequest).calls.at(0);
-    check(valid.tool == "complete" && valid.reason == "Evidence provided" && valid.args == Json{{"report", "Done"}},
+    check(valid.tool == "complete_task" && valid.reason == "Evidence provided" && valid.args == Json{{"report", "Done"}, {"taskId", 3}},
           "Responses call did not map to core decision");
     const auto learnings = Json::array({{{"text", "./scripts/verify.sh runs the full check."}, {"runId", "verified-run"}}});
-    const auto learningCall = modelCall("complete", {{"reason", "Evidence provided"}, {"report", "Done"}, {"learnings", learnings}});
+    const auto learningCall =
+        modelCall("complete_task", {{"reason", "Evidence provided"}, {"report", "Done"}, {"taskId", 3}, {"learnings", learnings}});
     input.learningRunId = "verified-run";
     const auto learningRequest = responseRequest(input);
-    const auto& completion = toolParameters(learningRequest, "complete");
+    const auto& completion = toolParameters(learningRequest, "complete_task");
     const auto& learningSchema = completion.at("properties").at("learnings");
     // The Run is named in event.task.resultRunId and checked when the learnings are merged, so the schema stays the same
     // for every task and the tool definitions can be reused from the prompt cache.
-    check(completion.at("required") == Json::array({"report"}) && !learningSchema.contains("maxItems") &&
+    check(completion.at("required") == Json::array({"taskId", "report"}) && !learningSchema.contains("maxItems") &&
               learningSchema.at("items").at("properties").at("text").at("maxLength") == 1000 &&
               !learningSchema.at("items").at("properties").at("runId").contains("enum") &&
-              toolParameters(completeRequest, "complete") == completion &&
+              toolParameters(completeRequest, "complete_task") == completion &&
               responseDecision(learningCall, learningRequest).calls.at(0).args.at("learnings") == learnings,
           "Completion did not round-trip optional learnings with a schema independent of the verified Run");
-    check(responseDecision(modelCall("complete", {{"report", "Done"}}), completeRequest).calls.at(0).reason.empty(),
+    check(responseDecision(modelCall("complete_task", {{"report", "Done"}, {"taskId", 3}}), completeRequest).calls.at(0).reason.empty(),
           "Completion without a reason was rejected");
-    rejects<ModelError>([&] { responseDecision(modelCall("complete", {{"report", "Done"}, {"reason", " \t"}}), completeRequest); },
+    rejects<ModelError>(
+        [&] { responseDecision(modelCall("complete_task", {{"report", "Done"}, {"taskId", 3}, {"reason", " \t"}}), completeRequest); },
                         "Completion with a blank reason was accepted");
     for (const auto* key : {"namespace", "status"}) {
         auto incomplete = call;
@@ -780,7 +678,7 @@ void responseContract() {
         incomplete[key] = nullptr;
         rejects<ModelError>([&] { responseDecision(Json::array({incomplete}), completeRequest); }, "null provider qualifier");
     }
-    rejects<ModelError>([&] { responseDecision(Json::array({call}), turn); }, "state-invalid tool accepted");
+    rejects<ModelError>([&] { responseDecision(Json::array({call}), batchRequest); }, "state-invalid tool accepted");
     rejects<ModelError>([&] { responseDecision(Json::array(), completeRequest); }, "missing tool accepted");
 }
 
@@ -810,80 +708,33 @@ void missingChatGPTSignInIsTyped() {
     }
 }
 
-void fixedDemoWithUserCriteriaAndContinuation() {
+// Starts a task through the fixed demo the way a person does, and waits for it to settle.
+Id runDemoTask(Store& store, Runtime& runtime, const Intake& intake, std::string_view key, std::string_view text) {
+    ConversationIntake(store).receive(localOwner, intake, key, text);
+    runtime.runConversations();
+    const auto tasks = TaskList(store).tasks(intake.botId, 0, 1);
+    check(!tasks.empty() && tasks.front().request == text, "the fixed demo did not start the request");
+    return tasks.front().id;
+}
+
+void fixedDemoRunsAndContinuesATask() {
     TemporaryDirectory fixture;
     Store store(fixture.path / "state.db");
-    struct ChangeModel final : Model {
-        std::string tool;
-        Json args;
-        ModelTurn decide(const ModelInput& input) override { return {{choose(input)}}; }
-        Decision choose(const ModelInput& input) {
-            if (!input.event.at("turn").empty()) return {"reply", {{"text", "Saved."}}, "Confirm"};
-            auto call = args;
-            for (const auto& task : input.task.at("tasks")) {
-                if (task.at("taskId") != call.at("taskId")) continue;
-                call["generation"] = task.at("generation");
-                if (tool == "change_task") call["revisionId"] = task.at("revisionId");
-            }
-            call["instruction"] = input.event.at("text");
-            return {tool, call, "Apply the fixture's request"};
-        }
-    } changes;
     auto t3 = makeDemoT3();
     const auto demo = makeDemoModel();
-    const auto notes = [](auto) { return std::string{}; };
-    const Intake intake{"demo", "Measure the result", "local", "project"};
-    const auto tickUntil = [](Runtime& runtime, const auto& ready, std::string_view message) {
-        for (int step = 0; step < 12 && !ready(); ++step) runtime.tick();
-        check(ready(), message);
-    };
-    const auto task = TaskIntake(store).submit(intake);
-    {
-        Runtime routing(store, changes, *t3, notes);
-        changes.tool = "change_task";
-        changes.args = {{"taskId", task}, {"doneWhen", "Confirm the output"}};
-        ConversationIntake(store).receive(localOwner, intake, "criteria", "Completion criteria: Confirm the output");
-        routing.runConversations();
-    }
-    check(Tasks(store).task(task).task.doneWhen == "" &&
-              Tasks(store).task(task).task.criteriaProposal.value().doneWhen == "Confirm the output",
-          "the requested criteria was prematurely marked as fixed");
-    {
-        Runtime runtime(store, *demo, *t3, notes);
-        tickUntil(runtime, [&] { return Tasks(store).task(task).task.state == TaskState::running; }, "the fixed demo never started");
-    }
-    const auto first = Tasks(store).task(task);
-    check(first.task.doneWhen == "Confirm the output" && first.runs.size() == 1,
-          "the fixed demo failed to delegate with the user's provisional criteria");
-    {
-        Runtime routing(store, changes, *t3, notes);
-        changes.tool = "send_to_task";
-        changes.args = {{"taskId", task}};
-        ConversationIntake(store).receive(localOwner, intake, "follow-up", "Include the exact sample count");
-        routing.runConversations();
-    }
-    {
-        Runtime runtime(store, *demo, *t3, notes);
-        tickUntil(
-            runtime, [&] { return Tasks(store).task(task).task.state == TaskState::completed; },
-            "the fixed demo did not finish its continuation");
-    }
-    const auto runs = Tasks(store).task(task).runs;
-    check(runs.size() == 2 && runs[0].run.ref.threadId == runs[1].run.ref.threadId && runs[0].run.ref.runId != runs[1].run.ref.runId,
-          "the fixed demo follow-up started another Session");
-    check(std::ranges::any_of(TaskHistory(store).history(task),
-                              [](const Json& entry) {
-                                  const auto& data = entry.at("data");
-                                  return entry.at("kind") == "decision" && data.at("tool") == "follow_up" &&
-                                         data.at("reason") == "Send the person's new instructions";
-                              }),
-          "task history lost the reason for further work");
-    check(lastTaskEvent(store, task, "completed").at("data").at("reason") == "Nobody asked for more work after the Session finished",
-          "task history lost the reason for completion");
+    Runtime runtime(store, *demo, *t3, [](auto) { return std::string{}; });
+    const Intake intake{"demo", "", "local", "project"};
+    const auto task = runDemoTask(store, runtime, intake, "measure", "Measure the result");
+    for (int i = 0; i < 12 && Tasks(store).task(task).open(); ++i) runtime.tick();
+    const auto done = Tasks(store).task(task);
+    check(done.state == TaskState::completed && done.sessions.size() == 1 && !done.report.empty() &&
+              std::ranges::any_of(TaskHistory(store).history(task),
+                                  [](const Json& entry) { return entry.at("kind") == "completed"; }),
+          "the fixed demo did not finish its task with a report");
     Command followUp;
     followUp.tool = CommandTool::follow_up;
     followUp.actionId = "persisted-demo-action";
-    followUp.target = {runs[0].run.ref.threadId, runs[0].run.ref.runId, {}, {}};
+    followUp.target = {done.sessions[0].threadId, done.sessions[0].runId, {}, {}};
     const auto sent = t3->send(followUp);
     const auto reconciled = t3->reconcile(followUp);
     check(sent.run.threadId == followUp.target.threadId && sent.run.runId == reconciled.run.runId &&
@@ -897,9 +748,9 @@ void fixedDemoFollowUpKeepsTheExplainedResult() {
     const auto demo = makeDemoModel();
     const auto t3 = makeDemoT3();
     Runtime runtime(store, *demo, *t3, [](auto) { return std::string{}; });
-    const Intake intake{"demo", "Measure the result", "local", "project"};
-    const auto task = TaskIntake(store).submit(intake);
-    for (int i = 0; i < 12 && Tasks(store).task(task).task.state != TaskState::completed; ++i) runtime.tick();
+    const Intake intake{"demo", "", "local", "project"};
+    const auto task = runDemoTask(store, runtime, intake, "measure", "Measure the result");
+    for (int i = 0; i < 12 && Tasks(store).task(task).open(); ++i) runtime.tick();
     const auto result = lastTaskEvent(store, task, "completed").at("id").get<Id>();
     const auto replyTo = [&](Id message) {
         for (const auto& row : Conversations(store).conversation("demo"))
@@ -919,26 +770,34 @@ void fixedDemoFollowUpKeepsTheExplainedResult() {
           "a follow-up to the fixed demo's explanation started work instead of reading the same result");
 }
 
-void fixedDemoAnswersAnAnchoredQuestion() {
+void fixedDemoAnswersASessionQuestion() {
     TemporaryDirectory fixture;
     Store store(fixture.path / "state.db");
     const auto demo = makeDemoModel();
     const auto t3 = makeDemoT3();
     Runtime runtime(store, *demo, *t3, [](auto) { return std::string{}; });
-    const Intake intake{"demo", "ask: Which dataset should I use?", "local", "project"};
-    const auto task = TaskIntake(store).submit(intake);
-    for (int i = 0; i < 12 && Tasks(store).task(task).task.state != TaskState::waiting; ++i) runtime.tick();
-    const auto question = Tasks(store).task(task).wait.value().messageId.value();
+    const Intake intake{"demo", "", "local", "project"};
+    const auto task = runDemoTask(store, runtime, intake, "ask", "ask: Which dataset should I use?");
+    for (int i = 0; i < 12 && Tasks(store).task(task).displayState() != "waiting"; ++i) runtime.tick();
+    const auto events = Conversations(store).conversation("demo");
+    check(Tasks(store).task(task).displayState() == "waiting" &&
+              std::ranges::any_of(events,
+                                  [](const Json& event) {
+                                      return event.at("kind") == "conversation_reply" &&
+                                             event.at("data").value("text", "").starts_with("The demo Session asks:");
+                                  }),
+          "the fixed demo did not tell the person about its Session's question");
 
-    ConversationIntake(store).receive(localOwner, intake, "dataset-answer", "Use the release dataset", question);
+    ConversationIntake(store).receive(localOwner, intake, "dataset-answer", "Use the release dataset");
     runtime.runConversations();
-    for (int i = 0; i < 12 && Tasks(store).task(task).task.state != TaskState::completed; ++i) runtime.tick();
-    const auto history = TaskHistory(store).history(task);
-    check(Tasks(store).task(task).task.state == TaskState::completed &&
-              std::ranges::any_of(
-                  history,
-                  [](const Json& event) { return event["kind"] == "user_answer" && event["data"]["text"] == "Use the release dataset"; }),
-          "the fixed demo did not pass the anchored answer to its task");
+    for (int i = 0; i < 12 && Tasks(store).task(task).open(); ++i) runtime.tick();
+    check(Tasks(store).task(task).state == TaskState::completed &&
+              std::ranges::any_of(Conversations(store).conversation("demo"),
+                                  [](const Json& event) {
+                                      return event.at("kind") == "conversation_reply" &&
+                                             event.at("data").value("text", "") == "I passed your answer to the Session.";
+                                  }),
+          "the fixed demo did not pass the person's answer to its Session");
 }
 
 void botCreationCollisionIsRecoverable() {
@@ -1448,10 +1307,6 @@ void savedSettingsStayReadableUnderARestrictiveUmask() {
 int main() {
     try {
         configuredSchedules();
-        for (const auto failure : {NotesFailurePoint::Planning, NotesFailurePoint::Dispatch, NotesFailurePoint::ProfileDefaults}) {
-            unavailableAutomationNotesDoNotOwnTheProject(NotesRecovery::Restore, failure);
-            unavailableAutomationNotesDoNotOwnTheProject(NotesRecovery::Edit, failure);
-        }
         pinnedConversationDestinations();
         notesAndRoutingOnRestart();
         notesAcrossConversationAndWork();
@@ -1465,8 +1320,8 @@ int main() {
             Store store(temp.path / "state.db");
             sessionConversationDispatch(store, botConfig());
         }
-        fixedDemoWithUserCriteriaAndContinuation();
-        fixedDemoAnswersAnAnchoredQuestion();
+        fixedDemoRunsAndContinuesATask();
+        fixedDemoAnswersASessionQuestion();
         fixedDemoFollowUpKeepsTheExplainedResult();
         botCreationCollisionIsRecoverable();
         conversationCreatedBotAvatars();

@@ -1,93 +1,44 @@
 #pragma once
 
-#include "flock/outbox.hpp"
-#include "flock/outbox_instruction.hpp"
-#include "flock/run_report.hpp"
 #include "flock/session_ref.hpp"
+#include "flock/task_attachment.hpp"
 #include "flock/task_context.hpp"
 #include "flock/task_interaction.hpp"
-#include "flock/wait.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
 
 namespace flockv0 {
-enum class TaskState { queued, deciding, sending, running, waiting, external_waiting, cancelling, completed, cancelled };
+// A task is the Bot's record of work it handed to T3 Sessions. The Bot decides every next step.
+enum class TaskState { open, completed, cancelled };
 
 std::string_view taskStateName(TaskState);
+std::optional<TaskState> taskStateFromName(std::string_view);
 
-struct TaskRoute {
-    std::string environmentId, projectId, gatewayEnvironmentId;
-};
+// What Flock last knew about one Session's Run. "sending" means the outcome of a send is not known yet.
+enum class TaskSessionStatus { sending, running, question, finished, failed, interrupted, unknown };
 
-struct RunTarget {
+std::string_view taskSessionStatusName(TaskSessionStatus);
+std::optional<TaskSessionStatus> taskSessionStatusFromName(std::string_view);
+
+struct TaskSession {
+    std::int64_t id = 0;
+    // The friendly destination name when a task runs on several environments.
     std::string name;
-    TaskRoute route;
-};
+    std::string environmentId, gatewayEnvironmentId, projectId, threadId, runId, link;
+    TaskSessionStatus status = TaskSessionStatus::sending;
+    std::optional<Question> question{};
+    std::string detail{};
 
-enum class DestinationRunPhase { queued, running, confirmation_pending };
-using DestinationRunStatus = std::variant<DestinationRunPhase, std::string>;
-
-struct DestinationReport {
-    std::string commit, text, sessionCreatedAt;
-    RunEvidence::Availability evidence;
-};
-
-struct DestinationRun {
-    std::string actionId, name, environmentId;
-    RunAssignment assignment{};
-    RunRef ref{};
-    bool explicitDirectGateway = false;
-    DestinationRunStatus status = DestinationRunPhase::queued;
-    std::optional<std::int64_t> retryAt{}, stopRetryAt{};
-    unsigned evidenceAttempts = 0;
-    std::optional<DestinationReport> report{};
-    std::optional<std::string> detail{};
-
-    bool outstanding() const { return std::holds_alternative<DestinationRunPhase>(status); }
-    bool inPhase(DestinationRunPhase phase) const { return status == DestinationRunStatus{phase}; }
-};
-
-std::string_view destinationRunStatusName(const DestinationRunStatus&);
-enum class RunOutcome { all_completed, partial_failure, failed };
-std::string_view runOutcomeName(RunOutcome);
-
-using RunTargets = std::vector<RunTarget>;
-
-struct RunResults {
-    std::vector<DestinationRun> runs;
-    std::optional<RunOutcome> outcome{};
-};
-
-struct PendingDestination {
-    TaskRoute route;
-    bool pinned;
-};
-
-enum class RunStopIntent { cancel, replan };
-
-struct RunStop {
-    RunStopIntent intent;
-    std::optional<AssignedRun> run;
-    std::optional<std::int64_t> retryAt{}, reconcileAt{};
-};
-
-struct PendingRunReport {
-    SettledRunReport report;
-    std::int64_t retryAt;
-    int attempts;
-};
-
-struct TaskCriteriaProposal {
-    std::string doneWhen;
-    std::optional<std::int64_t> sourceMessageId;
+    bool active() const {
+        return status == TaskSessionStatus::sending || status == TaskSessionStatus::running || status == TaskSessionStatus::question;
+    }
+    SessionTarget target() const { return {environmentId, threadId, gatewayEnvironmentId == environmentId ? "" : gatewayEnvironmentId}; }
 };
 
 struct SessionModelSelection {
@@ -95,93 +46,30 @@ struct SessionModelSelection {
 };
 
 struct TaskData {
-    std::int64_t id = 0, generation = 0;
-    TaskState state = TaskState::queued;
-    std::string botId, request, intent, environmentId, projectId, doneWhen;
-    std::optional<std::string> gatewayEnvironmentId{};
-    std::optional<PendingDestination> pendingDestination{};
-    std::optional<std::int64_t> currentRevision{};
-    std::string actionId{};
-    std::int64_t eventId = 0;
-    std::optional<AssignedRun> activeRun{}, lastRun{};
-    std::optional<RunStop> runStop{};
-    std::variant<std::monostate, RunTargets, RunResults> destinations{};
-    bool replanning = false, queuedInT3 = false, cancelledByBotPause = false;
-    std::optional<std::string> replanningDetail{}, cancellationDetail{};
-    std::vector<OutboxInstruction> pendingInstructions{}, cancelledInstructions{};
-    std::vector<TaskAttachmentRef> initialAttachments{};
-    std::optional<PendingRunReport> pendingRunReport{};
-    std::optional<std::int64_t> t3CheckAt{};
-    std::optional<WorkSession> selectedSession{};
-    std::optional<SessionOrigin> sessionOrigin{};
-    bool newSessionRequired = false, freshContextRequested = false;
-    std::optional<std::string> launchWarning{};
-    std::int64_t createdAt = 0;
-    std::optional<TaskCriteriaProposal> criteriaProposal{};
-    std::optional<SessionModelSelection> requestedSessionModel{};
-    std::optional<std::string> requestedCommit{};
-    std::optional<std::string> waitingNote{};
-    std::optional<std::int64_t> externalCheckAt{};
-    std::optional<TaskQuestion> question{};
-    std::optional<RecordedTaskBlocker> blocker{};
-    std::optional<std::int64_t> sourceMessageId{}, sourceTaskId{};
-    std::optional<bool> sourceMessageCoversFullRequest{};
+    std::int64_t id = 0;
+    TaskState state = TaskState::open;
+    std::string botId, request, doneWhen;
+    std::optional<std::int64_t> sourceMessageId{};
     std::optional<std::string> requester{};
-    std::vector<OutboxSource> sourceResultRefs{};
-    std::optional<TaskRestart> restartContext{};
     std::optional<TaskTrigger> trigger{};
-    nlohmann::json config = nlohmann::json::object();
+    std::optional<SessionOrigin> sessionOrigin{};
+    std::optional<SessionModelSelection> sessionModel{};
+    std::optional<std::string> commit{};
+    std::vector<TaskAttachmentRef> attachments{};
+    // The closing report the Bot wrote, or why the task was cancelled.
+    std::string report{};
+    std::int64_t createdAt = 0;
+    std::vector<TaskSession> sessions{};
 
-    bool hasDestinations() const { return !std::holds_alternative<std::monostate>(destinations); }
-    std::span<const RunTarget> runTargets() const {
-        if (const auto* targets = std::get_if<RunTargets>(&destinations)) return *targets;
-        return {};
-    }
-    std::span<const DestinationRun> runResults() const {
-        if (const auto* results = std::get_if<RunResults>(&destinations)) return results->runs;
-        return {};
-    }
-    std::optional<RunOutcome> runOutcome() const {
-        if (const auto* results = std::get_if<RunResults>(&destinations)) return results->outcome;
-        return std::nullopt;
-    }
+    bool open() const { return state == TaskState::open; }
+    bool running() const;
+    // The five states a person sees: queued, running, waiting (for a person), completed and cancelled.
+    std::string_view displayState() const;
+    const TaskSession* session(std::int64_t id) const;
+    TaskSession* session(std::int64_t id);
 };
 
-bool terminal(const TaskData&);
-
-struct TaskRevision {
-    std::int64_t id, number;
-    std::string intent, doneWhen;
-    std::optional<std::int64_t> sourceMessageId;
-};
-
-struct TaskBlocker {
-    std::int64_t id;
-    std::string botId, request;
-    TaskState state;
-};
-
-struct TaskPresence {
-    TaskState state;
-    bool replanning;
-};
-
-struct TaskRunView {
-    AssignedRun run;
-    std::string actionId;
-    std::optional<std::string> status{}, sessionCreatedAt{};
-    bool operator==(const TaskRunView&) const = default;
-};
-
-struct TaskView {
-    TaskData task;
-    std::optional<Wait> wait{};
-    std::optional<TaskBlocker> blockedBy{};
-    std::optional<OutboxAction> pendingAction{};
-    std::vector<TaskRunView> runs{};
-    std::vector<TaskRevision> revisions{};
-};
-
-nlohmann::json taskJson(const TaskView&);
-nlohmann::json taskJson(const std::vector<TaskView>&);
+nlohmann::json taskSessionJson(const TaskSession&);
+nlohmann::json taskJson(const TaskData&);
+nlohmann::json taskJson(const std::vector<TaskData>&);
 }

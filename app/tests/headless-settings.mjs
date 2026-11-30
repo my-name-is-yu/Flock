@@ -67,7 +67,7 @@ try {
   const stopped = once(daemon, "close");
   try {
     const completed = await waitForState(received.messageId, "completed");
-    assert.match(completed.lastRun.runId, /^demo-run-/);
+    assert.match(completed.sessions.at(-1).runId, /^demo-run-/);
     cli("rules", "add", ...launch);
     cli("rules", "add", ...launch);
     const [{kind, action, target, createdAt}, ...other] = cli("rules", "list");
@@ -75,13 +75,17 @@ try {
     assert.ok(createdAt > 0);
     assert.deepEqual(other, []);
 
-    const next = cli("message", "release", "Check again");
-    const blocked = await waitForState(next.messageId, "waiting");
-    assert.equal(blocked.wait.reason, "settings");
-    assert.match(blocked.wait.text, /denied by installation policy/);
-    assert.equal(blocked.lastRun, null);
+    // The installation policy stops the Bot from starting work, so no task is saved.
+    const blocked = cli("message", "release", "Check again");
+    const deadline = Date.now() + 10000;
+    while (cli("usage").requests.find((row) => row.messageId === blocked.messageId)?.state !== "done") {
+      assert.ok(Date.now() < deadline, "The blocked message's turn did not finish");
+      await setTimeout(50);
+    }
     assert.deepEqual(cli("rules", "remove", ...launch), []);
+    const next = cli("message", "release", "Check once more");
     await waitForState(next.messageId, "completed");
+    assert.equal(cli("tasks", "release").find((item) => item.sourceMessageId === blocked.messageId), undefined);
   } finally {
     daemon.kill();
     await stopped;

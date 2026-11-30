@@ -9,7 +9,7 @@
 namespace flockv0 {
 struct Person;
 class Store;
-struct TaskView;
+struct TaskData;
 }
 
 namespace flockv0::web {
@@ -19,8 +19,8 @@ Json botDmParticipant(const Json&);
 Json botDm(Store&, std::string_view bot, std::string_view peer, Id before, Id anchor);
 Json botSettings(const Json&);
 void projectMemoryHistoryLinks(Json&);
-Json botView(Store&, const Json&, const std::vector<TaskView>* changedSessionTasks = nullptr, const Person* viewer = nullptr);
+Json botView(Store&, const Json&, const std::vector<TaskData>* changedSessionTasks = nullptr, const Person* viewer = nullptr);
 Json conversation(Store&, std::string_view bot, Id before, const Person* viewer = nullptr);
 Json sessions(Store&, std::string_view bot, Id before);
-Json sessionGroups(const std::vector<TaskView>& tasks);
+Json sessionGroups(const std::vector<TaskData>& tasks);
 } // namespace flockv0::web

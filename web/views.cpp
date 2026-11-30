@@ -8,10 +8,8 @@
 #include "flock/policy.hpp"
 #include "flock/secrets.hpp"
 #include "flock/json.hpp"
-#include "flock/run_ref.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
-#include "flock/wait.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -22,7 +20,6 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
-#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -93,12 +90,6 @@ Json runView(const Json& run, std::string_view environment) {
     return runView(environment, field(run, "threadId"), field(run, "runId"), field(run, "link"));
 }
 
-Json runView(const std::optional<AssignedRun>& run, std::string_view environment) {
-    if (!run) return nullptr;
-    if (!run->environmentId.empty()) environment = run->environmentId;
-    return runView(environment, run->ref.threadId, run->ref.runId, run->ref.link);
-}
-
 Json avatarView(const Json& source, std::string_view botId) {
     Json view = Json::object();
     copyFields(view, source, {"kind", "example", "icon", "color", "eyeColor", "filename", "version"});
@@ -126,15 +117,6 @@ Json botSummary(const Json& bot) {
     return summary;
 }
 
-Json waitView(const Wait& wait) {
-    const auto reason = wait.reason();
-    Json view = {{"id", wait.id}, {"reason", waitReasonName(reason)}};
-    if (wait.messageId) view["messageId"] = *wait.messageId;
-    if (reason != WaitReason::policy_approval) view["text"] = wait.text;
-    if (reason == WaitReason::user_question) view["choices"] = wait.choices();
-    return view;
-}
-
 Json eventView(const Json& event, const markdown::SensitiveText& sensitive, Store& store, const Person* viewer) {
     auto view = Json::object();
     const auto kind = field(event, "kind");
@@ -145,16 +127,8 @@ Json eventView(const Json& event, const markdown::SensitiveText& sensitive, Stor
     const auto renderMarkdown = [&](const char* key) {
         if (const auto text = field(data, key); !text.empty()) details["textHtml"] = markdown::toHtml(text, sensitive);
     };
-    if (kind == "waiting")
-        details = data;
-    else if (kind == "request") {
-        copyFields(details, data, {"text", "source", "messageId"});
-    } else if (kind == "wait_closed")
-        copyFields(details, data, {"waitId", "resolution"});
-    else if (kind == "cancelled")
-        copyFields(details, data, {"request"});
-    else if (kind == "user_answer")
-        copyFields(details, data, {"text", "waitId", "question"});
+    if (kind == "cancelled")
+        copyFields(details, data, {"request", "text"});
     else if (kind == "memory_remembered" || kind == "memory_learned") {
         copyFields(details, data,
                    {"text", "revisionId", "version", "canUndo", "undone", "taskTitle", "requestEventId", "diffSummary", "docId"});
@@ -171,24 +145,12 @@ Json eventView(const Json& event, const markdown::SensitiveText& sensitive, Stor
         if (viewer && !peerBotId.empty() && Policy{store}.allows(*viewer, Action::bot_view, peerBotId))
             copyFields(details, data, {"peerBotId", "messageId"});
     } else if (kind == "completed") {
-        copyFields(details, data, {"text", "revisionId", "runOutcome", "requestedCommit"});
+        copyFields(details, data, {"text"});
         renderMarkdown("text");
-        if (data.contains("source")) {
-            const auto& source = data.at("source");
-            auto run = runView(source, field(source, "environmentId"));
-            if (!run.is_null()) {
-                const auto status = field(source, "status");
-                if (!status.empty() && !field(run, "runId").empty()) details["runStatus"] = status;
-                copyFields(run, source, {"itemId"});
-                details["run"] = std::move(run);
-            }
-        }
     } else if (kind == "report") {
-        copyFields(details, data,
-                   {"report", "status", "resultRunId", "truncated", "itemId", "revisionId", "destination", "commit", "requestedCommit"});
-        if (data.contains("evidenceStatus")) copyFields(details, data, {"evidenceStatus"});
-        if (data.contains("evidenceStatus") || data.contains("destination")) copyFields(details, data, {"detail"});
-        details["run"] = runView(data.at("run"), field(data, "environmentId"));
+        copyFields(details, data, {"report", "status", "resultRunId", "truncated", "itemId", "detail", "sessionId"});
+        if (const auto name = field(data, "name"); !name.empty()) details["destination"] = name;
+        details["run"] = runView(data, field(data, "environmentId"));
         renderMarkdown("report");
     } else if (kind == "conversation_message" || kind == "conversation_reply") {
         copyFields(
@@ -254,10 +216,8 @@ void conversationSummary(Json& row, Store& store, std::string_view bot) {
     for (auto event = events.rbegin(); event != events.rend(); ++event) {
         const auto kind = field(*event, "kind");
         const auto& data = event->at("data");
-        const auto wait = kind == "waiting" ? std::optional{TaskHistory::waitingEvent(*event)} : std::nullopt;
-        const bool incoming = kind == "report" || kind == "completed" || kind == "conversation_reply" ||
-                              (wait && wait->reason() != WaitReason::policy_approval && wait->reason() != WaitReason::t3_input);
-        auto text = wait ? wait->text : field(data, kind == "report" ? "report" : "text");
+        const bool incoming = kind == "report" || kind == "completed" || kind == "conversation_reply";
+        auto text = field(data, kind == "report" ? "report" : "text");
         if (incoming) {
             if (!latestIncoming) latestIncoming = event->at("id").get<Id>();
             if (!text.empty()) {
@@ -277,139 +237,45 @@ void conversationSummary(Json& row, Store& store, std::string_view bot) {
     row["latestIncomingEventId"] = latestIncoming;
 }
 
-std::string_view displayState(TaskState state, bool replanning = false, bool queuedInT3 = false) {
-    if (state == TaskState::cancelling || ((state != TaskState::cancelled && state != TaskState::completed) && replanning))
-        return "stopping";
-    if (state == TaskState::running && queuedInT3) return "queued";
-    return taskStateName(state);
-}
-
-std::string_view displayState(const TaskData& task) {
-    return displayState(task.state, task.replanning, task.queuedInT3);
+std::string_view sessionState(const TaskSession& session) {
+    switch (session.status) {
+    case TaskSessionStatus::sending:
+    case TaskSessionStatus::running: return "running";
+    case TaskSessionStatus::question: return "waiting";
+    case TaskSessionStatus::finished: return "completed";
+    default: return taskSessionStatusName(session.status);
+    }
 }
 
 Json taskSummary(const TaskData& task) {
-    Json result = {{"state", displayState(task)}, {"id", task.id}, {"request", task.request}, {"generation", task.generation}};
-    if (task.state == TaskState::external_waiting && task.waitingNote) result["waitingNote"] = *task.waitingNote;
-    if (task.currentRevision) result["currentRevision"] = *task.currentRevision;
-    result["createdAt"] = task.createdAt;
-    return result;
-}
-
-Json verificationRun(const DestinationRun& source) {
-    auto run = runView(source.environmentId, source.ref.threadId, source.ref.runId, source.ref.link);
-    if (run.is_null()) run = Json::object();
-    run["name"] = source.name;
-    run["environmentId"] = source.environmentId;
-    if (source.report) run["commit"] = source.report->commit;
-    run["state"] = destinationRunStatusName(source.status);
-    if (source.inPhase(DestinationRunPhase::confirmation_pending) && !field(run, "runId").empty() && source.detail)
-        run["detail"] = *source.detail;
-    return run;
-}
-
-Json currentWait(const TaskData& task, const Wait& wait) {
-    auto result = taskSummary(task);
-    const auto& env = task.environmentId;
-    auto& view = result["wait"] = waitView(wait);
-    auto& run = view["run"];
-    if (wait.run) {
-        const auto& saved = wait.run->run;
-        const auto environment = wait.run->environmentId && !wait.run->environmentId->empty() ? *wait.run->environmentId : env;
-        run = runView(environment, saved.threadId, saved.runId, saved.link);
+    Json result = {{"state", task.displayState()}, {"id", task.id}, {"request", task.request}, {"createdAt", task.createdAt}};
+    auto& sessions = result["sessions"] = Json::array();
+    for (const auto& session : task.sessions | std::views::reverse) {
+        auto view = runView(session.environmentId, session.threadId, session.runId, session.link);
+        if (view.is_null()) continue;
+        if (!session.name.empty()) view["name"] = session.name;
+        view["state"] = sessionState(session);
+        if (!session.detail.empty()) view["detail"] = session.detail;
+        sessions.push_back(std::move(view));
     }
-    if (run.is_null()) run = runView(task.lastRun, env);
     return result;
-}
-
-Json sessionGroup(const TaskView& view) {
-    const auto& task = view.task;
-    auto sessions = Json::array();
-    const auto& env = task.environmentId;
-    const auto& activeRun = task.activeRun;
-    std::set<std::pair<std::string, std::string>> seen;
-    for (const auto& entry : view.runs | std::views::reverse) {
-        const auto& run = entry.run;
-        const auto& environment = run.environmentId.empty() ? env : run.environmentId;
-        const auto& thread = run.ref.threadId;
-        const auto& runId = run.ref.runId;
-        auto session = runView(environment, thread, runId, run.ref.link);
-        if (session.is_null()) continue;
-        if (!seen.emplace(environment, thread).second) continue;
-        const bool active = activeRun && runId == activeRun->ref.runId && thread == activeRun->ref.threadId && environment == env;
-        session["state"] = active ? displayState(task) : entry.status.value_or("ended");
-        const auto result = std::ranges::find_if(task.runResults(), [&](const DestinationRun& check) {
-            return check.environmentId == run.environmentId && check.ref.threadId == thread && check.ref.runId == runId;
-        });
-        if (result != task.runResults().end()) {
-            session["name"] = result->name;
-            if (result->report) session["commit"] = result->report->commit;
-            session["state"] = destinationRunStatusName(result->status);
-        }
-        if (entry.sessionCreatedAt) session["createdAt"] = *entry.sessionCreatedAt;
-        sessions.push_back(std::move(session));
-    }
-    auto group = taskSummary(task);
-    group["sessions"] = std::move(sessions);
-    return group;
 }
 
 std::string_view botPresence(const auto& states) {
-    constexpr std::string_view priority[] = {"idle", "queued", "waiting", "thinking", "working", "stopping"};
+    constexpr std::string_view priority[] = {"idle", "queued", "waiting", "working"};
     std::size_t highest = 0;
     for (auto presence : states) {
-        if (presence == "running")
-            presence = "working";
-        else if (presence == "deciding" || presence == "sending")
-            presence = "thinking";
+        if (presence == "running") presence = "working";
         for (std::size_t i = highest + 1; i < std::size(priority); ++i)
             if (presence == priority[i]) highest = i;
     }
     return priority[highest];
 }
 
-Json activity(const std::vector<TaskList::ActiveTask>& activeTasks, std::string_view bot) {
-    const auto states = activeTasks | std::views::transform([](const auto& active) { return displayState(active.task); });
-    Json result = {{"presence", botPresence(states)},
-                   {"waits", Json::array()},
-                   {"queued", Json::array()},
-                   {"activeTasks", Json::array()},
-                   {"parallelTasks", Json::array()}};
-    for (const auto& [task, wait, blocker] : activeTasks) {
-        const bool waiting = task.state == TaskState::waiting && wait.has_value();
-        const bool needsAttention = waiting && (wait->reason() == WaitReason::bot_notes_unavailable || wait->reason() == WaitReason::auth ||
-                                                wait->reason() == WaitReason::settings);
-        if (waiting) result["waits"].push_back(currentWait(task, *wait));
-        if (!waiting || needsAttention) {
-            auto request = taskSummary(task);
-            request["session"] = runView(task.activeRun ? task.activeRun : task.lastRun, task.environmentId);
-            if (needsAttention) request["problem"] = waitView(*wait);
-            result["activeTasks"].push_back(std::move(request));
-        }
-        if (task.state == TaskState::queued && blocker) {
-            auto queued = taskSummary(task);
-            queued["blockedBy"] = Json::object();
-            if (blocker->botId == bot)
-                queued["blockedBy"] = {
-                    {"id", blocker->id}, {"botId", blocker->botId}, {"request", blocker->request}, {"state", displayState(blocker->state)}};
-            result["queued"].push_back(std::move(queued));
-        }
-        if (task.hasDestinations()) {
-            Json checks = Json::array();
-            for (const auto& target : task.runTargets())
-                checks.push_back({{"name", target.name},
-                                  {"environmentId", target.route.environmentId},
-                                  {"state", task.state == TaskState::cancelling ? "stopping" : "queued"}});
-            for (const auto& route : task.runResults()) {
-                auto run = verificationRun(route);
-                const bool activeRun = route.outstanding();
-                if (activeRun && task.state == TaskState::cancelling && !route.inPhase(DestinationRunPhase::confirmation_pending))
-                    run["state"] = "stopping";
-                checks.push_back(std::move(run));
-            }
-            result["parallelTasks"].push_back({{"id", task.id}, {"runs", std::move(checks)}});
-        }
-    }
+Json activity(const std::vector<TaskData>& activeTasks) {
+    const auto states = activeTasks | std::views::transform([](const TaskData& task) { return task.displayState(); });
+    Json result = {{"presence", botPresence(states)}, {"activeTasks", Json::array()}};
+    for (const auto& task : activeTasks) result["activeTasks"].push_back(taskSummary(task));
     return result;
 }
 } // namespace
@@ -448,7 +314,7 @@ void projectMemoryHistoryLinks(Json& result) {
 Json botList(Store& store, const Json& bots) {
     auto result = Json::array();
     if (bots.empty()) return result;
-    const auto statesByBot = TaskList(store).activeTaskStatesByBot();
+    const auto tasksByBot = TaskList(store).activeTasksByBot();
     for (const auto& bot : bots) {
         const auto id = field(bot, "id");
         if (id.empty()) continue;
@@ -456,13 +322,10 @@ Json botList(Store& store, const Json& bots) {
         // Keep the full text until the response redacts protected values.
         if (const auto soul = field(bot, "soul"); !soul.empty()) row["about"] = soul;
         conversationSummary(row, store, id);
-        const auto states = statesByBot.find(id);
-        if (states == statesByBot.end()) {
-            row["presence"] = "idle";
-        } else {
-            row["presence"] = botPresence(
-                states->second | std::views::transform([](const TaskPresence& task) { return displayState(task.state, task.replanning); }));
-        }
+        const auto tasks = tasksByBot.find(id);
+        row["presence"] = tasks == tasksByBot.end()
+                              ? std::string_view("idle")
+                              : botPresence(tasks->second | std::views::transform([](const TaskData& task) { return task.displayState(); }));
         result.push_back(std::move(row));
     }
     return result;
@@ -512,8 +375,6 @@ Json botDm(Store& store, std::string_view bot, std::string_view peer, Id before,
 Json conversation(Store& store, std::string_view bot, Id before, const Person* viewer) {
     auto events = Conversations(store).conversation(bot, before, conversationSize + 1, Conversations::ConversationEvents::all, viewer);
     const auto redactor = Policy{store}.secretRedactor(bot);
-    for (auto& event : events)
-        if (field(event, "kind") == "waiting") event["data"] = waitView(TaskHistory::waitingEvent(event));
     events = redactor.record(std::move(events), SecretRedactor::Fields::external);
     markdown::SensitiveText sensitive;
     if (!redactor.empty()) sensitive = [&](std::string_view text) { return redactor.containsProtectedText(text); };
@@ -535,22 +396,22 @@ Json sessions(Store& store, std::string_view bot, Id before) {
             result["sessionsBefore"] = page.back()["id"];
             break;
         }
-        page.push_back(sessionGroup(task));
+        page.push_back(taskSummary(task));
     }
     return result;
 }
 
-Json sessionGroups(const std::vector<TaskView>& tasks) {
+Json sessionGroups(const std::vector<TaskData>& tasks) {
     auto groups = Json::array();
-    for (const auto& task : tasks) groups.push_back(sessionGroup(task));
+    for (const auto& task : tasks) groups.push_back(taskSummary(task));
     return groups;
 }
 
-Json botView(Store& store, const Json& bot, const std::vector<TaskView>* changedSessionTasks, const Person* viewer) {
+Json botView(Store& store, const Json& bot, const std::vector<TaskData>* changedSessionTasks, const Person* viewer) {
     const auto id = field(bot, "id");
     auto result = conversation(store, id, 0, viewer);
     const auto activeTasks = TaskList(store).activeTasks(id);
-    result.update(activity(activeTasks, id));
+    result.update(activity(activeTasks));
     if (changedSessionTasks) {
         result["sessionTasks"] = sessionGroups(*changedSessionTasks);
     } else {

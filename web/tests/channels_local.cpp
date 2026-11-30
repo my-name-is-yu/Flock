@@ -159,12 +159,13 @@ void channelEndpoints(const std::filesystem::path& database) {
     event["externalMessageId"] = "prepare-local";
     Channels(store).receiveChannel(ChannelKind::slack, "Bearer fixture-channel", event, cb.intake);
     for (int i = 0; i < 4; ++i) runtime.tick();
-    const auto active = TaskList(store).activeTasks("release").at(0).task.activeRun;
-    check(active.has_value(), "Fixture Session did not start");
+    const auto tasks = TaskList(store).activeTasks("release");
+    check(!tasks.empty() && tasks.at(0).running(), "Fixture Session did not start");
+    const auto& active = tasks.at(0).sessions.back();
     const auto localFile = std::filesystem::canonical(database.parent_path()) / "session-local.txt";
     std::ofstream(localFile) << "Approved only for this Session";
-    model.local = {{"threadId", active->ref.threadId},
-                   {"runId", active->ref.runId},
+    model.local = {{"threadId", active.threadId},
+                   {"runId", active.runId},
                    {"machineId", "fixture"},
                    {"rules", Json::array({{{"operation", "read_file"}, {"path", localFile.string()}}})}};
     event["text"] = "Request local";

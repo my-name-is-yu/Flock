@@ -173,7 +173,7 @@ SELECT message_id,environment,thread,run,wake_on_end,notified,wake_skipped FROM 
     }
     auto runs = database_.query(R"SQL(
 SELECT t.source_message_id,r.environment_id,r.thread_id,r.run_id FROM runs r JOIN tasks t ON t.id=r.task_id
-WHERE t.source_message_id IS NOT NULL AND r.cancelled_before_start=0 ORDER BY r.rowid
+WHERE t.source_message_id IS NOT NULL ORDER BY r.rowid
 )SQL");
     while (runs.next())
         if (seenRuns.emplace(runs.string(1), runs.string(2), runs.string(3)).second)
@@ -182,11 +182,7 @@ WHERE t.source_message_id IS NOT NULL AND r.cancelled_before_start=0 ORDER BY r.
     while (tasks.next())
         if (auto* request = requestFor(tasks.number(0))) {
             ++request->tasks;
-            const auto state = tasks.string(1);
-            if (state == "waiting" || state == "external_waiting")
-                request->waiting = true;
-            else if (state != "completed" && state != "cancelled")
-                request->running = true;
+            if (tasks.string(1) == "open") request->running = true;
         }
 
     auto rows = Json::array();

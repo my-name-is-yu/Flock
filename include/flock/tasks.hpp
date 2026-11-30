@@ -6,13 +6,13 @@ namespace flockv0 {
 class Store;
 class Database;
 class TaskRecords;
-struct TaskView;
+struct TaskData;
 
 class Tasks {
 public:
     explicit Tasks(Store&);
 
-    TaskView task(Id taskId) const;
+    TaskData task(Id taskId) const;
     bool hasTask(Id taskId) const;
 private:
     Database& database_;

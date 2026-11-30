@@ -11,7 +11,7 @@ fi
 
 build_dir="$source_dir/build-live"
 cmake -S "$source_dir" -B "$build_dir" -DBUILD_TESTING=ON -DFLOCK_LIVE_TESTS=ON
-cmake --build "$build_dir" --config Debug --target flock_live_t3 flock_live_conversation
+cmake --build "$build_dir" --config Debug --target flock_live_t3
 
 temp_root=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
 report_dir=$(mktemp -d "$temp_root/flock-live.XXXXXXXX")

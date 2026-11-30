@@ -32,7 +32,6 @@ class ModelCalls;
 class SecretStorage;
 class SessionParticipationRecords;
 class TaskRecords;
-class WaitStorage;
 enum class ConversationReplyRoute;
 struct ConversationBotMessageEntry;
 struct ConversationWakeEntry;
@@ -41,10 +40,8 @@ struct Person;
 struct SessionOrigin;
 struct TaskData;
 struct VerifiedChannelMessage;
-struct Wait;
 namespace conversation {
 struct Message;
-struct QuestionAnchor;
 enum class PrincipalSource;
 }
 
@@ -52,12 +49,12 @@ class ConversationTurns {
 public:
     ConversationTurns(Database& database, AttachmentStorage& attachments, BotLifecycleStorage& botLifecycle, ChannelStorage& channelStorage,
                       GitStorage& gitStorage, Policy& permissions, JournalStorage& journalStorage, ModelCalls& modelCalls,
-                      SecretStorage& secretStorage, TaskRecords& taskRecords, WaitStorage& waitStorage,
+                      SecretStorage& secretStorage, TaskRecords& taskRecords,
                       ConversationMessages& conversationMessages, ChannelDeliveryQueue& channelDeliveries,
                       SessionParticipationRecords& sessionParticipations, ChannelConnectors& channelConnectors, TurnResults& turnResults)
         : database(database), attachments(attachments), botLifecycle(botLifecycle), channelStorage(channelStorage), gitStorage(gitStorage),
           permissions(permissions), journalStorage(journalStorage), modelCalls(modelCalls), secretStorage(secretStorage),
-          taskRecords(taskRecords), waitStorage(waitStorage), conversationMessages(conversationMessages),
+          taskRecords(taskRecords), conversationMessages(conversationMessages),
           channelDeliveries(channelDeliveries), sessionParticipations(sessionParticipations), channelConnectors(channelConnectors),
           turnResults(turnResults) {}
 
@@ -68,26 +65,20 @@ public:
                            const ConversationBotMessageEntry* botMessage = nullptr);
     // Starts a turn for the Bot that sent `source`, in the same conversation and with the same authority.
     Id enqueueWake(const conversation::Message& source, Json routing, const ConversationWakeEntry&, std::string_view clientId);
-    // Wakes the conversation that started a task, with the authority of the message that started it.
-    Id enqueueTaskWake(Id sourceMessage, ConversationWakeEntry, Id eventId);
-    Id enqueueTaskWake(Id sourceMessage, ConversationWakeEntry, std::string_view clientId);
-    static std::string taskWakeClientId(Id taskId, Id eventId);
     std::optional<Json> messageReceipt(const Person&, std::string_view bot, std::string_view clientId, std::string_view text, Id replyTo,
                                        const Json& attachments) const;
     std::vector<std::pair<std::string, Id>> pendingConversations(unsigned limit, Seconds now) const;
     bool isNextTurn(Id messageId) const;
     bool authorizeTurn(const conversation::Message&);
-    Json taskState(const TaskData& task, const conversation::Message&, bool fullContract = false) const;
-    // The task this wake reports on, while it waits for the conversation to decide what happens next.
-    std::optional<TaskData> wokenTask(const conversation::Message&) const;
-    std::optional<TaskData> questionWakeTask(const conversation::Message&) const;
+    // What the Bot sees of a task: its request, Sessions and latest reports.
+    Json taskView(const TaskData& task, bool full) const;
+    // The task a wake reports on.
+    std::optional<TaskData> wakeTask(const conversation::Message&) const;
     bool allowsSilentFinish(const conversation::Message&) const;
-    void finishTurn(const conversation::Message&, std::optional<std::string> text, const Json& suggestions, ConversationReplyRoute route,
-                    const conversation::QuestionAnchor* question = nullptr);
+    void finishTurn(const conversation::Message&, std::optional<std::string> text, const Json& suggestions, ConversationReplyRoute route);
     TaskData ownTask(Id taskId, const conversation::Message&) const;
     Json resultReference(Id messageId, const conversation::Message&) const;
     void deferConversation(Id, Seconds now);
-    const char* questionAnswerError(const TaskData& task, const conversation::Message&, const std::optional<Wait>&) const;
 private:
     Database& database;
     AttachmentStorage& attachments;
@@ -99,7 +90,6 @@ private:
     ModelCalls& modelCalls;
     SecretStorage& secretStorage;
     TaskRecords& taskRecords;
-    WaitStorage& waitStorage;
     ConversationMessages& conversationMessages;
     ChannelDeliveryQueue& channelDeliveries;
     SessionParticipationRecords& sessionParticipations;

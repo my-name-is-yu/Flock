@@ -27,7 +27,8 @@ struct FixedT3 : T3 {
         check(command.tool == CommandTool::answer_session_question, "unexpected command in fixture");
         replies.push_back(command);
         observations.erase(command.target.threadId);
-        return {Delivery::Kind::Accepted, {}, {}};
+        // Like the T3 adapter, an accepted answer names the Run it answered.
+        return {Delivery::Kind::Accepted, command.target, {}};
     }
     Delivery reconcile(const Command&) override { return {}; }
     Observation observe(const std::string&, const Json&, const RunRef& run) override { return observations[run.threadId]; }

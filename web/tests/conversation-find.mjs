@@ -194,9 +194,9 @@ function appFixtures() {
     if (path.startsWith('/api/schedules?')) return Response.json({ active: [], history: [], canManage: true });
     if (path.startsWith('/api/view?')) {
       return Response.json({
-        bot, events, olderBefore: 0, presence: 'idle', activeSessions: [], activeTasks: [], parallelTasks: [],
-        sessionTasks: [], sessionsBefore: 0, sessionCursor: 0, waits: [], canDecide: true,
-        composerPerson: 'local-owner', limits: { messageBytes: 16000, waitAnswerBytes: 8000, attachments: 4 },
+        bot, events, olderBefore: 0, presence: 'idle', activeTasks: [],
+        sessionTasks: [], sessionsBefore: 0, sessionCursor: 0, canDecide: true,
+        composerPerson: 'local-owner', limits: { messageBytes: 16000, attachments: 4 },
       });
     }
     if (path.startsWith('/api/conversation?')) return Response.json({ events, olderBefore: 0 });

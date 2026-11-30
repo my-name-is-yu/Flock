@@ -118,7 +118,7 @@ try {
   const { messageId } = await api('messages', {
     body: { botId, clientMessageId: 'unfinished', text: 'ask: Which release should I check?' }, status: 201,
   });
-  const waiting = await waitForTask(messageId, 'waiting');
+  const waiting = await waitForTask(messageId, 'open');
   assert.deepEqual(await deleteBot(botId, { status: 409 }), { error: 'bot_busy' });
   assert.deepEqual(botIds(await api('bots')), [botId, replacement.id].sort());
   assert.deepEqual(configuredSchedule(), ['active', nextRun]);
@@ -127,7 +127,15 @@ try {
   const history = cli('history', String(waiting.id));
   assert.ok(history.some(({ kind }) => kind === 'cancelled'));
 
-  assert.deepEqual(await deleteBot(botId), { ok: true });
+  // Cancelling closes the task at once; the Bot stays busy until its Session Run is interrupted.
+  const idleBy = Date.now() + 10000;
+  let deleted;
+  for (;;) {
+    deleted = await deleteBot(botId).catch((error) => error);
+    if (!(deleted instanceof Error) || Date.now() > idleBy) break;
+    await delay(50);
+  }
+  assert.deepEqual(deleted, { ok: true });
   assert.deepEqual(botIds(await api('bots')), [replacement.id]);
   assert.deepEqual(botIds(cli('bots')), [replacement.id]);
   assert.deepEqual(configuredSchedule(), ['inactive', null]);

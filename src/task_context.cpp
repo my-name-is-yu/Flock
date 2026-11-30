@@ -1,12 +1,9 @@
 #include "task_context_storage.hpp"
-#include "outbox_storage.hpp"
 #include "record_decode.hpp"
 #include "flock/types.hpp"
 #include "flock/json.hpp"
-#include "flock/task.hpp"
-#include "flock/outbox_instruction.hpp"
 
-#include <span>
+#include <array>
 #include <string>
 #include <utility>
 #include <variant>
@@ -21,19 +18,6 @@ constexpr std::array timedKinds{
     std::pair{TimedTriggerKind::schedule, "schedule"sv},
     std::pair{TimedTriggerKind::reminder, "reminder"sv},
 };
-
-TaskRestart decodeRestart(const Json& data, const RecordDecoder& row) {
-    TaskRestart restart{row.get<Id>(data, "taskId"), {}};
-    const auto& delivered = row.array(row.require(data, "deliveredInstructions"), "deliveredInstructions");
-    for (const auto& instruction : delivered) {
-        const auto item = row.nested("deliveredInstructions." + std::to_string(restart.deliveredInstructions.size()));
-        restart.deliveredInstructions.push_back(item.decodeClosed(instruction, [](const Json& data, const RecordDecoder& field) {
-            return DeliveredInstruction{field.get<Id>(data, "messageId"), field.get<int>(data, "step"),
-                                        field.get<std::string>(data, "text")};
-        }));
-    }
-    return restart;
-}
 
 }
 
@@ -59,13 +43,6 @@ TaskTrigger decodeTaskTrigger(const Json& data, const RecordDecoder& row) {
     return {id, firedAt, std::move(trigger)};
 }
 
-Json taskRestartJson(const TaskRestart& restart) {
-    Json delivered = Json::array();
-    for (const auto& item : restart.deliveredInstructions)
-        delivered.push_back({{"messageId", item.messageId}, {"step", item.step}, {"text", item.text}});
-    return {{"taskId", restart.taskId}, {"deliveredInstructions", std::move(delivered)}};
-}
-
 Json taskTriggerJson(const TaskTrigger& trigger) {
     Json data{{"triggerId", trigger.id}, {"firedAt", trigger.firedAt}};
     if (const auto* timed = std::get_if<TimedTaskTrigger>(&trigger.details)) {
@@ -83,27 +60,4 @@ Json taskTriggerJson(const TaskTrigger& trigger) {
     return data;
 }
 
-Json sourceResultsJson(std::span<const OutboxSource> sources) {
-    Json result = Json::array();
-    for (const auto& source : sources) result.push_back(sourceJson(source));
-    return result;
-}
-
-void decodeTaskContext(TaskData& task, const Json& data, const RecordDecoder& row) {
-    task.sourceTaskId = row.optional<Id>(data, "sourceTaskId");
-    task.sourceMessageCoversFullRequest = row.optional<bool>(data, "sourceMessageCoversFullRequest");
-    task.requester = row.optional<std::string>(data, "requester");
-    if (const auto found = row.find(data, "sourceResultRefs"); found != data.end())
-        task.sourceResultRefs = taskResultReferences(*found, task.id);
-    if (const auto found = row.find(data, "restartContext"); found != data.end())
-        task.restartContext = row.nested("restartContext").decodeClosed(*found, decodeRestart);
-}
-
-void encodeTaskContext(Json& data, const TaskData& task) {
-    if (task.sourceTaskId) data["sourceTaskId"] = *task.sourceTaskId;
-    if (task.sourceMessageCoversFullRequest) data["sourceMessageCoversFullRequest"] = *task.sourceMessageCoversFullRequest;
-    if (task.requester) data["requester"] = *task.requester;
-    if (!task.sourceResultRefs.empty()) data["sourceResultRefs"] = sourceResultsJson(task.sourceResultRefs);
-    if (task.restartContext) data["restartContext"] = taskRestartJson(*task.restartContext);
-}
 }

@@ -84,8 +84,6 @@ export function presenceMotion(presence) {
   switch (presence) {
     case 'queued':
       return 'waiting';
-    case 'stopping':
-      return 'thinking';
     default:
       return presence;
   }

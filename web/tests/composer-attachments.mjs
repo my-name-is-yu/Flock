@@ -64,9 +64,9 @@ function appFixtures() {
     if (path.startsWith('/api/schedules?')) return Response.json({ active: [], history: [], canManage: true });
     if (path.startsWith('/api/view?')) {
       return Response.json({
-        bot, events: [], olderBefore: 0, presence: 'idle', activeSessions: [], activeTasks: [], parallelTasks: [],
-        sessionTasks: [], sessionsBefore: 0, sessionCursor: 0, waits: [], canDecide: true,
-        composerPerson: 'local-owner', limits: { messageBytes: 16000, waitAnswerBytes: 8000, attachments: 8 },
+        bot, events: [], olderBefore: 0, presence: 'idle', activeTasks: [],
+        sessionTasks: [], sessionsBefore: 0, sessionCursor: 0, canDecide: true,
+        composerPerson: 'local-owner', limits: { messageBytes: 16000, attachments: 8 },
       });
     }
     return Response.json({ error: 'unknown_path' }, { status: 404 });
@@ -163,19 +163,20 @@ const runCheck = async (path) => {
   try {
     chrome = spawn(process.argv[2], ['--headless', '--disable-gpu', '--no-first-run',
       '--disable-background-networking', `--user-data-dir=${dataDir}`,
-      `http://127.0.0.1:${server.address().port}${path}`], { stdio: 'ignore' });
+      `http://127.0.0.1:${server.address().port}${path}`], { stdio: 'ignore', detached: true });
     const result = once(server, 'browserResult', { signal: AbortSignal.timeout(20_000) });
     const exited = once(chrome, 'exit').then(([code]) => { throw new Error(`Chrome exited before the report (${code})`); });
     const [failure] = await Promise.race([result, exited]);
     if (failure) throw new Error(failure);
   } finally {
-    if (chrome?.pid && chrome.exitCode === null && !chrome.signalCode) {
-      const closed = once(chrome, 'exit');
-      chrome.kill();
+    if (chrome?.pid) {
+      const closed = chrome.exitCode === null && !chrome.signalCode ? once(chrome, 'exit') : null;
+      // Stop Chrome's helper processes too, so none keeps writing to the profile.
+      try { process.kill(-chrome.pid, 'SIGKILL'); } catch {}
       await closed;
     }
     chrome = null;
-    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 };
 try {

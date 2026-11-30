@@ -151,9 +151,13 @@ bool repositoryAccess(const Policy& policy, GitHost& host, const GitContext& con
     return upstream && !policy.forbidden(context.botId, *action, repo.resource());
 }
 
+// The task's latest Session that started a Run speaks for the task on the Git host.
 GitContext taskGitContext(const TaskData& task) {
-    const auto& run = task.activeRun ? task.activeRun : task.lastRun;
-    return {task.id, task.botId, task.environmentId, task.projectId, run ? run->ref : RunRef{}};
+    for (auto session = task.sessions.rbegin(); session != task.sessions.rend(); ++session)
+        if (!session->runId.empty())
+            return {task.id, task.botId, session->environmentId, session->projectId,
+                    {session->threadId, session->runId, session->link, session->gatewayEnvironmentId}};
+    return {task.id, task.botId, {}, {}, {}};
 }
 }
 
@@ -211,7 +215,7 @@ Json GitStorage::gitTool(GitHost& host, std::string_view bot, std::string_view e
         if (taskId) {
             const auto task = taskRecords.load(taskId);
             if (task.botId != bot) throw Conflict("No task with this ID");
-            if (op != "read" && (task.state == TaskState::cancelled || task.state == TaskState::cancelling))
+            if (op != "read" && task.state == TaskState::cancelled)
                 throw Conflict("The task is cancelled");
             context = taskGitContext(task);
         }
@@ -252,10 +256,7 @@ Json GitStorage::gitTool(GitHost& host, std::string_view bot, std::string_view e
         Transaction transaction(database.db);
         auto origin = policyApprovals.policyOrigin(conversationMessages.load(turn));
         if (taskId) {
-            const auto task = taskRecords.load(taskId);
             origin.task = taskId;
-            origin.revision = task.currentRevision.value_or(0);
-            origin.generation = task.generation;
         }
         const auto action = *parseAction("repository." + std::string(op));
         const auto payload = Json::array({decision.tool, decision.args});

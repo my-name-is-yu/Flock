@@ -1,7 +1,6 @@
 #include "flock/bot_lifecycle.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/task_history.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/task_control.hpp"
 #include "fake_git.hpp"
 #include "fake_git_sessions.hpp"
@@ -14,7 +13,6 @@
 #include "flock/runtime.hpp"
 #include "flock/store.hpp"
 #include "flock/task.hpp"
-#include "flock/task_target.hpp"
 #include "flock/types.hpp"
 
 #include <nlohmann/json.hpp>
@@ -89,8 +87,6 @@ private:
                 args["taskId"] = prTask;
                 return {"git_open_pr", std::move(args), {}};
             }
-            if (steps.empty() || steps.back().at("tool") == "git_open_pr")
-                return {"wait_for_event", {{"note", "Waiting for review"}, {"checkAgainAfterMinutes", 5}}, {}};
             return {"reply", {{"text", "Waiting for review."}}, {}};
         }
         if (!event.contains("gitEvent")) {
@@ -163,8 +159,8 @@ void deletedBotWatchHandoff(std::string_view tool, const std::string& delayedSyn
         Store store(path);
         Runtime runtime(store, model, sessions, soul, options(host));
         retired = model.prTask = model.startTask(store, runtime, "owner", "start-retired");
-        for (int i = 0; i < 8 && Tasks(store).task(retired).task.state != TaskState::external_waiting; ++i) runtime.tick();
-        check(Tasks(store).task(retired).task.state == TaskState::external_waiting && host->createCalls == 1,
+        for (int i = 0; i < 8 && host->createCalls == 0; ++i) runtime.tick();
+        check(Tasks(store).task(retired).open() && host->createCalls == 1,
               "The original PR task did not wait");
         bool busy = false;
         try {
@@ -181,8 +177,7 @@ void deletedBotWatchHandoff(std::string_view tool, const std::string& delayedSyn
               "The sibling did not start watching another PR at the same commit");
         replacement = model.startTask(store, runtime, "replacement", "start-replacement");
         for (int i = 0; i < 8; ++i) runtime.tick();
-        check(Tasks(store).task(sibling).task.state == TaskState::external_waiting &&
-                  Tasks(store).task(replacement).task.state == TaskState::external_waiting,
+        check(Tasks(store).task(sibling).open() && Tasks(store).task(replacement).open(),
               "The competing PR tasks did not start waiting");
         const auto calls = host->hostCalls;
         const auto blocked = model.runTool(store, runtime, "replacement", "claim-active-watch", mutation(replacement));
@@ -191,7 +186,7 @@ void deletedBotWatchHandoff(std::string_view tool, const std::string& delayedSyn
         check(GitEvents(store).receiveGitWebhook({hostName, "shared-commit", repoName, "ci", "completed", {}, sha, "Shared SHA", 0}),
               "Could not save the shared-commit event");
         runtime.runConversations();
-        TaskControl(store).operate(localOwner, TaskTarget::from(Tasks(store).task(retired).task, 0), "cancel");
+        TaskControl(store).cancel(localOwner, retired);
         runtime.tick();
         BotLifecycle(store).deleteBot(localOwner, "owner");
         check(GitEvents(store).receiveGitWebhook({hostName, "retired-watch", repoName, "ci", "completed", {1}, sha, "Retired PR", 0}),

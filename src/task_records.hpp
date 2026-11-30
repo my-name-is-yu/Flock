@@ -1,46 +1,60 @@
 #pragma once
 
-#include <optional>
-#include <string_view>
+#include "flock/json.hpp"
+#include "flock/session_ref.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
 
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
 namespace flockv0 {
-
+class ChannelDeliveryQueue;
 class Database;
-class JournalStorage;
-class OutboxStorage;
-class WaitStorage;
-class Statement;
-struct CompletionEntry;
+class RecordDecoder;
+struct Observation;
 
-class TaskRecords {
-public:
-    TaskRecords(Database& database, JournalStorage& journalStorage, OutboxStorage& outboxStorage, WaitStorage& waitStorage)
-        : database(database), journalStorage(journalStorage), outboxStorage(outboxStorage), waitStorage(waitStorage) {}
+Json attachmentRefsJson(const std::vector<TaskAttachmentRef>&);
+std::vector<TaskAttachmentRef> decodeAttachmentRefs(const Json&, const RecordDecoder&);
+SessionOrigin decodeSessionOrigin(const Json&, const RecordDecoder&);
+Json sessionOriginJson(const SessionOrigin&);
 
-    TaskData load(Id) const;
-    std::optional<std::string> externalWaitingNote(const TaskData&) const;
-    TaskView taskDetails(Id, bool includeBlocker) const;
-    TaskView sessionTask(Id) const;
-    void addTaskDetails(TaskView&) const;
-    std::optional<TaskBlocker> queueBlocker(Id) const;
-    Id addRevision(TaskData&, std::string_view intent, std::string_view doneWhen, Id sourceMessageId = 0);
-    TaskData readTask(const Statement&, int col = 0) const;
-    Id insertTask(const TaskData&);
-    void save(TaskData&);
-    Id complete(TaskData&, const CompletionEntry&);
-    // Completes with the given report, citing the last Run's saved report as the source when it matches.
-    Id completeWithReport(TaskData&, std::string report, std::string reason);
-    std::string latestReportText(Id task) const;
-private:
-    Database& database;
-    JournalStorage& journalStorage;
-    OutboxStorage& outboxStorage;
-    WaitStorage& waitStorage;
+// A Run's end as the task's history records it.
+struct TaskReport {
+    Id id = 0, sessionId = 0;
+    std::string name, environmentId, threadId, runId, link, status, text, resultRunId, itemId, detail;
+    bool truncated = false;
 };
 
-void waitForExternalEvent(TaskData&, const Json& args, Seconds now);
-// When nobody decides what follows a task: a settled Run completes it with its report, and anything else asks the person.
-void settleUndecided(TaskData&, std::string_view reason, TaskRecords&, WaitStorage&, std::string_view detail = {});
+TaskReport decodeTaskReport(Id id, const Json& data);
+
+// Saves tasks, their Sessions and their history. Callers hold the database mutex.
+class TaskRecords {
+public:
+    TaskRecords(Database& database, ChannelDeliveryQueue& channelDeliveries) : database(database), channelDeliveries(channelDeliveries) {}
+
+    Id insert(TaskData&);
+    TaskData load(Id) const;
+    std::optional<TaskData> find(Id) const;
+    void save(const TaskData&);
+    TaskSession& addSession(TaskData&, TaskSession);
+    void saveSession(Id task, const TaskSession&);
+    // The task and Session that own a T3 thread, if a task started it.
+    void recordRun(Id task, const TaskSession&);
+
+    Id recordInstruction(Id task, const TaskSession&, std::string_view text, Id messageId);
+    Id recordReport(Id task, const TaskSession&, const Observation&);
+    Id complete(TaskData&, std::string report);
+    Id cancel(TaskData&, std::string reason);
+    // Asks Flock's interrupt loop to stop the task's Runs, or one Session's, and stops watching them.
+    void stopRuns(Id task, std::optional<Id> session, Seconds now);
+    std::optional<TaskReport> latestReport(Id task, Id session = 0) const;
+    // Whether T3 may have received a send for the task that Flock has not confirmed yet.
+    bool unconfirmedSends(Id task) const;
+private:
+    Database& database;
+    ChannelDeliveryQueue& channelDeliveries;
+};
 }

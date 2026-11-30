@@ -1,6 +1,6 @@
 #include "flock/conversation_intake.hpp"
 #include "support.hpp"
-#include "flock/task_intake.hpp"
+#include "task_fixture.hpp"
 #include "flock/tasks.hpp"
 #include "flock/secret_ref.hpp"
 #include "flock/session_read.hpp"
@@ -56,6 +56,8 @@ constexpr auto failureId = "internal-failed-event";
 constexpr auto logId = "internal-test-log";
 
 using flockv0::test::check;
+using flockv0::test::runningSession;
+using flockv0::test::saveTask;
 
 struct Backend : T3 {
     std::map<std::string, bool> denied;
@@ -350,10 +352,7 @@ void acceptance() {
     check(fetchLog() == log && request("list", {{"cursor", cursor}, {"limit", 2}}) == secondPage && f.call(search, nextSearch) == next,
           "restart lost scoped references or read access");
 
-    const auto task = TaskIntake(*f.store).submit(f.intake("beta"));
-    for (int i = 0; i < 8 && Tasks(*f.store).task(task).task.state != TaskState::running; ++i) f.runtime->tick();
-    const auto running = taskJson(Tasks(*f.store).task(task));
-    check(running.at("state") == "running" && f.t3.writes.size() == 1, "foreign task did not start");
+    const auto task = saveTask(*f.store, "beta", "Investigate staging", {runningSession(env, "foreign-thread", "foreign-run", "release")});
     const auto foreign = Resource::sessionRead(env, "foreign-thread");
     check(Policy{*f.store}.allows("beta", foreign) && Policy{*f.store}.allows("alpha", foreign),
           "Full did not allow Session reads for both Bots");
@@ -370,10 +369,10 @@ void acceptance() {
     f.blockSession("foreign-thread");
     for (auto tool : {"message_session", "interrupt_session", "send_to_task", "cancel_task"}) {
         const auto outcome = f.call(
-            tool, {{"taskId", task}, {"generation", running.at("generation")}, {"text", "Deliver this"}, {"instruction", "Deliver this"}});
+            tool, {{"taskId", task}, {"text", "Deliver this"}, {"instruction", "Deliver this"}});
         check(outcome.at("ok") == false, "Session read enabled a write or interruption");
     }
-    check(f.t3.writes.size() == 1 && !f.t3.stops, "write tool bypassed task ownership");
+    check(f.t3.writes.empty() && !f.t3.stops, "write tool bypassed task ownership");
 
     f.t3.denied[staging] = true;
     check(request("list", {{"cursor", cursor}, {"limit", 2}}) == missing && request("counts") == missing &&
@@ -406,20 +405,19 @@ void acceptance() {
 void catalogResultsAreDeduplicatedAcrossRecordedBatches() {
     Fixture f;
     f.t3.overlappingCatalog = true;
-    TaskIntake(*f.store).submit(f.intake("alpha"));
+    saveTask(*f.store, "alpha", "Investigate staging");
     {
         sqlite3* raw = nullptr;
         check(sqlite3_open(f.store->path().c_str(), &raw) == SQLITE_OK, "could not open fixture database");
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw, sqlite3_close);
         check(sqlite3_exec(writer.get(), R"SQL(
 WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<65)
-INSERT INTO outbox(id,task_id,phase,tool,environment_id,project_id,instruction,data)
-SELECT printf('fixture-%02d',n),tasks.id,'accepted','delegate','desktop','project','',
-       '{"target":null,"questionId":"","answers":{},"instructions":[],"contextIds":{},"sourceResultRefs":[]}'
+INSERT INTO task_sessions(id,task_id,name,environment_id,gateway_environment_id,project_id,thread_id,run_id,link,status,data)
+SELECT n,tasks.id,'','desktop','','release',CASE WHEN n=65 THEN 'internal-staging-thread' ELSE printf('fixture-%02d',n) END,
+       printf('fixture-%02d',n),'','finished','{}'
 FROM numbers CROSS JOIN tasks;
-INSERT INTO runs(action_id,task_id,environment_id,thread_id,run_id,link)
-SELECT id,task_id,'desktop',CASE WHEN id='fixture-65' THEN 'internal-staging-thread' ELSE id END,id,''
-FROM outbox;
+INSERT INTO runs(task_id,session_id,environment_id,thread_id,run_id,link)
+SELECT task_id,id,environment_id,thread_id,run_id,'' FROM task_sessions;
 )SQL",
                            nullptr, nullptr, nullptr) == SQLITE_OK,
               "could not seed recorded Sessions");

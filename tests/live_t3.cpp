@@ -1,4 +1,3 @@
-#include "flock/task_control.hpp"
 #include "support.hpp"
 #include "flock/task_history.hpp"
 #include "flock/tasks.hpp"
@@ -16,7 +15,6 @@
 #include "flock/t3_session.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
-#include "flock/task_target.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -73,9 +71,8 @@ void usage(std::ostream& out) {
     out << "Usage:\n"
         << "  flock_live_t3 --live\n"
         << "  flock_live_t3 login <credentials-dir> <environment-id> <MCP URL>\n"
-        << "  flock_live_t3 submit <db> <environment-id> <project-id> <case> [<provider-id> <model>]\n"
+        << "  flock_live_t3 submit <db> <credentials-dir> <environment-id> <project-id> <case> [<provider-id> <model>]\n"
         << "  flock_live_t3 pump <db> <credentials-dir> <task-id> <target-state> [<crash-after-send-tool>]\n"
-        << "  flock_live_t3 operate <db> <task-id> <wait-id> <operation> [<JSON>]\n"
         << "  flock_live_t3 show <db> <task-id>\n"
         << "  flock_live_t3 inspect <db> <credentials-dir> <task-id>\n"
         << "  flock_live_t3 profile <db> <credentials-dir> <task-id> <wait|read>\n\n"
@@ -103,7 +100,7 @@ int runSmoke() {
     t3->authGeneration(environmentId, Json::object());
     flockv0::test::TemporaryDirectory scratch;
     Store store(scratch.path / "state.db");
-    const auto id = submit(store, environmentId, projectId, "smoke");
+    const auto id = submit(store, *t3, environmentId, projectId, "smoke");
     if (const auto status = pump(store, *t3, id, "completed"); status != 0) return status;
     for (const auto& item : TaskHistory(store).history(id)) {
         if (item.at("kind") != "completed") continue;
@@ -115,24 +112,25 @@ int runSmoke() {
 }
 
 int profile(Store& store, T3& t3, Id id, std::string_view mode) {
-    const auto task = taskJson(Tasks(store).task(id));
-    if (task.at("activeRun").is_null()) throw Conflict("Profile fixture is not assigned to an active Run");
+    const auto task = Tasks(store).task(id);
+    if (task.sessions.empty() || task.sessions.back().runId.empty()) throw Conflict("Profile fixture is not assigned to an active Run");
+    const auto& session = task.sessions.back();
     std::size_t count = 0, bytes = 0, largest = 0;
     unsigned modelCalls = 0;
     if (mode == "wait") {
         TestModel model;
-        Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
+        auto runtime = fixtureRuntime(store, model, t3);
         for (int i = 0; i < 5; ++i) runtime.tick();
         modelCalls = model.calls;
-        if (modelCalls || Tasks(store).task(id).task.state != TaskState::running)
+        if (modelCalls || !Tasks(store).task(id).running())
             throw Conflict("The benchmark Run did not remain in ordinary monitoring");
     } else if (mode == "read") {
         ReadRequest req;
-        req.environmentId = task.at("environmentId");
-        req.threadId = task.at("activeRun").at("threadId");
-        req.runId = task.at("activeRun").at("runId");
+        req.environmentId = session.environmentId;
+        req.threadId = session.threadId;
+        req.runId = session.runId;
         req.view = "activity";
-        req.config = task.at("config");
+        req.config = Json::object();
         for (; count < 24; ++count) {
             const auto page = t3.read(req);
             if (page.text.size() > 8192) throw Conflict("A history excerpt exceeded 8 KiB");
@@ -160,7 +158,7 @@ int profile(Store& store, T3& t3, Id id, std::string_view mode) {
     const auto rssBytes = usage.ru_maxrss * 1024;
 #endif
     std::cout << Json{{"mode", mode},
-                      {"task", task.at("request")},
+                      {"task", task.request},
                       {"peakRssBytes", rssBytes},
                       {"modelCalls", modelCalls},
                       {"historyCalls", count + (mode == "read" && count < 24)},
@@ -186,27 +184,25 @@ int main(int argc, char** argv) {
         } else if (operation == "login" && argc == 5) {
             loginT3(argv[2], argv[3], argv[4], [](const std::string& url) { std::cout << url << std::endl; });
             std::cout << "T3 login succeeded\n";
-        } else if (operation == "submit" && (argc == 6 || argc == 8)) {
+        } else if (operation == "submit" && (argc == 7 || argc == 9)) {
             Store store(argv[2]);
-            const auto id =
-                argc == 8 ? submit(store, argv[3], argv[4], argv[5], argv[6], argv[7]) : submit(store, argv[3], argv[4], argv[5]);
+            auto t3 = makeT3Mcp(argv[3]);
+            const auto id = argc == 9 ? submit(store, *t3, argv[4], argv[5], argv[6], argv[7], argv[8])
+                                      : submit(store, *t3, argv[4], argv[5], argv[6]);
             std::cout << id << '\n';
         } else if (operation == "show" && argc == 4) {
             Store store(argv[2]);
             const auto id = std::stoll(argv[3]);
             std::cout << Json{{"task", taskJson(Tasks(store).task(id))}, {"history", TaskHistory(store).history(id, 0, 200)}}.dump(2)
                       << '\n';
-        } else if (operation == "operate" && (argc == 6 || argc == 7)) {
-            Store store(argv[2]);
-            TaskControl(store).operate(localOwner, TaskTarget::from(Tasks(store).task(std::stoll(argv[3])).task, std::stoll(argv[4])),
-                                       argv[5], argc == 7 ? Json::parse(argv[6]) : Json::object());
         } else if (operation == "inspect" && argc == 5) {
             Store store(argv[2]);
             auto t3 = makeT3Mcp(argv[3]);
-            const auto task = taskJson(Tasks(store).task(std::stoll(argv[4])));
-            const auto& saved = task.at("activeRun").is_null() ? task.at("lastRun") : task.at("activeRun");
-            const RunRef ref{saved.at("threadId"), saved.at("runId"), saved.at("link")};
-            const auto seen = t3->observe(task.at("environmentId"), task.at("config"), ref);
+            const auto task = Tasks(store).task(std::stoll(argv[4]));
+            if (task.sessions.empty()) throw Conflict("The task has no Session");
+            const auto& session = task.sessions.back();
+            const RunRef ref{session.threadId, session.runId, session.link, session.gatewayEnvironmentId};
+            const auto seen = t3->observe(session.environmentId, Json::object(), ref);
             std::cout << Json{{"settled", seen.kind == Observation::Kind::Finished},
                               {"assignedRun", ref.runId},
                               {"resultRun", seen.resultRunId},

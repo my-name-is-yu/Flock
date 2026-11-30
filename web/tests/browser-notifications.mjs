@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createBrowserNotifications, setBrowserNotifications } from '../assets/browser-notifications.mjs';
 
 const release = { botId: 'release', botName: 'Release' };
-const question = { ...release, id: 7, kind: 'user_question' };
+const question = { ...release, id: 7, kind: 'protected_input' };
 const approval = { ...release, id: 7, kind: 'policy_approval' };
 
 function browser(t, permission = 'granted') {
@@ -90,7 +90,7 @@ test('starts alerts for a newly visible Bot after accepting its inbox and journa
   const simulated = browser(t);
   const notifications = createBrowserNotifications();
   const triage = { botId: 'triage', botName: 'Triage' };
-  const sharedQuestion = { ...triage, id: 25, kind: 'user_question' };
+  const sharedQuestion = { ...triage, id: 25, kind: 'protected_input' };
   simulated.page([], [], 0, {});
   await setBrowserNotifications(true);
   await notifications.refresh();

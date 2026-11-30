@@ -87,13 +87,6 @@ public:
     }
     virtual Delivery reconcile(const Command&) = 0;
     virtual Observation observe(const std::string& environmentId, const Json& config, const RunRef&) = 0;
-    // Recover evidence for an already attributed terminal result without waiting on the Run again.
-    virtual RunEvidence readRunEvidence(const std::string&, const Json&, const RunRef&, std::string_view) {
-        RunEvidence evidence;
-        evidence.availability = RunEvidence::Availability::ReportUnavailable;
-        evidence.detail = "Run report is unavailable";
-        return evidence;
-    }
     virtual InterruptOutcome interrupt(const std::string& environmentId, const Json& config, const RunRef&) = 0;
     virtual InterruptOutcome interruptSessionMessage(const std::string& environmentId, const RunRef& run);
     virtual Excerpt read(const ReadRequest&);

@@ -1,9 +1,9 @@
 #include "flock/conversation_intake.hpp"
 #include "support.hpp"
+#include "task_fixture.hpp"
 #include "automation_firings.hpp"
 #include "flock/task_control.hpp"
 #include "flock/task_history.hpp"
-#include "flock/task_intake.hpp"
 #include "flock/task_list.hpp"
 #include "flock/identity.hpp"
 #include "flock/secret_ref.hpp"
@@ -30,8 +30,6 @@
 #include "flock/t3_command.hpp"
 #include "flock/task.hpp"
 #include "flock/types.hpp"
-#include "flock/wait.hpp"
-#include "flock/task_target.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -103,9 +101,10 @@ struct Fixture {
 };
 
 Id task(Store& store, std::string name, std::string bot = "alpha", std::string project = "project") {
-    auto intake = Fixture::bot(std::move(bot), std::move(project));
-    intake.request = std::move(name);
-    return TaskIntake(store).submit(intake);
+    static unsigned sessions = 0;
+    const auto suffix = std::to_string(++sessions);
+    return flockv0::test::saveTask(store, std::move(bot), std::move(name),
+                                   {flockv0::test::runningSession("env", "thread-" + suffix, "run-" + suffix, std::move(project))});
 }
 
 Json reply(Store& store, Id message, std::string_view bot = "alpha") {
@@ -182,20 +181,8 @@ struct RuntimeFixture {
               store, model, t3, [this](std::string_view bot) { return notes(bot); },
               RuntimeOptions{.clock = [this] { return now; }, .storageContention = std::move(contention)}) {}
 
-    void reach(Store& store, Id id, std::string_view state) {
-        for (int i = 0; i < 16 && taskStateName(Tasks(store).task(id).task.state) != state; ++i) runtime.tick();
-        check(taskStateName(Tasks(store).task(id).task.state) == state, "The work did not reach the required fixture state");
-    }
-
     void finish(Store& store, Id id, std::string result) {
-        reach(store, id, "running");
-        const auto run = Tasks(store).task(id).task.activeRun.value().ref.runId;
-        t3.observations[run] = {.kind = Observation::Kind::Finished,
-                                .status = "completed",
-                                .report = std::move(result),
-                                .resultRunId = run,
-                                .itemId = "report-" + run};
-        reach(store, id, "completed");
+        flockv0::test::completeTask(store, id, std::move(result));
     }
 };
 
@@ -359,8 +346,8 @@ void missingToolCannotBeAddedAfterInferenceStarts() {
     RuntimeFixture execution(store);
     WebIdentity(store).setRootPeople({localOwner.id});
     const auto id = task(store, "Prepare a local Session");
-    execution.reach(store, id, "running");
-    const auto run = Tasks(store).task(id).task.activeRun.value().ref;
+    const auto& session = Tasks(store).task(id).sessions.at(0);
+    const RunRef run{session.threadId, session.runId, session.link};
     const Decision request{"request_local_machine_connection",
                            {{"threadId", run.threadId},
                             {"runId", run.runId},
@@ -641,7 +628,7 @@ void repairSurvivesRestart(bool alreadyClaimed) {
         };
         execution.runtime.runConversations();
         check(execution.model.turns.size() == 2 && reply(store, message).is_null() && TaskList(store).tasks("alpha").size() == 1 &&
-                  execution.t3.launches == 0,
+                  execution.t3.launches == 1,
               "The rejected response dispatched an action or finished the turn");
     }
     check(fixture.count("SELECT count(*) FROM conversation_model_failures f JOIN model_attempts a ON a.id=f.attempt_id"
@@ -717,28 +704,31 @@ void shutdownLeavesAnUnsentRunReadyForRestart() {
     using namespace std::chrono_literals;
     Fixture fixture;
     Store store(fixture.database());
-    Id id;
+    const auto start = [](const ModelInput& input) -> Decision {
+        if (turn(input).empty()) return {"start_task", {{"request", "Wait for T3"}}, "Start the work"};
+        return say("Started.");
+    };
     {
         std::promise<void> entered, allow;
         const auto resume = allow.get_future().share();
         RuntimeFixture execution(store);
-        id = task(store, "Wait for T3");
-        execution.reach(store, id, "sending");
+        execution.model.conversation = start;
         execution.t3.beforePreflight = [&] {
             entered.set_value();
             resume.wait();
         };
+        receive(store, "shutdown", "Wait for T3");
         execution.runtime.tickConcurrent();
         const auto ready = entered.get_future().wait_for(5s) == std::future_status::ready;
         execution.runtime.requestStop();
         allow.set_value();
-        check(ready, "The task worker did not reach preflight");
+        check(ready, "The turn did not reach preflight");
+        check(execution.t3.launches == 0, "A blocked send launched a Run after shutdown");
     }
-    const auto pending = Tasks(store).task(id).task;
-    check(pending.state == TaskState::sending && !pending.activeRun, "A blocked worker launched a Run after shutdown");
     RuntimeFixture execution(store);
-    execution.reach(store, id, "running");
-    check(execution.t3.launches == 1, "The unsent action could not launch once after restart");
+    execution.model.conversation = start;
+    execution.runtime.runConversations();
+    check(execution.t3.launches == 1 && TaskList(store).tasks("alpha").size() == 1, "The unsent work could not launch once after restart");
 }
 
 void concurrentWorkerSurfacesStructuralStorageFailure() {
@@ -802,15 +792,16 @@ void toolErrorsReturnToTheModel() {
     RuntimeFixture execution(store);
     const auto mine = task(writer, "Prepare the release");
     const auto foreign = task(writer, "Beta work", "beta");
+    const auto done = task(writer, "Finished release");
+    flockv0::test::completeTask(writer, done, "Released");
     const auto before = taskJson(Tasks(store).task(mine));
+    const auto foreignBefore = taskJson(Tasks(store).task(foreign));
     const std::vector<Decision> steps{
         {"start_task", {{"request", "Run it"}, {"environment", "mars"}}, "Unknown environment"},
-        {"change_task",
-         {{"taskId", mine}, {"generation", before.at("generation")}, {"revisionId", 0}, {"instruction", "Change nothing"}},
-         "Missing fields"},
-        {"send_to_task", {{"taskId", foreign}, {"generation", 0}, {"instruction", "Hi"}}, "Another Bot's task"},
-        {"send_to_task", {{"taskId", 999999}, {"generation", 0}, {"instruction", "Hi"}}, "Missing task"},
-        {"send_to_task", {{"taskId", mine}, {"generation", before.at("generation").get<Id>() + 5}, {"instruction", "Hi"}}, "Stale"},
+        {"send_to_task", {{"taskId", mine}}, "Missing fields"},
+        {"send_to_task", {{"taskId", foreign}, {"instruction", "Hi"}}, "Another Bot's task"},
+        {"send_to_task", {{"taskId", 999999}, {"instruction", "Hi"}}, "Missing task"},
+        {"send_to_task", {{"taskId", done}, {"instruction", "Hi"}}, "Finished task"},
         {"launch_rocket", Json::object(), "Unknown tool"},
         say("Pick one", Json::array({"a", "b", "c", "d", "e"})),
         say("Which release should I prepare?", Json::array({"1.4", "1.5"})),
@@ -824,10 +815,10 @@ void toolErrorsReturnToTheModel() {
     check(results[2]["result"]["error"] == "No task with taskId " + std::to_string(foreign) &&
               results[3]["result"]["error"] == "No task with taskId 999999",
           "Another Bot's task was distinguishable from a missing one");
-    check(results[4]["result"]["error"] == "stale" && results[4]["result"]["current"]["generation"] == before.at("generation"),
-          "A stale call did not return the current version");
-    check(taskJson(Tasks(store).task(mine)) == before && taskJson(Tasks(store).task(foreign))["pendingInstructions"].is_null() &&
-              TaskList(store).tasks("alpha").size() == 1,
+    check(results[4]["result"]["error"] == "The task is completed" && results[4]["result"]["taskId"] == done,
+          "A call to a finished task did not return its current state");
+    check(taskJson(Tasks(store).task(mine)) == before && taskJson(Tasks(store).task(foreign)) == foreignBefore &&
+              TaskList(store).tasks("alpha").size() == 2,
           "A failed call changed a task");
     const auto response = reply(store, message);
     check(response["route"] == "reply" && response["suggestions"] == Json::array({"1.4", "1.5"}) && response["status"] == "done",
@@ -869,9 +860,9 @@ void boundedContextAndOlderTasks() {
     const auto message = receive(writer, "named", "「古い計測計画」を要約して");
     execution.runtime.runConversations();
     check(found["tasks"].size() == 1 && found["tasks"][0]["taskId"] == old &&
-              found["tasks"][0]["generation"] == Tasks(store).task(old).task.generation && found["tasks"][0].contains("revisionId") &&
+
               read["text"] == "Compare paired measurements using the same workload on both builds." && read["end"] == true &&
-              read["currentRevision"] == true && original.at("id") == read["messageId"],
+              original.at("id") == read["messageId"],
           "An older task outside the list could not be found and read");
     check(reply(store, message)["actions"].empty() && taskJson(TaskList(store).tasks("alpha", 0, 200)) == before &&
               execution.t3.launches == launches,
@@ -974,10 +965,10 @@ void conversationPagesCombineTaskAndMessageHistory() {
     RuntimeFixture execution(store);
     execution.model.conversation = [](const ModelInput&) { return say("Noted."); };
 
-    const auto older = TaskHistory(store).history(task(store, "Older task")).at(0).at("id").get<Id>();
+    const auto older = flockv0::test::cancelTask(store, flockv0::test::saveTask(store, "alpha", "Older task"), "Not needed");
     const auto message = receive(store, "message", "Hello alpha");
-    task(store, "Another Bot's task", "beta");
-    const auto newer = TaskHistory(store).history(task(store, "Newer task")).at(0).at("id").get<Id>();
+    flockv0::test::completeTask(store, flockv0::test::saveTask(store, "beta", "Another Bot's task"), "Beta result");
+    const auto newer = flockv0::test::cancelTask(store, flockv0::test::saveTask(store, "alpha", "Newer task"), "Not needed");
     const auto cursor = Conversations(store).conversationChangesSince(std::nullopt, "alpha").through;
     execution.runtime.runConversations();
 

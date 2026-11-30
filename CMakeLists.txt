@@ -106,37 +106,22 @@ add_library(flock_core STATIC
   src/git_webhooks.cpp
   src/identity.cpp
   src/image_headers.cpp
-  src/journal.cpp
   src/journal_conversation.cpp
   src/journal_git.cpp
-  src/journal_task.cpp
   src/local_machine.cpp
   src/markdown.cpp
   src/memory_learnings.cpp
   src/memory_store.cpp
   src/model_calls.cpp
-  src/outbox.cpp
   src/parallel_tools.cpp
   src/participation.cpp
   src/percent_encoding.cpp
   src/policy.cpp
   src/policy_approval.cpp
   src/private_files.cpp
-  src/project_slots.cpp
-  src/run_reports.cpp
   src/runtime.cpp
   src/runtime_lifecycle.cpp
   src/runtime_maintenance.cpp
-  src/runtime_outbox_destinations.cpp
-  src/runtime_outbox_dispatch.cpp
-  src/runtime_run_observer.cpp
-  src/runtime_run_reports.cpp
-  src/runtime_session_prompts.cpp
-  src/runtime_task_decisions.cpp
-  src/runtime_task_questions.cpp
-  src/runtime_task_scheduler.cpp
-  src/runtime_task_turn.cpp
-  src/runtime_task_updates.cpp
   src/schema.cpp
   src/secrets.cpp
   src/session_question.cpp
@@ -149,11 +134,12 @@ add_library(flock_core STATIC
   src/task_context.cpp
   src/task_destinations.cpp
   src/task_interaction.cpp
-  src/task_storage.cpp
+  src/task_records.cpp
+  src/task_sends.cpp
+  src/task_views.cpp
   src/tool_batch.cpp
   src/traffic_recording.cpp
   src/usage_report.cpp
-  src/wait.cpp
 )
 target_include_directories(flock_core PUBLIC include)
 if(TARGET SQLite3::SQLite3)
@@ -195,12 +181,6 @@ if(BUILD_TESTING)
   add_test(NAME flock_session_read COMMAND flock_session_read)
   flock_test_executable(flock_core_tests SOURCES tests/core.cpp LIBRARIES flock_core)
   add_test(NAME flock_core COMMAND flock_core_tests)
-  flock_test_executable(flock_wait_records SOURCES tests/wait_records.cpp LIBRARIES flock_core)
-  add_test(NAME flock_wait_records COMMAND flock_wait_records)
-  flock_test_executable(flock_task_records SOURCES tests/task_records.cpp LIBRARIES flock_core)
-  add_test(NAME flock_task_records COMMAND flock_task_records)
-  flock_test_executable(flock_outbox_records SOURCES tests/outbox.cpp LIBRARIES flock_core)
-  add_test(NAME flock_outbox_records COMMAND flock_outbox_records)
   flock_test_executable(flock_core_acceptance SOURCES tests/core_acceptance.cpp LIBRARIES flock_core)
   add_test(NAME flock_core_acceptance COMMAND flock_core_acceptance)
   flock_test_executable(flock_conversation_store SOURCES tests/conversation_store.cpp LIBRARIES flock_core)
@@ -215,8 +195,6 @@ if(BUILD_TESTING)
   add_test(NAME flock_image_headers COMMAND flock_image_headers)
   flock_test_executable(flock_invariants SOURCES tests/invariants.cpp LIBRARIES flock_core)
   add_test(NAME flock_invariants COMMAND flock_invariants)
-  flock_test_executable(flock_bug_properties SOURCES tests/bug_properties.cpp LIBRARIES flock_core)
-  add_test(NAME flock_bug_properties COMMAND flock_bug_properties)
   flock_test_executable(flock_conversation_runtime SOURCES tests/conversation_runtime.cpp LIBRARIES flock_core)
   add_test(NAME flock_conversation_runtime COMMAND flock_conversation_runtime)
 endif()
@@ -237,14 +215,11 @@ if(BUILD_TESTING)
   set_tests_properties(flock_t3_connection_setup PROPERTIES TIMEOUT 45)
   if(FLOCK_LIVE_TESTS)
     flock_test_executable(flock_live_t3 SOURCES tests/live_t3.cpp LIBRARIES flock_t3)
-    flock_test_executable(flock_live_conversation SOURCES tests/live_conversation.cpp tests/live_conversation_judge.cpp LIBRARIES flock_app_support)
-    target_include_directories(flock_live_conversation PRIVATE app)
-    foreach(test flock_live_t3 flock_live_conversation)
+    foreach(test flock_live_t3)
       add_test(NAME ${test} COMMAND ${test} --live)
       set_tests_properties(${test} PROPERTIES LABELS live SKIP_RETURN_CODE 77 RESOURCE_LOCK flock_live)
     endforeach()
     set_tests_properties(flock_live_t3 PROPERTIES TIMEOUT 360)
-    set_tests_properties(flock_live_conversation PROPERTIES TIMEOUT 1500)
   endif()
   flock_test_executable(flock_git_pr_ci SOURCES tests/git_pr_ci.cpp tests/git_pr_followup.cpp LIBRARIES flock_app_support flock_git_test_sessions)
   target_include_directories(flock_git_pr_ci PRIVATE app)

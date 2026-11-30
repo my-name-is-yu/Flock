@@ -20,7 +20,6 @@
 #include "local_machine_storage.hpp"
 #include "memory_storage.hpp"
 #include "model_calls.hpp"
-#include "outbox_storage.hpp"
 #include "policy_approvals.hpp"
 #include "secret_storage.hpp"
 #include "session_message_storage.hpp"
@@ -28,13 +27,10 @@
 #include "session_participation_storage.hpp"
 #include "session_read_storage.hpp"
 #include "session_send_receipts.hpp"
-#include "task_events.hpp"
-#include "task_operations.hpp"
 #include "task_records.hpp"
 #include "task_routing.hpp"
-#include "task_run_reports.hpp"
+#include "task_sends.hpp"
 #include "turn_results.hpp"
-#include "wait_storage.hpp"
 #include "web_identity_state.hpp"
 #include "flock/bot_access.hpp"
 #include "flock/policy.hpp"
@@ -57,14 +53,13 @@ struct Store::Impl {
     ChannelDeliveryQueue channelDeliveries{database, permissions};
     SessionParticipationRecords sessionParticipations{database};
     TurnResults turnResults{database};
-    SessionSendReceipts sessionSendReceipts{database, secretStorage, sessionParticipations, taskRecords, taskRunReports};
+    SessionSendReceipts sessionSendReceipts{database, secretStorage, sessionParticipations};
     ChannelConnectors channelConnectors{database, permissions, webIdentity};
     ChannelNotices channelNotices{database, channelConnectors, permissions, journalStorage, channelDeliveries};
     BotSettingsStorage botSettingsStorage{database, permissions, secretRequests, taskRouting};
     ConversationTurns conversationTurns{database,    attachments,          botLifecycle,      channelStorage,        gitStorage,
                                         permissions, journalStorage,       modelCalls,        secretStorage,         taskRecords,
-                                        waitStorage, conversationMessages, channelDeliveries, sessionParticipations, channelConnectors,
-                                        turnResults};
+                                        conversationMessages, channelDeliveries, sessionParticipations, channelConnectors, turnResults};
     TurnRunner turnRunner{database,
                           attachments,
                           automationStorage,
@@ -85,10 +80,9 @@ struct Store::Impl {
                           sessionMessageStorage,
                           sessionParticipationStorage,
                           sessionReadStorage,
-                          taskOperations,
+                          taskSends,
                           taskRecords,
                           taskRouting,
-                          waitStorage,
                           conversationMessages,
                           turnResults,
                           conversationTurns};
@@ -104,7 +98,7 @@ struct Store::Impl {
                                                 permissions,
                                                 path,
                                                 journalStorage,
-                                                outboxStorage,
+                                                taskSends,
                                                 policyApprovals,
                                                 secretStorage,
                                                 sessionParticipations,
@@ -112,15 +106,12 @@ struct Store::Impl {
                                                 sessionSendReceipts,
                                                 attachments};
     ModelCalls modelCalls{database, botLifecycle, permissions, secretStorage};
-    TaskOperations taskOperations{database,   botLifecycle, permissions, journalStorage, outboxStorage, secretStorage,
-                                  taskEvents, taskRecords,  taskRouting, waitStorage,    inboxDecisions};
-    TaskRouting taskRouting{database, permissions, waitStorage, sessionReadStorage};
-    TaskRunReports taskRunReports{database, policyApprovals, journalStorage, outboxStorage};
-    OutboxStorage outboxStorage{database};
+    TaskSends taskSends{database,           botLifecycle,       conversationTurns, conversationMessages, turnResults,
+                        permissions,        path,               policyApprovals,   secretStorage,        sessionParticipations,
+                        sessionReadStorage, attachments,        taskRecords,       taskRouting,          memoryStorage};
+    TaskRouting taskRouting{database, permissions, sessionReadStorage};
     JournalStorage journalStorage{database, channelDeliveries};
-    TaskEvents taskEvents{database};
-    WaitStorage waitStorage{database, journalStorage};
-    TaskRecords taskRecords{database, journalStorage, outboxStorage, waitStorage};
+    TaskRecords taskRecords{database, channelDeliveries};
     SecretStorage secretStorage{database, path.parent_path()};
     MemoryStorage memoryStorage{database, secretStorage, permissions, conversationMessages, std::move(options.memorySeed)};
     BotLifecycleStorage botLifecycle{database};
@@ -129,22 +120,20 @@ struct Store::Impl {
     ConversationContextStorage conversationContextStorage{database, secretStorage, attachments};
     WebIdentityState webIdentity;
     InboxDecisions inboxDecisions{database, secretStorage};
-    InboxStorage inboxStorage{database,    secretStorage,  taskRecords,     waitStorage,
-                              permissions, taskOperations, policyApprovals, inboxDecisions};
+    InboxStorage inboxStorage{database, secretStorage, permissions, policyApprovals, inboxDecisions};
     GitStorage gitStorage{database,    secretStorage,        taskRecords,  journalStorage,  webIdentity,
                           permissions, conversationMessages, botLifecycle, policyApprovals, sessionParticipations};
     ChannelStorage channelStorage{database, path, permissions, conversationMessages, policyApprovals, channelConnectors, channelNotices};
     LocalMachineStorage localMachineStorage{database, permissions, webIdentity, taskRecords};
-    PolicyApprovals policyApprovals{database,          secretStorage,  webIdentity,          taskRecords,
-                                    waitStorage,       permissions,    conversationMessages, botLifecycle,
-                                    channelConnectors, channelNotices, inboxDecisions};
+    PolicyApprovals policyApprovals{database,     secretStorage,     webIdentity,    taskRecords,   permissions, conversationMessages,
+                                    botLifecycle, channelConnectors, channelNotices, inboxDecisions};
     SessionParticipationStorage sessionParticipationStorage{database,           path,
                                                             secretStorage,      taskRecords,
                                                             webIdentity,        permissions,
                                                             conversationTurns,  conversationMessages,
                                                             turnResults,        sessionMessageStorage,
-                                                            botLifecycle,       taskOperations,
-                                                            policyApprovals,    sessionParticipations};
+                                                            botLifecycle,       policyApprovals,
+                                                            sessionParticipations};
     SessionReadStorage sessionReadStorage{database,          secretStorage,  sessionParticipations, permissions, conversationMessages,
                                           channelConnectors, policyApprovals};
     BotSetupStorage botSetup{store,

@@ -439,8 +439,9 @@ WHERE t.bot_id=? AND c.scope_key=? AND r.environment_id=? AND r.thread_id=?
             std::lock_guard lock(store_.database.mutex);
             auto rows = store_.database.query(R"SQL(
 SELECT DISTINCT r.environment_id,r.thread_id FROM runs r JOIN tasks t ON t.id=r.task_id
+JOIN task_sessions s ON s.id=r.session_id
 LEFT JOIN channel_tasks c ON c.task_id=t.id
-WHERE ((?5='' AND (?8 OR (?6<>'' AND t.project_id=?6)) AND r.environment_id IN (SELECT value FROM json_each(?7)))
+WHERE ((?5='' AND (?8 OR (?6<>'' AND s.project_id=?6)) AND r.environment_id IN (SELECT value FROM json_each(?7)))
        OR (?5<>'' AND t.bot_id=?1 AND c.scope_key=?5))
   AND (r.environment_id,r.thread_id) > (?2,?3)
 ORDER BY r.environment_id,r.thread_id LIMIT ?4
@@ -716,8 +717,8 @@ bool SessionReadStorage::connectedSessionAccess(const conversation::Message& mes
         if (target == parent) return authorized();
         if (database
                 .query(R"SQL(
-SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id JOIN outbox o ON o.id=r.action_id
-WHERE t.bot_id=? AND r.environment_id=? AND r.thread_id=? AND o.tool='delegate'
+SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id
+WHERE t.bot_id=? AND r.environment_id=? AND r.thread_id=?
   AND t.origin_environment_id=? AND t.origin_thread_id=?
 )SQL",
                        {message.bot, target.environmentId, target.threadId, parent.environmentId, parent.threadId})

@@ -39,7 +39,6 @@
 #include "flock/types.hpp"
 #include "flock/usage_report.hpp"
 #include "flock/web.hpp"
-#include "flock/task_target.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -79,8 +78,7 @@ constexpr std::string_view usage = R"(Usage: flock [--home DIRECTORY] COMMAND
   status TASK
   history TASK [--after ID] [--limit N]
   usage [--since UNIX_SECONDS]
-  answer TASK WAIT REVISION GENERATION TEXT
-  cancel TASK [WAIT REVISION GENERATION]
+  cancel TASK
   t3 connect [MCP_URL] [--port PORT]
   t3 reconnect ENVIRONMENT [--port PORT]
   t3 disconnect ENVIRONMENT
@@ -90,8 +88,8 @@ constexpr std::string_view usage = R"(Usage: flock [--home DIRECTORY] COMMAND
   model status
   model models
 
-State defaults to $FLOCK_HOME or ~/.config/flock. Quote messages and answers
-containing spaces. Run --fixed uses local demo adapters for both model and T3.
+State defaults to $FLOCK_HOME or ~/.config/flock. Quote messages containing
+spaces. Run --fixed uses local demo adapters for both model and T3.
 )";
 
 class Arguments {
@@ -497,21 +495,11 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
     }
 }
 
-void operate(const std::filesystem::path& home, const std::string& operation, Arguments& args) {
+void cancel(const std::filesystem::path& home, Arguments& args) {
     const auto task = number(args, "task ID");
-    auto store = openStore(home);
-    const auto status = Tasks(store).task(task);
-    auto target = TaskTarget::from(status.task, 0);
-    if (operation != "cancel" || !args.empty()) {
-        target.waitId = number(args, "wait ID");
-        target.revision = number(args, "revision ID", 0);
-        target.generation = number(args, "generation", 0);
-    }
-    Json details = Json::object();
-    if (operation == "answer") details["text"] = args.pop("answer");
     args.end();
-
-    TaskControl(store).operate(localOwner, target, operation, details);
+    auto store = openStore(home);
+    TaskControl(store).cancel(localOwner, task);
     print(taskJson(Tasks(store).task(task)));
 }
 
@@ -626,8 +614,8 @@ int runCli(Arguments& args) {
         print(UsageReport(store).report(since));
     } else if (command == "history" || command == "tasks")
         taskCommand(home, command, args);
-    else if (command == "answer" || command == "cancel")
-        operate(home, command, args);
+    else if (command == "cancel")
+        cancel(home, args);
     else
         throw Conflict("Unknown command: " + command + ". Run 'flock --help'.");
     return 0;

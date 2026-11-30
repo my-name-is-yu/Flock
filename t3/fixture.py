@@ -313,7 +313,7 @@ class Fixture(BaseHTTPRequestHandler):
                         "t3_thread_answer", "t3_pending_request", "t3_queue")
         expected_target = state.get("multiExpectedTarget")
         if expected_target and name in target_tools:
-            assert args.get("environmentId") == expected_target
+            assert args.get("environmentId") == expected_target, (name, args)
         else:
             assert "environmentId" not in args
         if self.server.stock_thread:
@@ -793,7 +793,7 @@ class Fixture(BaseHTTPRequestHandler):
             return {"threadId": thread, "runId": run, "projectId": project, "link": summary["link"]}
         if name == "t3_thread_send":
             assert "multiPrompt" in state and args["threadId"] == thread and args["mode"] == "queue"
-            assert args["clientRequestId"].startswith("flock-turn-")
+            assert args["clientRequestId"].startswith("flock-task-")
             state["multiFollowup"] = args["message"]
             return {"threadId": thread, "runId": "follow-up-run", "delivery": "queued"}
         if name == "t3_thread_list":
@@ -1064,16 +1064,11 @@ def test_multi_environment(local, runner, temp, linked_routes=False):
                         time.sleep(0.01)
                     with sqlite3.connect(Path(temp) / "recovery.db") as db:
                         actions = db.execute("""
-                            SELECT id,environment_id,project_id,phase FROM outbox WHERE tool='delegate'
+                            SELECT action,environment,project FROM session_message_sends WHERE tool='delegate'
                         """).fetchall()
-                    assert len(actions) == 2, actions
-                    for server in (local, mini):
-                        launch, = server.state["effects"]["t3_thread_launch"]
-                        expected = (launch["clientRequestId"], server.state["claimedEnvironment"], launch["projectId"])
-                        saved, = [action for action in actions if action[:3] == expected]
-                        assert saved[3] in ("started", "accepted")
-                        if server is mini:
-                            assert saved[3] == "started", "lost response unexpectedly confirmed before Flock died"
+                    launch, = mini.state["effects"]["t3_thread_launch"]
+                    expected = (launch["clientRequestId"], mini.state["claimedEnvironment"], launch["projectId"])
+                    assert expected in actions, ("lost response unexpectedly confirmed before Flock died", actions)
                     process.kill()
                     assert process.wait(timeout=5) == -signal.SIGKILL, "Runtime was not killed by SIGKILL"
                 finally:

@@ -40,7 +40,7 @@ public:
         : database(database), botLifecycle(botLifecycle), permissions(permissions), secretStorage(secretStorage) {}
 
     std::string messageModelScope(Id messageId) const;
-    Id recordAttempt(std::string_view scope, std::string_view purpose, Id messageId, Id taskId, Id eventId);
+    Id recordAttempt(std::string_view scope, std::string_view purpose, Id messageId);
     void recordBotTool(std::string_view scope, Id messageId);
     Id takeReservedConversationCall(Id messageId);
     void releaseModelCall(Id attempt);

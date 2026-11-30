@@ -39,10 +39,9 @@ class SecretStorage;
 class SessionMessageStorage;
 class SessionParticipationStorage;
 class SessionReadStorage;
-class TaskOperations;
+class TaskSends;
 class TaskRecords;
 class TaskRouting;
-class WaitStorage;
 class GitHost;
 class Model;
 class T3;
@@ -56,7 +55,6 @@ struct ModelCall;
 struct ModelImage;
 struct Resource;
 struct TaskData;
-struct WorkSession;
 namespace conversation {
 struct Message;
 }
@@ -75,30 +73,22 @@ public:
                Policy& permissions, LocalMachineStorage& localMachineStorage, MemoryStorage& memoryStorage, ModelCalls& modelCalls,
                PolicyApprovals& policyApprovals, SecretStorage& secretStorage, SessionMessageStorage& sessionMessageStorage,
                SessionParticipationStorage& sessionParticipationStorage, SessionReadStorage& sessionReadStorage,
-               TaskOperations& taskOperations, TaskRecords& taskRecords, TaskRouting& taskRouting, WaitStorage& waitStorage,
+               TaskSends& taskSends, TaskRecords& taskRecords, TaskRouting& taskRouting,
                ConversationMessages& conversationMessages, TurnResults& turnResults, ConversationTurns& conversationTurns)
         : database(database), attachments(attachments), automationStorage(automationStorage), botLifecycle(botLifecycle),
           botAccess(botAccess), botSettingsStorage(botSettingsStorage), botSetup(botSetup), channelStorage(channelStorage),
           conversationContextStorage(conversationContextStorage), conversationTools(conversationTools), gitStorage(gitStorage),
           permissions(permissions), localMachineStorage(localMachineStorage), memoryStorage(memoryStorage), modelCalls(modelCalls),
           policyApprovals(policyApprovals), secretStorage(secretStorage), sessionMessageStorage(sessionMessageStorage),
-          sessionParticipationStorage(sessionParticipationStorage), sessionReadStorage(sessionReadStorage), taskOperations(taskOperations),
-          taskRecords(taskRecords), taskRouting(taskRouting), waitStorage(waitStorage), conversationMessages(conversationMessages),
+          sessionParticipationStorage(sessionParticipationStorage), sessionReadStorage(sessionReadStorage), taskSends(taskSends),
+          taskRecords(taskRecords), taskRouting(taskRouting), conversationMessages(conversationMessages),
           turnResults(turnResults), conversationTurns(conversationTurns) {}
 
     void runTurn(Id messageId, Model&, T3&, const SoulLoader&, const std::function<Seconds()>&, const BotTools&, GitHost*,
                  const ApplyBotChangeWithModelCatalog&, const std::function<Json()>&, const ReconcileBotCreation&, const IntakeResolver&,
-                 const PeerResolver&, std::stop_token);
+                 const PeerResolver&, std::stop_token, bool requireT3Connection = false);
     std::optional<Json> applyLocalConversationCall(const conversation::Message&, int step, const Decision&, std::string_view key,
-                                                   Seconds now, ApprovalWait, const WorkSession* selectedSession,
-                                                   const TaskDestinations& linked, const BotTools&);
-    Json applyWokenTaskDecision(const conversation::Message&, const Decision&, Seconds now);
-    struct WorkLearningSource {
-        Id report;
-        std::string runId;
-    };
-    // The finished Run whose report the Bot may learn from when it completes the woken task.
-    std::optional<WorkLearningSource> wokenLearningSource(const TaskData&);
+                                                   Seconds now, ApprovalWait, const BotTools&);
 private:
     CallOutcome executeConversationStep(const conversation::Message&, int step, const std::vector<ModelCall>&, std::string_view effectType,
                                         const BotTools&, const ConversationCallContext&);
@@ -119,8 +109,7 @@ private:
                            conversation_storage::ToolHistoryCache&);
     Json turnInput(const conversation::Message&, int step, Seconds now, Json machines, std::vector<ModelImage>& images,
                    const TaskDestinations& linked, conversation_storage::ToolHistoryCache&);
-    Json applyTurnTool(const conversation::Message&, int step, const Decision&, Seconds now, const WorkSession* selectedSession,
-                       const TaskDestinations& linked, const BotTools&);
+    Json applyTurnTool(const conversation::Message&, int step, const Decision&, Seconds now, const BotTools&);
     std::map<Id, ConversationModelCheckpoint> conversationCheckpoints;
     Database& database;
     AttachmentStorage& attachments;
@@ -142,10 +131,9 @@ private:
     SessionMessageStorage& sessionMessageStorage;
     SessionParticipationStorage& sessionParticipationStorage;
     SessionReadStorage& sessionReadStorage;
-    TaskOperations& taskOperations;
+    TaskSends& taskSends;
     TaskRecords& taskRecords;
     TaskRouting& taskRouting;
-    WaitStorage& waitStorage;
     ConversationMessages& conversationMessages;
     TurnResults& turnResults;
     ConversationTurns& conversationTurns;

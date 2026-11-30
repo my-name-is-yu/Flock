@@ -33,7 +33,6 @@ struct Message;
 }
 
 class BotLifecycleStorage;
-class TaskOperations;
 class PolicyApprovals;
 class SessionParticipationStorage {
 public:
@@ -41,12 +40,12 @@ public:
                                 TaskRecords& taskRecords, const WebIdentityState& webIdentity, Policy& permissions,
                                 ConversationTurns& conversationTurns, ConversationMessages& conversationMessages, TurnResults& turnResults,
                                 SessionMessageStorage& sessionMessageStorage, BotLifecycleStorage& botLifecycle,
-                                TaskOperations& taskOperations, PolicyApprovals& policyApprovals,
+                                PolicyApprovals& policyApprovals,
                                 SessionParticipationRecords& sessionParticipations)
         : database(database), path(path), secretStorage(secretStorage), taskRecords(taskRecords), webIdentity(webIdentity),
           permissions(permissions), conversationTurns(conversationTurns), conversationMessages(conversationMessages),
           turnResults(turnResults), sessionMessageStorage(sessionMessageStorage), botLifecycle(botLifecycle),
-          taskOperations(taskOperations), policyApprovals(policyApprovals), sessionParticipations(sessionParticipations) {}
+          policyApprovals(policyApprovals), sessionParticipations(sessionParticipations) {}
 
     SessionStop stopSessionParticipation(SessionReadStorage&, const Person&, std::string_view bot, const SessionTarget&, SessionExit,
                                          Id message = 0);
@@ -69,7 +68,6 @@ private:
     TurnResults& turnResults;
     SessionMessageStorage& sessionMessageStorage;
     BotLifecycleStorage& botLifecycle;
-    TaskOperations& taskOperations;
     PolicyApprovals& policyApprovals;
     SessionParticipationRecords& sessionParticipations;
     std::mutex sessionQueueCancellationMutex;

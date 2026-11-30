@@ -7,6 +7,10 @@
 #include "flock/json.hpp"
 #include "flock/model.hpp"
 #include "flock/runtime.hpp"
+#include "flock/conversation_intake.hpp"
+#include "flock/person.hpp"
+#include "flock/store.hpp"
+#include "flock/task_list.hpp"
 #include "flock/task_interaction.hpp"
 
 #include <nlohmann/json.hpp>
@@ -33,17 +37,13 @@ using flockv0::test::TemporaryDirectory;
 struct FixedModel : Model {
     ModelTurn decide(const ModelInput& input) override {
         const auto& event = input.event;
-        if (event.contains("sessionWake") && event.contains("task") && event.at("turn").empty())
-            return {{{"complete", {{"report", "Draft complete"}}, "The Session report matches the request"}}};
-        const auto anchor = event.value("replyTo", Json());
-        if (event.at("turn").empty() && anchor.is_object() && anchor.value("kind", "") == "task_question" && anchor.value("current", false))
-            return {{{"answer_task_question",
-                      {{"taskId", anchor.at("taskId")},
-                       {"waitId", anchor.at("waitId")},
-                       {"text", event.at("text")},
-                       {"revisionId", anchor.at("revisionId")},
-                       {"generation", anchor.at("generation")}},
-                      "Pass on the person's answer"}}};
+        if (event.contains("sessionWake") && event.contains("task") && event.at("turn").empty() &&
+            event.at("sessionWake").at("reason") != "question")
+            return {{{"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", "Draft complete"}},
+                      "The Session report matches the request"}}};
+        const auto text = event.value("text", "");
+        if (event.at("kind") == "conversation_turn" && event.at("turn").empty() && text.starts_with("start: "))
+            return {{{"start_task", {{"request", text.substr(7)}}, "Start the requested work"}}};
         return {{{"reply", {{"text", "Done."}}, {}}}};
     }
 };
@@ -110,6 +110,18 @@ public:
 
 inline void tick(Runtime& runtime, int count) {
     for (int i = 0; i < count; ++i) runtime.tick();
+}
+
+// Starts a task the way a person does: a message the Bot answers with start_task.
+inline Id startTask(Store& store, Runtime& runtime, std::string bot, std::string request, std::string project = {}) {
+    static unsigned sequence = 0;
+    auto routing = callbacks().intake(bot, "");
+    if (!project.empty()) routing.projectId = std::move(project);
+    ConversationIntake(store).receive(localOwner, routing, "start-" + std::to_string(++sequence), "start: " + request);
+    tick(runtime, 4);
+    const auto tasks = TaskList(store).tasks(bot, 0, 1);
+    check(!tasks.empty() && tasks.front().request == request, "the Bot did not start the requested task");
+    return tasks.front().id;
 }
 
 void boardInboxEndpoints(const std::filesystem::path&);

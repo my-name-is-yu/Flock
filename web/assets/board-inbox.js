@@ -1,32 +1,19 @@
-import { hasQuestionChoices, questionChoiceForm, questionReplyButton, updateQuestionChoiceForm } from './question-choices.js';
 import { actionLabel, approvalSummary } from './action-labels.mjs';
 import { decisionLabels, pendingKindLabels, responseErrors } from './conversation-copy.mjs';
 import { node } from './dom.js';
 
 // One name per pending item, said as what the person needs to do; the sidebar and this panel share it.
 const labels = { ...pendingKindLabels, ...decisionLabels };
-const historyKinds = { user_question: 'Question', protected_input: 'Secret request', policy_approval: 'Approval' };
+const historyKinds = { protected_input: 'Secret request', policy_approval: 'Approval' };
 const actions = {
   protected_input: [['supply', 'Save secret']],
   policy_approval: [['allow_once', 'Allow once'], ['always_allow', 'Allow for this Flock'], ['deny', 'Deny']],
 };
-const identity = ['botId', 'itemKind', 'itemId', 'waitId', 'taskId', 'targetRevision', 'targetGeneration'];
-const draftStorage = 'flock-inbox-answer-drafts';
+const identity = ['botId', 'itemKind', 'itemId', 'taskId'];
 
 const itemKey = (item) => JSON.stringify([item.botId, item.itemKind, item.itemId]);
 const decisionTarget = (item) => JSON.stringify([...identity.map((field) => item[field]), item.request, item.prompt, item.choices, item.status]);
-// Task waits use the wait ID in both views. Policy approvals have their own identity and generation.
-const isTaskWait = (item) => item.taskId > 0 && item.waitId > 0 &&
-  (!item.itemKind || (item.itemId === item.waitId && item.itemKind !== 'policy_approval'));
-const waitKey = (item) => JSON.stringify([item.botId, item.taskId, item.waitId]);
-const choiceTarget = (item) => decisionTarget({ ...item, itemKind: 'user_question', itemId: item.waitId });
 const savesFlockRule = (decision) => decision === 'always_allow' || decision === 'allow_next_time';
-
-export function taskWaitDecision(botId, task) {
-  const { wait } = task;
-  return { botId, taskId: task.id, waitId: wait.id, targetRevision: task.currentRevision ?? 0,
-    targetGeneration: task.generation, request: task.request, prompt: wait.text, choices: wait.choices ?? [] };
-}
 
 function labeled(text, control) {
   const label = node('label', null, text);
@@ -81,40 +68,9 @@ function button(text, className, click) {
 }
 function setCardBusy(card, busy) {
   for (const control of card.querySelector('.board-inbox-form')?.elements ?? []) control.disabled = busy;
-  for (const control of card.querySelectorAll('.board-inbox-stop button')) control.disabled = busy;
 }
 
-function stopSection(item, submit, busy) {
-  const container = node('div', 'board-inbox-stop');
-  const showDefault = (restoreFocus = false) => {
-    const stop = button('Stop this request', 'wait-cancel', showConfirm);
-    stop.disabled = busy;
-    container.replaceChildren(stop);
-    if (restoreFocus) stop.focus();
-  };
-  function showConfirm() {
-    const confirm = node('div', 'wait-stop-confirm');
-    confirm.setAttribute('role', 'group');
-    const prompt = node('p', 'wait-stop-text');
-    prompt.id = `inbox-stop-text-${item.waitId}`;
-    prompt.append(node('strong', null, 'Stop this request?'),
-      ' This requests a stop for this work, including any T3 work assigned to it.');
-    confirm.setAttribute('aria-labelledby', prompt.id);
-    const keep = button('Keep working', 'button quiet wait-stop-keep', () => showDefault(true));
-    const confirmStop = button('Stop request', 'button danger', () => void submit(item, 'cancel', {}));
-    keep.disabled = busy;
-    confirmStop.disabled = busy;
-    const choices = node('div', 'board-inbox-actions');
-    choices.append(keep, confirmStop);
-    confirm.append(prompt, choices);
-    container.replaceChildren(confirm);
-    keep.focus();
-  }
-  showDefault();
-  return container;
-}
-
-function decisionCard(item, submit, source, question, busy) {
+function decisionCard(item, submit, source, busy) {
   const article = node('article', 'board-inbox-card');
 
   const titleGroup = node('div', 'board-inbox-title-group');
@@ -151,11 +107,6 @@ function decisionCard(item, submit, source, question, busy) {
     if (item.itemKind !== 'policy_approval') article.append(node('p', 'board-inbox-meta', 'View only'));
     return article;
   }
-  if (item.itemKind === 'user_question') {
-    article.append(question());
-    if (isTaskWait(item)) article.append(stopSection(item, submit, busy));
-    return article;
-  }
   const form = node('form', 'board-inbox-form');
   const inputs = {};
   const buttons = node('div', 'board-inbox-actions');
@@ -182,14 +133,13 @@ function decisionCard(item, submit, source, question, busy) {
     void submit(item, event.submitter.value, data);
   });
   article.append(form);
-  if (isTaskWait(item)) article.append(stopSection(item, submit, busy));
   setCardBusy(article, busy);
   return article;
 }
 
 export function mountBoardInbox({
   api, sourceAction, onChange, onAccepted, onRefreshError, refreshConversation = () => {},
-  canCompose, focusComposer, canDismiss = () => true,
+  focusComposer, canDismiss = () => true,
 }) {
   const byId = (id) => document.getElementById(id);
   const main = byId('main');
@@ -208,8 +158,6 @@ export function mountBoardInbox({
   const host = byId('decision-item');
   const transcript = byId('conversation');
   const reducedMotion = matchMedia?.('(prefers-reduced-motion: reduce)');
-  let drafts = new Map();
-  try { drafts = new Map(JSON.parse(sessionStorage.getItem(draftStorage))); } catch {}
   const saving = new Map();
   let bot, viewer, origin, mode, selected, rendered;
   let items = [];
@@ -223,10 +171,9 @@ export function mountBoardInbox({
   const current = () => mode === 'pending' ? pending().find((item) => itemKey(item) === selected) : undefined;
   const isOpen = () => !!mode;
   const count = (botId) => pending(botId).length;
-  const saveKey = (item) => isTaskWait(item) ? waitKey(item) : itemKey(item);
+  const saveKey = itemKey;
   const inFlight = () => saving.get(viewer);
   const busy = (item) => inFlight()?.has(saveKey(item)) ?? false;
-  const draftKey = (item, choice) => JSON.stringify([viewer, item.botId, item.taskId, ...(choice ? ['choice'] : [])]);
 
   function clearMorph() {
     if (morphCleanup) {
@@ -335,81 +282,6 @@ export function mountBoardInbox({
     }
   }
 
-  function remember(key, draft) {
-    if (draft?.text || draft?.stale) drafts.set(key, draft);
-    else drafts.delete(key);
-    try { sessionStorage.setItem(draftStorage, JSON.stringify([...drafts])); } catch {}
-  }
-
-  function choice(item) {
-    const key = choiceTarget(item);
-    const saved = drafts.get(draftKey(item, true));
-    const same = saved?.target === key;
-    return { key, text: same && !saved.stale ? saved.text : undefined, stale: same && !!saved.stale };
-  }
-
-  function selectChoice(item, text) {
-    if (busy(item)) return;
-    const target = choiceTarget(item);
-    remember(draftKey(item, true), { target, text });
-    for (const form of document.querySelectorAll('.question-choice-form')) {
-      if (form.dataset.questionKey === target) updateQuestionChoiceForm(form, text, false);
-    }
-  }
-
-  function composer() {
-    const item = current();
-    if (item?.itemKind !== 'user_question' || !item.canDecide || !canCompose()) return null;
-    const key = draftKey(item, false);
-    const target = decisionTarget(item);
-    const saved = drafts.get(key);
-    return { item, key: target, text: saved?.text ?? '', busy: busy(item),
-      blocked: !!saved && (saved.target !== target || saved.stale), draftKey: key };
-  }
-
-  function reviewDraft(item, targetHost) {
-    const saved = drafts.get(draftKey(item, false));
-    const target = decisionTarget(item);
-    if (!saved || (saved.target === target && !saved.stale)) {
-      targetHost.replaceChildren();
-      return;
-    }
-    targetHost.replaceChildren(node('p', 'board-inbox-meta', saved.target === target
-      ? 'The question changed. Waiting for the current question.'
-      : 'The question changed. Review it before using the previous draft.'));
-    if (saved.target !== target) {
-      targetHost.append(button('Use draft for this question', 'text-button', () => {
-        if (!canCompose()) return;
-        remember(draftKey(item, false), { target, text: saved.text });
-        reviewDraft(item, targetHost);
-        onChange();
-        focusComposer();
-      }));
-    }
-  }
-
-  function questionControls(item, pending) {
-    const group = node('div', 'board-inbox-question');
-    const { key, text, stale } = choice(item);
-    if (hasQuestionChoices(item.choices)) {
-      group.append(questionChoiceForm({
-        key, prompt: item.prompt, choices: item.choices, answer: text, busy: pending || stale,
-        select: (answer) => selectChoice(item, answer),
-        submit(answer) { void submit(item, 'answer', { text: answer }, { choiceAnswer: true }); },
-      }));
-    }
-    const write = questionReplyButton(() => {
-      if (!canCompose()) return;
-      focusComposer();
-    });
-    write.disabled = pending;
-    group.append(write);
-    const needsReview = node('div', 'board-inbox-draft-review');
-    reviewDraft(item, needsReview);
-    group.append(needsReview);
-    return group;
-  }
-
   function syncTrigger() {
     const pending = bot ? count(bot) : 0;
     trigger.hidden = !pending;
@@ -429,9 +301,7 @@ export function mountBoardInbox({
     syncHistoryControl();
     if (!item) return;
     const pendingWrite = busy(item);
-    const questionState = item.itemKind === 'user_question' && [pendingWrite,
-      drafts.get(draftKey(item, false))?.stale, drafts.get(draftKey(item, true))?.stale];
-    const text = JSON.stringify([item, questionState]);
+    const text = JSON.stringify([item, pendingWrite]);
     if (rendered === text) {
       setCardBusy(host, pendingWrite);
       return;
@@ -439,7 +309,7 @@ export function mountBoardInbox({
     rendered = text;
     const focused = host.contains(document.activeElement);
     const source = sourceAction(item, () => close({ focus: false }));
-    host.replaceChildren(decisionCard(item, submit, source, () => questionControls(item, pendingWrite), pendingWrite));
+    host.replaceChildren(decisionCard(item, submit, source, pendingWrite));
     if (focused) panel.focus({ preventScroll: true });
   }
 
@@ -460,11 +330,7 @@ export function mountBoardInbox({
   }
 
   function focusAfterOpen() {
-    if (composer()) {
-      focusComposer();
-    } else {
-      panel.focus({ preventScroll: true });
-    }
+    panel.focus({ preventScroll: true });
   }
 
   function open(opener, targetItem) {
@@ -502,7 +368,7 @@ export function mountBoardInbox({
       if (!sameView()) return;
       const cards = decisions.map(historyCard);
       host.replaceChildren(...cards);
-      message.textContent = decisions.length ? '' : 'No answered questions, secret requests or approvals yet.';
+      message.textContent = decisions.length ? '' : 'No secret requests or approvals yet.';
       animateHistoryCards(cards);
     } catch {
       if (!sameView()) return;
@@ -599,67 +465,40 @@ export function mountBoardInbox({
     syncTrigger();
   }
 
-  async function submit(item, decision, data = {}, { inline = false, choiceAnswer = false, conversation } = {}) {
-    const active = conversation ? conversation.active
-      : inline ? items.find((entry) => itemKey(entry) === itemKey(item)) : current();
+  async function submit(item, decision, data = {}, { inline = false } = {}) {
+    const active = inline ? items.find((entry) => itemKey(entry) === itemKey(item)) : current();
     const fingerprint = decisionTarget(item);
-    if (!active?.canDecide || busy(item)) return;
-    const matchesActiveTarget = decisionTarget(active) === fingerprint;
-    if (!matchesActiveTarget || (!conversation && !item.canDecide)) return;
+    if (!active?.canDecide || busy(item) || !item.canDecide) return;
+    if (decisionTarget(active) !== fingerprint) return;
     if (savesFlockRule(decision) && active.canSaveRule !== true) return;
     const owner = viewer;
     const save = saveKey(item);
-    const textKey = draftKey(item, false);
-    const choiceKey = draftKey(item, true);
-    const answer = decision === 'answer' ? choiceAnswer ? choiceKey : textKey : undefined;
-    const saved = drafts.get(answer);
-    const otherKey = choiceAnswer ? textKey : choiceKey;
-    const otherDraft = drafts.get(otherKey);
     const isCurrent = () => owner === viewer && current() && decisionTarget(current()) === fingerprint;
     const target = Object.fromEntries(identity.map((field) => [field, item[field]]));
     const writes = inFlight() ?? new Map();
     writes.set(save, item.botId);
     saving.set(owner, writes);
     try {
-      if (conversation) conversation.start();
-      else message.textContent = 'Sending…';
+      message.textContent = 'Sending…';
       renderPending();
       onChange();
       let failure;
       try {
-        const useOperation = !item.itemKind || decision === 'cancel';
-        const response = await (useOperation
-          ? api('operations', { ...data, ...target, operation: decision })
-          : api('inbox/decide', { ...target, decision, data }));
+        const response = await api('inbox/decide', { ...target, decision, data });
         if (response?.accepted !== true) throw new Error('decision_unconfirmed');
       } catch (error) {
         failure = error;
-      }
-      if (answer && drafts.get(answer) === saved) {
-        if (!failure) {
-          remember(answer);
-          if (drafts.get(otherKey) === otherDraft) remember(otherKey);
-        } else if (failure.message === 'request_changed') {
-          remember(answer, { target: choiceAnswer ? choiceTarget(item) : fingerprint, text: data.text, stale: true });
-        }
       }
       if (owner !== viewer) return;
       if (isCurrent()) message.textContent = failure
         ? responseErrors[failure.message] ?? 'Couldn’t confirm your response. Check the request before trying again.' : '';
       if (!failure) {
         epoch++;
-        const remaining = items.filter((entry) => conversation
-          ? saveKey(entry) !== save || entry.targetRevision !== item.targetRevision || entry.targetGeneration !== item.targetGeneration
-          : decisionTarget(entry) !== fingerprint);
+        const remaining = items.filter((entry) => decisionTarget(entry) !== fingerprint);
         if (remaining.length !== items.length) apply(remaining);
-      }
-      if (conversation) {
-        await conversation.finish(failure, refresh);
-      } else {
-        if (!failure) onAccepted(item, { decision });
-        else if (inline) onAccepted(item, { error: responseErrors[failure.message] ?? 'Couldn’t confirm your response.' });
-        await Promise.all([refresh(), refreshConversation(item)]);
-      }
+        onAccepted(item, { decision });
+      } else if (inline) onAccepted(item, { error: responseErrors[failure.message] ?? 'Couldn’t confirm your response.' });
+      await Promise.all([refresh(), refreshConversation(item)]);
     } finally {
       writes.delete(save);
       if (!writes.size) saving.delete(owner);
@@ -711,31 +550,13 @@ export function mountBoardInbox({
   });
 
   return {
-    setContext, refresh, count, itemsFor: scoped, pendingItemsFor: pending, open, openItem, openHistory, close, isOpen, composer,
-    busy, choice, selectChoice,
+    setContext, refresh, count, itemsFor: scoped, pendingItemsFor: pending, open, openItem, openHistory, close, isOpen, busy,
     pendingKeys: () => [...inFlight()?.keys() ?? []],
     pendingForBot: (botId) => [...inFlight()?.values() ?? []].includes(botId),
-    submitConversation(item, decision, data, conversation) {
-      return submit(item, decision, data, { conversation, choiceAnswer: decision === 'answer' });
-    },
     inlinePolicyCard(item) {
-      const card = decisionCard(item, (entry, decision, data) => submit(entry, decision, data, { inline: true }),
-        null, null, busy(item));
+      const card = decisionCard(item, (entry, decision, data) => submit(entry, decision, data, { inline: true }), null, busy(item));
       card.classList.add('policy-inline-card');
       return card;
-    },
-    edit(text) {
-      const draft = composer();
-      if (!draft || draft.busy || draft.text === text) return;
-      remember(draft.draftKey, { target: draft.key, text });
-      const review = host.querySelector('.board-inbox-draft-review');
-      if (review) reviewDraft(draft.item, review);
-    },
-    submitAnswer() {
-      const draft = composer();
-      if (draft && !draft.blocked && draft.text.trim()) {
-        return submit(draft.item, 'answer', { text: draft.text });
-      }
     },
   };
 }

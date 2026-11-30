@@ -118,7 +118,7 @@ LEFT JOIN channel_messages source ON source.message_id=entry.source_message_id
 LEFT JOIN conversation_turns turn ON turn.message_id=entry.id AND entry.kind='conversation_message'
 WHERE entry.bot_id=? AND entry.id>?
   AND (entry.kind NOT IN ('conversation_message','conversation_reply') OR entry.source_message_id<?)
-  AND (?='' OR (source.scope_key=? AND entry.kind!='user_answer'))
+  AND (?='' OR source.scope_key=?)
 )SQL";
     const Json filter{message.bot, boundary, message.id, message.channelScope, message.channelScope};
     // The window's oldest entry moves forward a block at a time instead of with every new entry, so consecutive turns
@@ -136,7 +136,7 @@ WHERE entry.bot_id=? AND entry.id>?
     std::size_t used = 0;
     std::string newestText;
     auto rows = database_.query(
-        (std::string("SELECT entry.id,entry.task_id,entry.kind,entry.data,entry.text,entry.wait_id,turn.silent ") + eligible +
+        (std::string("SELECT entry.id,entry.task_id,entry.kind,entry.data,entry.text,turn.silent ") + eligible +
          "ORDER BY entry.id DESC LIMIT ?")
             .c_str(),
         window);
@@ -164,7 +164,7 @@ WHERE entry.bot_id=? AND entry.id>?
                 auto media = attachments_.attachmentViews(id);
                 if (!media.empty()) entry["attachments"] = std::move(media);
             }
-            if (message.channelScope.empty() && rows.number(6)) {
+            if (message.channelScope.empty() && rows.number(5)) {
                 auto sends = database_.query(R"SQL(
 SELECT json_extract(s.decision,'$[0].args.botId'),json_extract(s.decision,'$[0].args.text')
 FROM conversation_steps s
@@ -182,15 +182,14 @@ ORDER BY s.step
                 if (!actions.empty()) entry["actions"] = scrub.record(std::move(actions));
             }
         }
-        const bool user = !system && (kind == "conversation_message" || kind == "user_answer");
+        const bool user = !system && (kind == "conversation_message");
         entry["role"] = system ? "system" : user ? "user" : isReply ? "bot" : "task";
         if (rows.number(1)) entry["taskId"] = rows.number(1);
         if (isReply) {
             const auto reply = decodeConversationReply(id, rows.json(3));
             if (!reply.actions.is_null()) entry["actions"] = scrub.record(reply.actions);
             if (!reply.suggestions.is_null()) entry["suggestions"] = scrub.record(reply.suggestions);
-        } else if (!rows.null(5))
-            entry["waitId"] = rows.number(5);
+        }
         using namespace limits::conversation_context;
         const std::size_t limit = user ? maxUserTextBytes : isReply ? maxReplyTextBytes : maxTaskTextBytes;
         // Each entry costs its JSON plus one separator; the budget counts the separator the first entry does not need.
