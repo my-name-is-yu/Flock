@@ -3,6 +3,7 @@
 #include "journal_conversation.hpp"
 #include "journal.hpp"
 #include "record_decode.hpp"
+#include "task_context_storage.hpp"
 #include "flock/types.hpp"
 #include "flock/json.hpp"
 
@@ -57,6 +58,10 @@ ConversationBotMessageEntry readBotMessage(const Json& data, const RecordDecoder
     return entry;
 }
 
+ConversationAutomationEntry readAutomation(const Json& data, const RecordDecoder& row) {
+    return {decodeTaskTrigger(data, row)};
+}
+
 ConversationWakeEntry readWake(const Json& data, const RecordDecoder& row) {
     return {row.get<std::string>(data, "environmentId"), row.get<std::string>(data, "threadId"),
             row.get<std::string>(data, "title"),         row.get<std::string>(data, "reason"),
@@ -87,17 +92,24 @@ Json encodeConversationBotMessage(const ConversationBotMessageEntry& entry) {
     return data;
 }
 
+Json encodeConversationAutomation(const ConversationAutomationEntry& entry) {
+    return taskTriggerJson(entry.trigger);
+}
+
 ConversationMessageEntry decodeConversationMessage(Id id, const Json& data) {
     const auto rowId = std::to_string(id);
     return RecordDecoder("journal", rowId).decodeClosed(data, [](const Json& payload, const RecordDecoder& row) {
         const auto invite = row.find(payload, "sessionInvitation");
         const auto wake = row.find(payload, "sessionWake");
         const auto bot = row.find(payload, "botMessage");
-        if ((invite != payload.end()) + (wake != payload.end()) + (bot != payload.end()) > 1)
+        const auto automation = row.find(payload, "automation");
+        if ((invite != payload.end()) + (wake != payload.end()) + (bot != payload.end()) + (automation != payload.end()) > 1)
             row.fail("sessionWake", "a conversation message has at most one origin");
         if (invite != payload.end()) return ConversationMessageEntry{row.nested("sessionInvitation").decodeClosed(*invite, readInvitation)};
         if (wake != payload.end()) return ConversationMessageEntry{row.nested("sessionWake").decodeClosed(*wake, readWake)};
         if (bot != payload.end()) return ConversationMessageEntry{row.nested("botMessage").decodeClosed(*bot, readBotMessage)};
+        if (automation != payload.end())
+            return ConversationMessageEntry{row.nested("automation").decodeClosed(*automation, readAutomation)};
         return ConversationMessageEntry{};
     });
 }
@@ -131,6 +143,8 @@ Id JournalStorage::journalConversationMessage(std::string_view bot, const Conver
         data["sessionWake"] = encodeConversationWake(*wake);
     else if (const auto* bot = std::get_if<ConversationBotMessageEntry>(&entry.detail))
         data["botMessage"] = encodeConversationBotMessage(*bot);
+    else if (const auto* automation = std::get_if<ConversationAutomationEntry>(&entry.detail))
+        data["automation"] = encodeConversationAutomation(*automation);
     return database.writeJournal(std::nullopt, JournalKind::conversation_message, data, {}, bot);
 }
 

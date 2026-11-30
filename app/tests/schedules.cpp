@@ -1,15 +1,12 @@
-#include "flock/task_list.hpp"
 #include "fixtures.hpp"
+#include "../../tests/automation_firings.hpp"
 #include "../bots.hpp"
-#include "flock/tasks.hpp"
 #include "flock/automations.hpp"
 #include "flock/json.hpp"
 #include "flock/memory_automation.hpp"
 #include "flock/person.hpp"
 #include "flock/store.hpp"
 #include "flock/store_options.hpp"
-#include "flock/task.hpp"
-#include "flock/task_context.hpp"
 #include "flock/types.hpp"
 
 #include <nlohmann/json.hpp>
@@ -26,6 +23,12 @@
 
 namespace flockv0::app::test {
 namespace {
+using flockv0::test::firings;
+
+Seconds targetTime(const Json& firing) {
+    return firing.at("automation").at("targetTime").get<Seconds>();
+}
+
 void cronZonesAndCalendarEdges() {
     rejects<Conflict>([] { Cron("* * * * *", "Not/A_Zone"); }, "unknown time zone accepted");
     rejects<Conflict>([] { Cron("* * * * *", "/usr/share/zoneinfo/UTC"); }, "non-IANA zone path accepted");
@@ -60,23 +63,21 @@ void cronIntakeAndRestart() {
         Store store(db);
         bots.syncSchedules(store, utc(2026, 3, 8, 6, 0), report);
         Automations(store).fireDueAutomations(utc(2026, 3, 8, 9, 0));
-        check(TaskList(store).tasks().empty(), "nonexistent spring local time was submitted");
+        check(firings(db, "release").empty(), "nonexistent spring local time was submitted");
         Automations(store).fireDueAutomations(utc(2026, 11, 1, 5, 30));
         Automations(store).fireDueAutomations(utc(2026, 11, 1, 6, 30));
-        const auto tasks = TaskList(store).tasks();
-        check(tasks.size() == 2, "both fall-back instants should submit exactly once");
-        check(std::get<TimedTaskTrigger>(tasks[0].task.trigger.value().details).targetTime == utc(2026, 11, 1, 6, 30) &&
-                  std::get<TimedTaskTrigger>(tasks[1].task.trigger.value().details).targetTime == utc(2026, 11, 1, 5, 30),
+        const auto fired = firings(db, "release");
+        check(fired.size() == 2, "both fall-back instants should fire exactly once");
+        check(targetTime(fired[0]) == utc(2026, 11, 1, 5, 30) && targetTime(fired[1]) == utc(2026, 11, 1, 6, 30),
               "fall offsets did not produce separate UTC instants");
-        check(tasks[0].blockedBy.value().id == tasks[1].task.id, "cron must participate in the same project queue");
     }
     {
         Store store(db);
         bots.syncSchedules(store, utc(2026, 11, 1, 6, 30), report);
         Automations(store).fireDueAutomations(utc(2026, 11, 1, 6, 30));
-        check(TaskList(store).tasks().size() == 2, "duplicate scheduled UTC instant registered after restart");
+        check(firings(db, "release").size() == 2, "duplicate scheduled UTC instant registered after restart");
         Automations(store).fireDueAutomations(utc(2027, 11, 1, 5, 35));
-        check(TaskList(store).tasks().size() == 4, "configured schedules did not retain their due time across restart");
+        check(firings(db, "release").size() == 4, "configured schedules did not retain their due time across restart");
     }
 }
 
@@ -107,8 +108,7 @@ void invalidSessionSettingsPreserveDueTimes() {
     Store store(database);
     bots.syncSchedules(store, due + 3600, report);
     Automations(store).fireDueAutomations(due + 3600);
-    check(TaskList(store).tasks("release").size() == 1 &&
-              std::get<TimedTaskTrigger>(TaskList(store).tasks("release").at(0).task.trigger.value().details).targetTime == due,
+    check(firings(database, "release").size() == 1 && targetTime(firings(database, "release").at(0)) == due,
           "invalid Session settings erased the original scheduled occurrence");
 }
 
@@ -123,7 +123,8 @@ void configuredScheduleLifecycle() {
     createBot(home / "other", botConfig(), "", "");
     const Bots bots(home);
     const Person owner{"fixture", true};
-    Store store(temp.path / "tasks.db");
+    const auto database = temp.path / "tasks.db";
+    Store store(database);
     std::vector<std::string> errors;
     const auto sync = [&](Seconds now) {
         bots.syncSchedules(store, now, [&](std::string_view, std::string_view error) { errors.emplace_back(error); });
@@ -137,14 +138,14 @@ void configuredScheduleLifecycle() {
     write(folder / "config.json", config.dump());
     sync(next);
     Automations(store).fireDueAutomations(next);
-    check(errors.size() == 1 && schedule().at("status") == "inactive" && TaskList(store).tasks().empty(),
+    check(errors.size() == 1 && schedule().at("status") == "inactive" && firings(database, "release").empty(),
           "invalid configuration left its previously stored route active");
 
     config["projectId"] = "repaired-project";
     write(folder / "config.json", config.dump());
     sync(next);
     Automations(store).fireDueAutomations(next);
-    check(TaskList(store).tasks("release").size() == 1 && TaskList(store).tasks("release").at(0).task.projectId == "repaired-project",
+    check(firings(database, "release").size() == 1 && firings(database, "release").at(0).at("projectId") == "repaired-project",
           "repaired config did not restore the schedule's identity and route");
 
     config["cron"] = Json::array();
@@ -155,7 +156,7 @@ void configuredScheduleLifecycle() {
     write(folder / "config.json", config.dump());
     sync(next);
     Automations(store).fireDueAutomations(next);
-    check(schedule().at("id") == id && schedule().at("status") == "active" && TaskList(store).tasks().size() == 1,
+    check(schedule().at("id") == id && schedule().at("status") == "active" && firings(database, "release").size() == 1,
           "reintroduced configuration duplicated a firing or lost its schedule ID");
     Automations(store).cancelAutomation(owner, "release", id);
     sync(next);
@@ -172,7 +173,7 @@ void configuredScheduleLifecycle() {
     Automations(store).fireDueAutomations(next + 1);
     rejects<AccessDenied>([&] { Automations(store).receiveWebhook(owner, "deploy", "event-1", Json::object(), next + 1); },
                           "webhook was delivered for a removed Bot");
-    check(TaskList(store).tasks().size() == 1, "automation for a removed Bot queued work");
+    check(firings(database, "release").size() == 1 && firings(database, "other").empty(), "automation for a removed Bot queued work");
 }
 
 void runSettingsChangesResyncConfiguredSchedules() {
@@ -187,7 +188,8 @@ void runSettingsChangesResyncConfiguredSchedules() {
     });
     createBot(home / "release", config, "Review releases", "");
     Bots bots(home);
-    Store store(temp.path / "tasks.db");
+    const auto database = temp.path / "tasks.db";
+    Store store(database);
     const auto start = utc(2026, 1, 1, 12, 0);
     const auto due = utc(2026, 1, 2, 0, 0);
     const Person owner{"fixture", true};
@@ -231,13 +233,13 @@ void runSettingsChangesResyncConfiguredSchedules() {
     check(model.at("model") == "next-model" && model.at("projectId") == "new-project",
           "model and effort save did not preserve the project");
     Automations(store).fireDueAutomations(due + 1);
-    const auto tasks = TaskList(store).tasks("release");
-    check(tasks.size() == 1 && tasks.at(0).task.environmentId == "new-environment" && tasks.at(0).task.projectId == "new-project" &&
-              std::get<TimedTaskTrigger>(tasks.at(0).task.trigger.value().details).targetTime == due,
+    const auto fired = firings(database, "release");
+    check(fired.size() == 1 && fired.at(0).at("environmentId") == "new-environment" && fired.at(0).at("projectId") == "new-project" &&
+              targetTime(fired.at(0)) == due,
           "workspace save lost the due time, kept the old route, or restored a canceled schedule");
-    const auto settings = tasks.front().task.config;
+    const auto settings = fired.at(0).at("config");
     check(settings.at("model") == "next-model" && settings.at("modelProvider") == "chatgpt" && settings.at("reasoningEffort") == "ultra",
-          "the scheduled task did not use the saved planner settings");
+          "the scheduled firing did not use the saved planner settings");
 
     const auto cleared = bots.updateRunSettings(store, "release", {{"model", ""}}, due + 1, report);
     std::ifstream savedConfig(home / "release" / "config.json");
@@ -247,7 +249,7 @@ void runSettingsChangesResyncConfiguredSchedules() {
               cleared.at("projectId") == "new-project" && errors.size() == 1,
           "clearing the model left configuration behind or changed the destination");
     Automations(store).fireDueAutomations(due + 86400);
-    check(TaskList(store).tasks("release").size() == 1, "a configured schedule fired after its model was cleared");
+    check(firings(database, "release").size() == 1, "a configured schedule fired after its model was cleared");
     rejects<BotProfileError>([&] { bots.updateRunSettings(store, "release", {{"reasoningEffort", "low"}}, due + 86400, report); },
                              "a Bot saved an effort without a model");
     bots.updateRunSettings(store, "release", {{"model", "next-model"}}, due + 86400, report);
@@ -256,7 +258,7 @@ void runSettingsChangesResyncConfiguredSchedules() {
     check(!unplaced.contains("projectId") && unplaced.at("environmentId") == "new-environment" && errors.size() == 2,
           "clearing the project changed the environment or silently kept configured schedules active");
     Automations(store).fireDueAutomations(due + 2 * 86400);
-    check(TaskList(store).tasks("release").size() == 1, "a configured schedule fired after its destination was cleared");
+    check(firings(database, "release").size() == 1, "a configured schedule fired after its destination was cleared");
 }
 
 void automationFiringsKeepTheirSavedRoute() {
@@ -265,7 +267,8 @@ void automationFiringsKeepTheirSavedRoute() {
     const auto folder = home / "release";
     createBot(folder, botConfig("previous-model"), "", "");
     Bots bots(home);
-    Store store(temp.path / "tasks.db");
+    const auto database = temp.path / "tasks.db";
+    Store store(database);
     const Person owner{"fixture", true};
     const auto firstDue = utc(2026, 1, 2, 0, 0);
     const auto nextDue = utc(2026, 1, 3, 0, 0);
@@ -279,7 +282,6 @@ void automationFiringsKeepTheirSavedRoute() {
         firstDue - 60);
 
     Automations(store).fireDueAutomations(firstDue);
-    const auto previousTask = TaskList(store).tasks("release").at(0).task.id;
     const auto report = [](std::string_view, std::string_view error) { throw std::runtime_error(std::string(error)); };
     bots.updateRunSettings(store, "release",
                            {{"model", "current-model"},
@@ -289,24 +291,22 @@ void automationFiringsKeepTheirSavedRoute() {
                            firstDue, report);
 
     Automations(store).fireDueAutomations(nextDue);
-    const auto recurring = TaskList(store).tasks("release").at(0).task;
-    check(recurring.trigger.value().id == schedule.at("id").get<Id>() &&
-              std::get<TimedTaskTrigger>(recurring.trigger.value().details).targetTime == nextDue,
+    const auto recurring = firings(database, "release").back();
+    check(recurring.at("automation").at("triggerId") == schedule.at("id") && targetTime(recurring) == nextDue,
           "model change lost the next scheduled occurrence");
     const auto webhook = Automations(store).receiveWebhook(owner, "deploy", "event-1", {{"branch", "main"}}, nextDue);
-    check(webhook.at("tasks").size() == 1 && webhook.at("tasks").at(0).at("triggerId") == trigger.at("id"),
+    check(webhook.at("messages").size() == 1 && webhook.at("messages").at(0).at("triggerId") == trigger.at("id") &&
+              webhook.at("messages").at(0).at("messageId") == firings(database, "release").back().at("messageId"),
           "model change lost the matched webhook firing");
-    for (const auto id : {previousTask, recurring.id, webhook.at("tasks").at(0).at("taskId").get<Id>()}) {
-        const auto task = Tasks(store).task(id).task;
-        check(task.config == saved.config && task.environmentId == saved.environmentId && task.projectId == saved.projectId,
-              "automation task lost its saved route");
-    }
+    for (const auto& firing : firings(database, "release"))
+        check(firing.at("config") == saved.config && firing.at("environmentId") == saved.environmentId &&
+                  firing.at("projectId") == saved.projectId,
+              "automation firing lost its saved route");
 
     const auto fallbackDue = utc(2026, 1, 5, 0, 0);
     write(folder / "config.json", "invalid");
     Automations(store).fireDueAutomations(fallbackDue);
-    const auto fallback = TaskList(store).tasks("release").at(0).task;
-    check(std::get<TimedTaskTrigger>(fallback.trigger.value().details).targetTime == fallbackDue,
+    check(targetTime(firings(database, "release").back()) == fallbackDue,
           "unreadable Bot settings prevented the saved automation from firing");
 }
 
@@ -316,7 +316,8 @@ void unreadableProfileKeepsAutomationDelivery() {
     createBot(home / "release", botConfig("release-saved"), "", "");
     createBot(home / "triage", botConfig("triage-saved"), "", "");
     Bots bots(home);
-    Store store(temp.path / "tasks.db");
+    const auto database = temp.path / "tasks.db";
+    Store store(database);
     const Person owner{"fixture", true};
     const auto due = utc(2026, 1, 2, 0, 0);
     const Json schedule = {{"kind", "schedule"}, {"cron", "0 0 * * *"}, {"timezone", "Etc/UTC"}, {"request", "Daily check"}};
@@ -332,12 +333,12 @@ void unreadableProfileKeepsAutomationDelivery() {
     Automations(store).fireDueAutomations(due);
     const auto delivered = Automations(store).receiveWebhook(owner, "deploy", "event-1", {{"branch", "main"}}, due);
     const auto repeated = Automations(store).receiveWebhook(owner, "deploy", "event-1", {{"branch", "main"}}, due);
-    check(delivered.at("tasks").size() == 2 && repeated.at("duplicate") == true && repeated.at("tasks") == delivered.at("tasks"),
+    check(delivered.at("messages").size() == 2 && repeated.at("duplicate") == true && repeated.at("messages") == delivered.at("messages"),
           "both Bots must receive one copy of the webhook");
     for (const auto id : {"release", "triage"}) {
-        const auto tasks = TaskList(store).tasks(id);
-        check(tasks.size() == 2 && tasks.at(0).task.request == "Deploy check" && tasks.at(1).task.request == "Daily check",
-              "both Bots must receive one task per automation");
+        const auto fired = firings(database, id);
+        check(fired.size() == 2 && fired.at(0).at("request") == "Daily check" && fired.at(1).at("request") == "Deploy check",
+              "both Bots must receive one firing per automation");
     }
 }
 
@@ -369,10 +370,10 @@ BEGIN SELECT RAISE(ABORT,'schedule write rejected'); END;
     rejects<std::runtime_error>([&] { bots.updateRunSettings(store, "release", {{"projectId", "next-project"}}, due, report); },
                                 "workspace save succeeded after the schedule write failed");
     Automations(store).fireDueAutomations(due);
-    const auto tasks = TaskList(store).tasks("release");
+    const auto fired = firings(database, "release");
     const auto& project = config.at("projectId").get_ref<const std::string&>();
-    check(tasks.size() == 1 && tasks.front().task.projectId == project && bots.get("release").projectId == project,
-          "a failed schedule update published a destination that did not match the due task");
+    check(fired.size() == 1 && fired.front().at("projectId") == project && bots.get("release").projectId == project,
+          "a failed schedule update published a destination that did not match the due firing");
 }
 
 void invalidEntriesPreserveDueSchedule() {
@@ -412,10 +413,9 @@ void invalidEntriesPreserveDueSchedule() {
               schedules.at(2).at("status") == "active" && schedules.at(2).at("nextRunAt") == firstDue,
           "Invalid cron edits disturbed the valid sibling's saved run time");
     Automations(store).fireDueAutomations(now);
-    const auto tasks = TaskList(store).tasks("release");
-    check(tasks.size() == 1 && tasks.at(0).task.request == "Daily check" &&
-              std::get<TimedTaskTrigger>(tasks.at(0).task.trigger.value().details).coveredFrom == firstDue &&
-              std::get<TimedTaskTrigger>(tasks.at(0).task.trigger.value().details).occurrenceCount == 3,
+    const auto fired = firings(db, "release");
+    check(fired.size() == 1 && fired.at(0).at("request") == "Daily check" && fired.at(0).at("automation").at("coveredFrom") == firstDue &&
+              fired.at(0).at("automation").at("occurrenceCount") == 3,
           "The valid sibling did not fire its saved occurrences after restart");
 }
 
@@ -453,8 +453,8 @@ void malformedDuplicatesDeactivateSchedules() {
               schedules.at(1).at("nextRunAt").is_null(),
           "A malformed duplicate left the previously configured schedule active");
     Automations(store).fireDueAutomations(due);
-    const auto tasks = TaskList(store).tasks("release");
-    check(tasks.size() == 1 && tasks.at(0).task.request == "Weekly check", "The unrelated schedule did not fire on restart");
+    const auto fired = firings(db, "release");
+    check(fired.size() == 1 && fired.at(0).at("request") == "Weekly check", "The unrelated schedule did not fire on restart");
 }
 }
 

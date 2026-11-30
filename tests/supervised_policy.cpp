@@ -77,6 +77,9 @@ struct FixtureModel : Model {
         if (in.event.at("kind") != "conversation_turn") throw std::runtime_error("a task without a conversation called the model");
         channelContext = in.event.value("channel", Json::object());
         const auto& steps = in.event.at("turn");
+        if (in.event.contains("automation"))
+            return {{steps.empty() ? Decision{"start_task", {{"request", in.event.at("text")}}, {}}
+                                   : Decision{"no_reply", Json::object(), {}}}};
         if (steps.empty() || (retry && steps.size() == 1)) return {{action}};
         outcome = steps;
         return {{{"reply", {{"text", "Done"}}, "Reply"}}};

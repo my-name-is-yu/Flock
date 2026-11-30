@@ -284,7 +284,7 @@ VALUES
   client_message_id TEXT NOT NULL, sequence INTEGER NOT NULL,
   reply_to INTEGER, text TEXT NOT NULL, routing TEXT NOT NULL,
   person_id TEXT NOT NULL, person_root INTEGER NOT NULL CHECK(person_root IN (0,1)),
-  principal_source INTEGER NOT NULL CHECK(principal_source IN (0,1,2,3,4)),
+  principal_source INTEGER NOT NULL CHECK(principal_source IN (0,1,2,3,4,5)),
   UNIQUE(bot_id,person_id,client_message_id), UNIQUE(bot_id,sequence))'),
     ('table', 'model_attempts', 'model_attempts', 'CREATE TABLE model_attempts(
   id INTEGER PRIMARY KEY, budget_id TEXT NOT NULL,

@@ -580,6 +580,11 @@ void scheduledLaunchIncludesCoveredOccurrences() {
                                      f.now);
         f.now = first + (count - 1) * 60;
         automations.fireDueAutomations(f.now);
+        f.model.script = [](const ModelInput& input) {
+            return input.event.at("turn").empty() ? Decision{"start_task", {{"request", input.event.at("text")}}, "Run the schedule"}
+                                                  : Decision{"no_reply", Json::object(), "Started"};
+        };
+        f.runtime->runConversations();
         const auto id = TaskList(*f.store).tasks().front().task.id;
         f.now += 5 * 60;
         f.restart();

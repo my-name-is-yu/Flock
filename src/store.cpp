@@ -183,7 +183,7 @@ Memory::Memory(Store& store) : database_(Database::of(store)), memory_(StoreAcce
 Automations::Automations(Store& store)
     : database_(Database::of(store)), automation_(StoreAccess::get(store).automationStorage),
       lifecycle_(StoreAccess::get(store).botLifecycle), secrets_(StoreAccess::get(store).secretStorage),
-      tasks_(StoreAccess::get(store).taskOperations), policy_(StoreAccess::get(store).permissions) {}
+      policy_(StoreAccess::get(store).permissions) {}
 
 Inbox::Inbox(Store& store) : inbox_(StoreAccess::get(store).inboxStorage) {}
 
@@ -325,11 +325,10 @@ Id TaskOperations::submitRequest(const Intake& item, const Person* requester) {
     if (!requester) return submit(item);
     if (!permissions.allows(*requester, Action::bot_talk, item.botId)) throw AccessDenied{};
     secretStorage.sharedRedactor().requirePublic(requester->id);
-    return submit(item, 0, nullptr, {}, requester->id);
+    return submit(item, 0, nullptr, requester->id);
 }
 
-Id TaskOperations::submit(const Intake& item, Id sourceMessageId, const OutboxSource* source, std::optional<TaskTrigger> trigger,
-                          std::optional<std::string> requester) {
+Id TaskOperations::submit(const Intake& item, Id sourceMessageId, const OutboxSource* source, std::optional<std::string> requester) {
     if (item.botId.empty() || item.request.find_first_not_of(" \r\n\t") == std::string::npos ||
         item.request.size() > limits::messages::maxBodyBytes || item.environmentId.empty() || !item.config.is_object())
         throw Conflict("Bot, nonempty request (up to " + std::to_string(limits::messages::maxBodyBytes) +
@@ -353,15 +352,9 @@ Id TaskOperations::submit(const Intake& item, Id sourceMessageId, const OutboxSo
         task.sourceTaskId = source->taskId;
         task.sourceResultRefs.push_back(*source);
     }
-    task.trigger = std::move(trigger);
     task.requester = std::move(requester);
     const auto id = taskRecords.insertTask(task);
-    Json entry = {{"text", request},
-                  {"messageId", sourceMessageId},
-                  {"source", sourceMessageId ? "conversation"
-                             : task.trigger  ? "automation"
-                                             : "manual"}};
-    if (task.trigger) entry["trigger"] = taskTriggerJson(*task.trigger);
+    Json entry = {{"text", request}, {"messageId", sourceMessageId}, {"source", sourceMessageId ? "conversation" : "manual"}};
     database.writeJournal(id, JournalKind::request, entry);
     return id;
 }

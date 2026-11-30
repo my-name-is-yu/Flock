@@ -1,6 +1,5 @@
 #include "flock/automations.hpp"
 #include "flock/bot_id.hpp"
-#include "task_operations.hpp"
 #include "automation_storage.hpp"
 #include "bot_lifecycle_storage.hpp"
 
@@ -16,6 +15,10 @@
 #include "flock/json.hpp"
 #include "flock/decision.hpp"
 #include "json_fields.hpp"
+#include "journal_conversation.hpp"
+#include "task_context_storage.hpp"
+#include "conversation_storage.hpp"
+#include "flock/task_context.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -63,6 +66,24 @@ Json route(const Intake& intake) {
 
 Intake intake(std::string_view bot, std::string_view request, const Json& routing) {
     return {std::string(bot), std::string(request), field(routing, "environmentId"), field(routing, "projectId"), routing.at("config")};
+}
+
+// A firing reaches the Bot as a message of its own. The Bot decides whether it needs work, a reply or nothing.
+Id handToBot(Database& database, const SecretRedactor& scrub, std::string_view bot, std::string_view key, const Json& routing,
+             std::string_view request, const TaskTrigger& trigger) {
+    auto saved = route(intake(bot, request, routing));
+    scrub.requirePublic({bot, saved});
+    saved["automation"] = taskTriggerJson(trigger);
+    const auto id = database.writeJournal(std::nullopt, JournalKind::conversation_message,
+                                          {{"automation", encodeConversationAutomation({trigger})}}, {}, bot);
+    database.exec(
+        R"SQL(
+INSERT INTO messages(id,bot_id,client_message_id,sequence,reply_to,text,routing,person_id,person_root,principal_source)
+SELECT ?,?,?,coalesce(max(sequence),0)+1,NULL,?,?,'automation',0,? FROM messages WHERE bot_id=?
+)SQL",
+        {id, bot, key, scrub.text(std::string(request)), saved, static_cast<int>(conversation::PrincipalSource::automation), bot});
+    database.exec("INSERT INTO conversation_turns(message_id,status) VALUES(?,'running')", {id});
+    return id;
 }
 
 struct Automation {
@@ -125,9 +146,8 @@ bool matchesEvent(const Json& filter, const Json& event, const SecretRedactor& s
 }
 
 AutomationStorage::AutomationStorage(Database& database, const SecretStorage& secretStorage, const BotLifecycleStorage& lifecycle,
-                                     const Policy& permissions, TaskOperations& taskOperations)
-    : database_(database), secretStorage_(secretStorage), lifecycle_(lifecycle), permissions_(permissions), taskOperations(taskOperations) {
-}
+                                     const Policy& permissions)
+    : database_(database), secretStorage_(secretStorage), lifecycle_(lifecycle), permissions_(permissions) {}
 
 Json Automations::createAutomation(const Person& actor, const Intake& target, const Json& args, Seconds now) {
     std::lock_guard lock(database_.mutex);
@@ -412,10 +432,9 @@ FROM automations WHERE id=? AND status='active' AND next_run_at<=?
                                          scrub.text(def.at("timezone").get<std::string>()),
                                          {}};
                 if (def.contains("label")) trigger.label = scrub.text(def.at("label").get<std::string>());
-                const auto routing = row.json(2);
-                const auto task = taskOperations.submit(intake(bot, field(def, "request"), routing), 0, nullptr,
-                                                        TaskTrigger{id, now, std::move(trigger)});
-                const auto receipts = Json::array({{{"taskId", task}, {"botId", bot}, {"triggerId", id}}});
+                const auto message =
+                    handToBot(database_, scrub, bot, key, row.json(2), field(def, "request"), TaskTrigger{id, now, std::move(trigger)});
+                const auto receipts = Json::array({{{"messageId", message}, {"botId", bot}, {"triggerId", id}}});
                 database_.exec("INSERT INTO automation_firings VALUES(?,?,?,?)", {key, bot, now, receipts});
             }
         }
@@ -466,13 +485,13 @@ AND json_extract(definition,'$.source')=? ORDER BY id
         if (request.find_first_not_of(" \r\n\t") == request.npos) continue;
         if (!payload) payload = scrub.payload(event);
         const auto id = rows.number(0);
-        const auto task = tasks_.submit(intake(bot, request, routing), 0, nullptr,
-                                        TaskTrigger{id, now, WebhookTaskTrigger{scrub.text(source), *payload}});
-        receipts.push_back({{"taskId", task}, {"botId", bot}, {"triggerId", id}});
+        const auto message = handToBot(database_, secrets_.redactor(bot), bot, key, routing, request,
+                                       TaskTrigger{id, now, WebhookTaskTrigger{scrub.text(source), *payload}});
+        receipts.push_back({{"messageId", message}, {"botId", bot}, {"triggerId", id}});
     }
     if (previous.empty() && received.empty()) throw AccessDenied("Webhook source unavailable");
-    Json result{{"duplicate", received.empty()}, {"tasks", Json::array()}};
-    auto& tasks = result.at("tasks");
+    Json result{{"duplicate", received.empty()}, {"messages", Json::array()}};
+    auto& tasks = result.at("messages");
     Json skippedBots = Json::array();
     const auto append = [&](const std::string& bot, const Json& receipts) {
         if (receipts.is_null())

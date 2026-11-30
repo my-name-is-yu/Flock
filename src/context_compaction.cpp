@@ -156,6 +156,11 @@ WHERE entry.bot_id=? AND entry.id>?
                 entry["sessionInvitation"] = scrub.record(encodeConversationInvitation(*invite));
             else if (const auto* bot = std::get_if<ConversationBotMessageEntry>(&decoded.detail))
                 entry["botMessage"] = scrub.record(encodeConversationBotMessage(*bot));
+            else if (const auto* automation = std::get_if<ConversationAutomationEntry>(&decoded.detail)) {
+                auto fired = encodeConversationAutomation(*automation);
+                fired.erase("event");
+                entry["automation"] = scrub.record(std::move(fired));
+            }
             if (message.channelScope.empty()) {
                 auto media = attachments_.attachmentViews(id);
                 if (!media.empty()) entry["attachments"] = std::move(media);

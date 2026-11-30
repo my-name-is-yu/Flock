@@ -14,7 +14,6 @@ class BotLifecycleStorage;
 class Database;
 class Policy;
 class SecretStorage;
-class TaskOperations;
 struct ConfiguredSchedule;
 struct Intake;
 struct Person;
@@ -40,7 +39,6 @@ private:
     AutomationStorage& automation_;
     const BotLifecycleStorage& lifecycle_;
     const SecretStorage& secrets_;
-    TaskOperations& tasks_;
     const Policy& policy_;
 };
 }

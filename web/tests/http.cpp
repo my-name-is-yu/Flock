@@ -998,12 +998,12 @@ void pausedWebhookStatus(const std::filesystem::path& path) {
     Browser browser(*server);
     const Json payload{{"externalEventId", "event-1"}, {"event", Json::object()}};
     const auto paused = browser.post("/api/webhooks/release-only", payload, 409);
-    check(paused.at("error") == "bot_paused" && paused.at("tasks").empty() &&
+    check(paused.at("error") == "bot_paused" && paused.at("messages").empty() &&
               paused.at("message").get<std::string>().find("paused") != std::string::npos,
           "An entirely paused webhook did not explain the refusal");
     const auto shared = browser.post("/api/webhooks/shared", payload, 202);
-    check(shared.at("skippedBots") == Json::array({"release"}) && shared.at("tasks").size() == 1 &&
-              shared.at("tasks").front().at("botId") == "triage",
+    check(shared.at("skippedBots") == Json::array({"release"}) && shared.at("messages").size() == 1 &&
+              shared.at("messages").front().at("botId") == "triage",
           "A mixed webhook did not report both outcomes");
 }
 
