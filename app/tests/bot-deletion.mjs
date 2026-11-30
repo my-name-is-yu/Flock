@@ -89,11 +89,12 @@ try {
   const profile = { name: 'Scout', avatar: { kind: 'shape', example: 'sprout', color: '#69c9ac' } };
   const scout = await api('bots', { actor: owner, body: profile, status: 201 });
   await api('bot-settings/members', { actor: owner, body: { botId: scout.id, person: 'member', add: true } });
-  await api('settings/installation/channels', {
+  // Saved channel settings apply right away, so each save waits for Flock to serve again.
+  await daemon.reloadAfter(() => api('settings/installation/channels', {
     body: { action: 'saveBridge', type: 'slack', id: 'fixture', port: 8080, credential: 'fixture-only-bridge-credential-000' },
-  });
+  }));
   const link = { action: 'setSender', type: 'slack', id: 'fixture', sender: { id: 'U123', personId: 'owner' } };
-  await api('bot-settings/channels', { body: { botId: scout.id, ...link } });
+  await daemon.reloadAfter(() => api('bot-settings/channels', { body: { botId: scout.id, ...link } }));
   assert.equal((await api('bots', { actor: owner })).find((bot) => bot.id === scout.id).canDelete, true);
   assert.equal((await api(`view?bot=${scout.id}`, { actor: owner })).bot.canDelete, true);
   assert.equal((await api('bots', { actor: member })).find((bot) => bot.id === scout.id).canDelete, false);
@@ -109,7 +110,8 @@ try {
   assert.equal(replacement.name, scout.name);
   assert.notEqual(replacement.id, scout.id);
   assert.deepEqual(await api('bots', { actor: member }), [], 'The replacement inherited the deleted Bot’s members');
-  const { bridges } = await api('bot-settings/channels', { body: { botId: replacement.id, ...link } });
+  let bridges;
+  await daemon.reloadAfter(async () => ({ bridges } = await api('bot-settings/channels', { body: { botId: replacement.id, ...link } })));
   assert.deepEqual(bridges[0].senders, [{ id: 'U123', personId: 'owner' }]);
 
   const botId = 'release';

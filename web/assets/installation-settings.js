@@ -128,8 +128,26 @@ async function saveInstallation(section, payload, note = 'Saved.') {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.message || 'Couldn’t save this change. Check your input and try again.');
   if (note) setSettingsStatus($('status'), note);
-  try { await loadInstallation(); }
-  catch { setSettingsStatus($('status'), 'Saved. Reload to see the current settings.'); }
+  // Flock applies the change right away and serves again on the saved port.
+  const port = section === 'system' && 'port' in payload ? data.next?.port : null;
+  if (port && String(port) !== location.port) {
+    const moved = new URL(location.href);
+    moved.port = String(port);
+    setTimeout(() => location.assign(moved.href), 1000);
+    return data;
+  }
+  for (let attempt = 0; ; ++attempt) {
+    try {
+      await loadInstallation();
+      break;
+    } catch {
+      if (attempt === 9) {
+        setSettingsStatus($('status'), 'Saved. Reload to see the current settings.');
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  }
   return data;
 }
 
@@ -140,7 +158,7 @@ export function statusBadge(text, state) {
 }
 
 function appendConnectionStates(container, {
-  configured, pending, checked, checkedAt, checkedLabel, failedLabel = 'Check failed', hostManaged,
+  configured, checked, checkedAt, checkedLabel, failedLabel = 'Check failed', hostManaged,
 }) {
   if (typeof checked === 'boolean') {
     const badge = statusBadge(checked ? checkedLabel : failedLabel, checked ? 'checked' : 'error');
@@ -148,7 +166,6 @@ function appendConnectionStates(container, {
     container.append(badge);
   } else if (configured && !hostManaged) container.append(statusBadge('Registered'));
   if (hostManaged) container.append(statusBadge('Managed on the server'));
-  if (pending) container.append(statusBadge('Restart required', 'pending'));
 }
 
 function connectionRow(group, title, description, {manage, readOnly, ...status}) {
@@ -160,11 +177,6 @@ function connectionRow(group, title, description, {manage, readOnly, ...status})
     actionButton(actions, label, manage).setAttribute('aria-label', `${label} ${title}`);
   }
   if (actions.childElementCount) item.append(actions);
-}
-
-function restartNotice(group) {
-  const item = row(group, rowLabel('Restart required', 'Saved changes will take effect when Flock next starts.'));
-  item.classList.add('restart-notice');
 }
 
 function entriesList(entries, description, {edit, remove, test, status} = {}) {
@@ -260,7 +272,7 @@ const channelNames = {slack: 'Slack', imessage: 'iMessage'};
 
 function bridgeStatus(bridge) {
   return {
-    configured: true, pending: bridge.pending ?? !bridge.active, checked: bridge.reachable, checkedAt: bridge.checkedAt,
+    configured: true, checked: bridge.reachable, checkedAt: bridge.checkedAt,
     checkedLabel: 'Bridge reachable', failedLabel: 'Bridge unreachable',
   };
 }
@@ -331,7 +343,7 @@ function editMachines(entry = {}) {
   const list = entriesList(channels.localMachines, ownerLabel, {
     edit: editMachines,
     remove: (machine) => confirmSetting(`Remove ${machine.id}?`,
-      'New requests will no longer be able to use this computer after restart.',
+      'New requests will no longer be able to use this computer.',
       'Remove computer', () => saveInstallation('channels', {action: 'removeMachine', id: machine.id})),
     status: registeredEntry,
   });
@@ -374,7 +386,7 @@ function editSearch() {
 }
 
 function registeredEntry(entry) {
-  return {configured: true, pending: entry.pending};
+  return {configured: true};
 }
 
 function editMcp(entry = {}) {
@@ -440,7 +452,7 @@ function renderIntegrations(connections) {
   $('tools').replaceChildren();
   if (github) {
     connectionRow('integrations', 'GitHub', 'Repository access and pull request notifications.', {
-      configured: github.tokenSet || github.webhookSecretSet, pending: github.pending,
+      configured: github.tokenSet || github.webhookSecretSet,
       checked: github.verified, checkedAt: github.checkedAt, checkedLabel: 'Token verified', manage: editGitHub,
     });
   }
@@ -457,7 +469,6 @@ function renderIntegrations(connections) {
         configured, checked, checkedLabel: bridges.length > 1 ? 'Bridges reachable' : 'Bridge reachable',
         checkedAt: bridges.length === 1 ? bridges[0].checkedAt : undefined,
         failedLabel: 'Bridge check failed', hostManaged, readOnly: hostManaged,
-        pending: type === 'slack' ? channels.slackPending : channels.imessagePending,
         manage: !hostManaged || configured ? () => editChannel(type) : null,
       });
     }
@@ -465,25 +476,25 @@ function renderIntegrations(connections) {
     connectionRow('integrations', 'Local computers', canManageHost
       ? 'Computers where approved requests can read local files.'
       : 'The Flock owner manages access to local computers.', {
-      configured: channels.localMachines.length > 0, pending: channels.localMachinesPending,
+      configured: channels.localMachines.length > 0,
       hostManaged, readOnly: hostManaged || !canManageHost, manage: viewMachines ? editMachines : null,
     });
     connectionRow('integrations', 'Bridge options', 'Shared preview URL and Session bridge credentials.', {
-      configured: Boolean(channels.artifactBaseUrl || channels.sessionCredentialSet), pending: channels.optionsPending,
+      configured: Boolean(channels.artifactBaseUrl || channels.sessionCredentialSet),
       hostManaged, manage: hostManaged ? null : editChannelOptions,
     });
   }
   if (tools) {
     const {hostManaged} = tools;
     connectionRow('tools', 'Web search', 'Brave Search for Bots on this Flock.', {
-      configured: tools.searchKeySet, pending: tools.searchPending, hostManaged, manage: hostManaged ? null : editSearch,
+      configured: tools.searchKeySet, hostManaged, manage: hostManaged ? null : editSearch,
     });
     connectionRow('tools', 'MCP servers', 'Shared connections to external tools.', {
-      configured: tools.mcpServers.length > 0, pending: tools.mcpPending, hostManaged, readOnly: hostManaged,
+      configured: tools.mcpServers.length > 0, hostManaged, readOnly: hostManaged,
       manage: !hostManaged || tools.mcpServers.length ? editMcp : null,
     });
     connectionRow('tools', 'Skills', 'Reusable instructions on the computer running Flock.', {
-      configured: tools.skills.length > 0, pending: tools.skillsPending, hostManaged, readOnly: hostManaged,
+      configured: tools.skills.length > 0, hostManaged, readOnly: hostManaged,
       manage: !hostManaged || tools.skills.length ? editSkill : null,
     });
   }
@@ -639,20 +650,20 @@ function editRemoteAddress(state) {
     saveInstallation('system', {remoteAddress: value.trim() || null}));
   openEditor('Address for other computers',
     'Sessions on other computers reach Flock at this address. Use one on a private network, such as this computer’s '
-      + 'Tailscale IP. Leave it blank to turn this off. Changes apply after restart.', form);
+      + 'Tailscale IP. Leave it blank to turn this off.', form);
 }
 
 function editSystem(key, state) {
   if (key === 'remoteAddress') return editRemoteAddress(state);
   const field = settingField('value', 'Preferred port', {type: 'number', value: state.saved.port, placeholder: 'Use default', wide: true});
   const form = buildForm([field], 'Save', ({value}) => saveInstallation('system', {port: value ? Number(value) : null}));
-  openEditor('Web port', 'Flock will use this port after restart. Leave it blank to use the default.', form);
+  openEditor('Web port', 'Flock moves to this port when you save. Leave it blank to use the default.', form);
 }
 
 function systemValues(title, current, next, pending) {
   if (!pending) return rowLabel(title, String(current));
   const values = node('span', 'system-values');
-  values.append(String(current), ' → ', node('b', null, String(next)), ' after restart');
+  values.append(String(current), ' · ', node('b', null, String(next)), ' couldn’t be used');
   return rowLabel(title, values);
 }
 
@@ -670,7 +681,6 @@ function renderSystem(state) {
     next.remoteAddress ?? 'Off', pending.remoteAddress));
   actionButton(remote, 'Change', () => editSystem('remoteAddress', state))
     .setAttribute('aria-label', 'Change the address for other computers');
-  if (pending.port || pending.remoteAddress) restartNotice('system');
 }
 
 function copyableSetup(label, text) {

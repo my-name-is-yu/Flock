@@ -26,7 +26,7 @@ async function exercise() {
     active: { port: 52011, remoteAddress: null }, saved: { port: null, remoteAddress: null },
     next: { port: null, remoteAddress: null }, overrides: neither, pending: neither,
   });
-  check(rows.length === 2, 'A fresh start showed a restart notice');
+  check(rows.length === 2, 'A fresh start showed an extra row');
   check(rows[1].title === 'Address for other computers' && rows[1].value === 'Off' && rows[1].change,
     'A fresh start did not offer an address for other computers');
   check(rows[0].value === '52011' && !rows[0].next && rows[0].change, `An automatic port with nothing saved read “${rows[0].value}”`);
@@ -35,9 +35,9 @@ async function exercise() {
     active: { port: 5000, remoteAddress: null }, saved: { port: null, remoteAddress: null },
     next: { port: null, remoteAddress: null }, overrides: neither, pending: { port: true, remoteAddress: false },
   });
-  check(rows[0].value === '5000 → Automatic after restart' && rows[0].next === 'Automatic',
-    `Returning to an automatic port read “${rows[0].value}”`);
-  check(rows[1].value === 'Off' && rows[2]?.title === 'Restart required', 'A pending port change changed the other row');
+  check(rows.length === 2 && rows[0].value === '5000 · Automatic couldn’t be used' && rows[0].next === 'Automatic',
+    `A port that could not be used read “${rows[0].value}”`);
+  check(rows[1].value === 'Off', 'A port that could not be used changed the other row');
 
   rows = await show({
     active: { port: 52011, remoteAddress: null }, saved: { port: 5000, remoteAddress: null },
@@ -50,8 +50,8 @@ async function exercise() {
     active: { port: 52011, remoteAddress: null }, saved: { port: null, remoteAddress: '100.64.0.2' },
     next: { port: null, remoteAddress: '100.64.0.2' }, overrides: neither, pending: { ...neither, remoteAddress: true },
   });
-  check(rows[1].value === 'Off → 100.64.0.2 after restart' && rows[2]?.title === 'Restart required',
-    `A pending address for other computers read “${rows[1].value}”`);
+  check(rows.length === 2 && rows[1].value === 'Off · 100.64.0.2 couldn’t be used',
+    `An address for other computers that could not be used read “${rows[1].value}”`);
 }
 
 function fixturesUx() {

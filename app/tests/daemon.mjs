@@ -10,13 +10,19 @@ export async function startFlock(executable, home, { env, flags = ['--port', '0'
   const closed = once(child, 'close');
   let stdout = '';
   let stderr = '';
+  const origins = [];
+  const waiting = [];
   child.stderr.setEncoding('utf8').on('data', (text) => { stderr += text; });
+  child.stdout.setEncoding('utf8').on('data', (text) => {
+    stdout += text;
+    const found = [...stdout.matchAll(/Flock Web UI at (http:\/\/127\.0\.0\.1:\d+)/g)].map((match) => match[1]);
+    while (origins.length < found.length) origins.push(found[origins.length]);
+    for (const [index, resolve] of [...waiting]) if (origins.length > index) resolve(origins[index]);
+  });
+  // Resolves with the address printed after the given number of earlier ones.
+  const origin = (index) => origins.length > index ? Promise.resolve(origins[index]) : new Promise((resolve) => waiting.push([index, resolve]));
   const ready = new Promise((resolve, reject) => {
-    child.stdout.setEncoding('utf8').on('data', (text) => {
-      stdout += text;
-      const match = stdout.match(/Flock Web UI at (http:\/\/127\.0\.0\.1:\d+)/);
-      if (match) resolve(match[1]);
-    });
+    origin(0).then(resolve);
     child.once('error', reject);
     child.once('close', (code) => reject(new Error(`Flock exited during startup (${code}): ${stderr}`)));
   });
@@ -29,7 +35,15 @@ export async function startFlock(executable, home, { env, flags = ['--port', '0'
     await closed;
   };
   try {
-    return { origin: await Promise.race([ready, timeout]), stop };
+    const daemon = { origin: await Promise.race([ready, timeout]), stop };
+    // Runs a change, then waits until Flock has applied it and serves again.
+    daemon.reloadAfter = async (change) => {
+      const index = origins.length;
+      await change();
+      daemon.origin = await origin(index);
+      return daemon.origin;
+    };
+    return daemon;
   } catch (error) {
     await stop();
     throw error;
