@@ -868,8 +868,9 @@ void sessionInvitations() {
         check(participationState(database, bot) == "removed", "The stop cascade did not remove an invited Bot");
     }
     check(t3.cancellationAttempts == std::vector<std::string>{"triage-run"} &&
-              stop("triage").at("structuredContent").at("alreadyStarted") == 1,
-          "Repeated stops did not share the cascade's terminal cancellation receipt");
+              stop("triage").at("structuredContent").at("stopped") == true &&
+              t3.cancellationAttempts == std::vector<std::string>{"triage-run"},
+          "A repeated stop of an invited Bot cancelled its Run again");
     check(model.invitations == 3 && model.wakes == 1 && t3.sends.size() == 1, "A rejected invitation produced a side effect");
 
     const auto reask = [&](const char* bot, const char* key, const char* text) {
@@ -1243,8 +1244,10 @@ void sessionAsks(std::string_view fixtureUrl, const std::filesystem::path& crede
     mcp.call("flock_ask", pending).at("structuredContent");
     const Json stop{{"bot", "release"}, {"threadId", "thread"}};
     const auto stopped = mcp.call("flock_stop", stop);
-    check(stopped.at("structuredContent").at("stopped") == true && mcp.call("flock_stop", stop) == stopped,
-          "Stop did not end the participation idempotently");
+    const auto again = mcp.call("flock_stop", stop);
+    check(stopped.at("structuredContent").at("stopped") == true && again.at("structuredContent").at("stopped") == true &&
+              again.at("structuredContent").at("cancelled") == 0,
+          "A repeated stop did not succeed without cancelling anything more");
     check(mcp.call("flock_ask", ask) == accepted, "Stop changed the receipt for an already accepted request");
     check(participationState(database, "release") == "removed", "Replaying a previous ask reactivated the removed Bot");
     pending["requestId"] = "ask-4";
@@ -1340,7 +1343,7 @@ void sessionStops(std::string_view fixtureUrl, const std::filesystem::path& cred
                                                  {"pending", 1},
                                                  {"stoppedChildSessions", 0}} &&
               result.at("content").at(0).at("text").get<std::string>().find("1 message had already started") != std::string::npos &&
-              stop("release") == result,
+              result.at("content").at(0).at("text").get<std::string>().find("couldn’t cancel 1 message") != std::string::npos,
           "The stop report did not distinguish started Runs and a lost cancellation reply");
     check(effects().at("t3_queue") == Json::array({cancel("bot-run-1"), cancel("bot-run-2"), cancel("bot-run-3")}) &&
               !effects().contains("t3_thread_interrupt") &&
@@ -1357,16 +1360,16 @@ void sessionStops(std::string_view fixtureUrl, const std::filesystem::path& cred
     server = startWeb(*db, 0, cb);
     now += 10;
     runtime = std::make_unique<Runtime>(*db, model, *t3, soul, options);
+    // Cancellation is tried once: a repeated stop after restart reports the stop without calling T3 again.
     const auto released = stop("release");
     check(released.at("structuredContent") == Json{{"stopped", true},
-                                                   {"cancelled", 2},
-                                                   {"alreadyStarted", 1},
+                                                   {"cancelled", 0},
+                                                   {"alreadyStarted", 0},
                                                    {"notCancellable", 0},
                                                    {"pending", 0},
                                                    {"stoppedChildSessions", 0}} &&
-              stop("release") == released &&
-              effects().at("t3_queue") == Json::array({cancel("bot-run-1"), cancel("bot-run-2"), cancel("bot-run-3"), cancel("bot-run-3")}),
-          "Restart did not retry only the unknown cancellation");
+              effects().at("t3_queue").size() == 3,
+          "A repeated stop called T3 again");
     ask("release", "return-after-restart", "Return without sending").at("structuredContent");
     runtime->runConversations();
     runtime->runConversations();
@@ -1377,7 +1380,7 @@ void sessionStops(std::string_view fixtureUrl, const std::filesystem::path& cred
     check(participationState(database, "triage") == "left" &&
               Conversations(*db).conversation("triage").back().at("data").at("text").get<std::string>().find(
                   "cancelled 1 queued message") != std::string::npos &&
-              effects().at("t3_queue").back() == cancel("bot-run-4") && effects().at("t3_queue").size() == 5 &&
+              effects().at("t3_queue").back() == cancel("bot-run-4") && effects().at("t3_queue").size() == 4 &&
               !effects().contains("t3_thread_interrupt") && runs().at("person-queued") == "queued",
           "leave_session did not perform and report the same stop as flock_stop");
     ConversationIntake(*db).receive(localOwner, cb.intake("triage", ""), "web-after-leave", "Send another update");
@@ -1393,7 +1396,7 @@ void sessionStops(std::string_view fixtureUrl, const std::filesystem::path& cred
           "A person could not ask a Bot back after it left");
     runtime->runConversations();
     check(participationState(database, "triage") == "active" && effects().at("t3_thread_send").size() == 5 &&
-              model.ask.send.value("ok", false) && effects().at("t3_queue").size() == 5,
+              model.ask.send.value("ok", false) && effects().at("t3_queue").size() == 4,
           "The returned Bot could not send, or reactivation repeated a queue cancellation");
 }
 
@@ -1458,7 +1461,7 @@ void stopChildSessions(std::string_view fixtureUrl, const std::filesystem::path&
     const auto stopped = Mcp(*server, token).call("flock_stop", stop);
     check(stopped.at("structuredContent").at("stoppedChildSessions") == 2 &&
               stopped.at("content").at(0).at("text").get<std::string>().find("2 child Sessions.") != std::string::npos &&
-              Mcp(*server, token).call("flock_stop", stop) == stopped,
+              Mcp(*server, token).call("flock_stop", stop).at("structuredContent").at("stoppedChildSessions") == 0,
           "Stop did not report the exact child cancellation once: " + stopped.dump());
     check(Tasks(*db).task(child).state == TaskState::cancelled && Tasks(*db).task(second).state == TaskState::cancelled &&
               Tasks(*db).task(otherOrigin).open() && Tasks(*db).task(otherBot).open() && interrupts().empty(),
@@ -1474,7 +1477,7 @@ void stopChildSessions(std::string_view fixtureUrl, const std::filesystem::path&
     const auto childRuns = interrupts();
     check(Tasks(*db).task(otherOrigin).open() && Tasks(*db).task(otherBot).open() && childRuns.size() == 2 &&
               childRuns.at(0).at("threadId") == "lineage-child-1" && childRuns.at(1).at("threadId") == "lineage-child-2" &&
-              Mcp(*server, token).call("flock_stop", stop) == stopped,
+              Mcp(*server, token).call("flock_stop", stop).at("structuredContent").at("stopped") == true,
           "Restart did not settle precisely the children's Runs, or the origin Session was interrupted: " + childRuns.dump());
     Mcp(*server, token)
         .call("flock_ask",

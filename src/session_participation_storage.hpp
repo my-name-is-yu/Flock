@@ -5,7 +5,6 @@
 #include "flock/types.hpp"
 
 #include <filesystem>
-#include <mutex>
 #include <stop_token>
 #include <string_view>
 
@@ -50,12 +49,13 @@ public:
     SessionStop stopSessionParticipation(SessionReadStorage&, const Person&, std::string_view bot, const SessionTarget&, SessionExit,
                                          Id message = 0);
     void stopPausedBotParticipation(std::string_view bot);
-    SessionStopResult settleSessionQueueCancellations(T3&, std::stop_token, SessionStop stop = {});
+    SessionStopResult cancelQueuedRuns(T3&, std::stop_token, const SessionStop&);
     bool inviteSessionBot(const conversation::Message&, int, const Decision&, T3&, const IntakeResolver&, const PeerResolver&,
                           std::stop_token);
     bool leaveSession(SessionReadStorage&, const conversation::Message&, int, const Decision&, T3&, std::stop_token);
-private:
     void interruptPausedSessionRuns(T3&, std::stop_token);
+
+private:
 
     Database& database;
     const std::filesystem::path& path;
@@ -70,6 +70,5 @@ private:
     BotLifecycleStorage& botLifecycle;
     PolicyApprovals& policyApprovals;
     SessionParticipationRecords& sessionParticipations;
-    std::mutex sessionQueueCancellationMutex;
 };
 }

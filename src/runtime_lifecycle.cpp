@@ -80,7 +80,7 @@ void runtime::Workers::startChannels() {
 }
 
 void runtime::Workers::wakeSessions() {
-    sessionParticipationStorage.settleSessionQueueCancellations(t3, stopToken());
+    sessionParticipationStorage.interruptPausedSessionRuns(t3, stopToken());
     sessionMessageStorage.wakeSessionMessages(t3, stopToken());
 }
 

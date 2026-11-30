@@ -176,9 +176,7 @@ std::optional<CallOutcome> TaskSends::prepare(Send& send) {
     if (!row.next()) return stop;
     if (!row.string(0).empty()) {
         const auto effect = row.json(0);
-        if (field(effect, "sendState") != "sending") {
-            fail(send, {{"ok", false}, {"delivery", "not_accepted"}, {"error", "Nothing was sent to T3."}});
-        } else {
+        {
             // T3 may have received sends whose receipt was not saved.
             const auto taskId = effect.value("taskId", Id{0});
             auto task = taskRecords.load(taskId);
@@ -461,12 +459,12 @@ std::optional<CallOutcome> TaskSends::approve(Send& send) {
         if (gate != ApprovalGate::allow) return refuse(approvalError(gate));
         operations.push_back(std::move(operation));
     }
+    if (!database.query("SELECT 1 FROM conversation_steps WHERE message_id=? AND step=? AND result IS NULL AND effect IS NULL",
+                        {message.id, send.step})
+             .next())
+        return stop;
     for (const auto& operation : operations) policyApprovals.consumePolicyApproval(operation);
-    database.exec("UPDATE conversation_steps SET effect=? WHERE message_id=? AND step=? AND result IS NULL AND effect IS NULL",
-                  {Json{{"kind", "task_send"}, {"sendState", "prepared"}}, message.id, send.step});
-    if (!sqlite3_changes(database.db)) return stop;
-    transaction.commit();
-    return std::nullopt;
+    return start(send, transaction);
 }
 
 std::string TaskSends::workPrompt(const Send& send, const Target& target, Seconds now) const {
@@ -493,22 +491,10 @@ std::string TaskSends::workPrompt(const Send& send, const Target& target, Second
     return instruction;
 }
 
-std::optional<CallOutcome> TaskSends::start(Send& send) {
+// Records the approved send in the approval's transaction, so a restart sees either nothing or a send in progress.
+std::optional<CallOutcome> TaskSends::start(Send& send, Transaction& transaction) {
     using enum CallOutcome;
     const auto& message = send.message;
-    std::lock_guard lock(database.mutex);
-    Transaction transaction(database.db);
-    if (send.ctx.shutdown.stop_requested()) return stop;
-    if (!conversationTurns.authorizeTurn(message)) {
-        transaction.commit();
-        return stop;
-    }
-    auto row = database.query("SELECT effect FROM conversation_steps WHERE message_id=? AND step=? AND result IS NULL",
-                              {message.id, send.step});
-    if (!row.next() || field(row.json(0), "sendState") != "prepared") {
-        transaction.commit();
-        return stop;
-    }
     const auto failed = [&](std::string_view reason) {
         fail(send, toolFailure(reason));
         transaction.commit();
@@ -749,7 +735,6 @@ CallOutcome TaskSends::send(const Message& message, int step, const Decision& de
     probe(send);
     const SessionDispatchFileLock dispatch(path, SessionDispatchFileLock::Mode::shared);
     if (const auto settled = approve(send)) return *settled;
-    if (const auto settled = start(send)) return *settled;
     deliver(send);
     return CallOutcome::advance;
 }
