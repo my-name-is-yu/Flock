@@ -72,9 +72,11 @@ try {
   const released = once(occupied,'close');
   occupied.close();
   await released;
+  const fallback = daemon.origin;
   await daemon.reloadAfter(async () => { saved = await change({ remoteAddress: null }); });
-  assert.equal(saved.reload.port,nextPort,'Another system save did not say Flock moves to the released port');
-  assert.equal(daemon.origin,`http://127.0.0.1:${nextPort}`,'A saved port did not apply without a restart');
+  assert.equal(`http://127.0.0.1:${saved.reload.port}`,fallback,'Another save must not move Flock');
+  assert.equal(daemon.origin,fallback,'Another save moved Flock');
+  assert.equal(await apply({ port: nextPort }),`http://127.0.0.1:${nextPort}`,'A saved port did not apply without a restart');
   const applied = await read();
   assert.deepEqual(applied.active,applied.saved);
   assert.deepEqual(applied.pending,{ port: false, remoteAddress: false });

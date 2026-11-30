@@ -291,6 +291,7 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
         }
     };
     unsigned boundPort = 0;
+    std::atomic<bool> portChange = true;
     for (bool reload = true; reload && !stopRequested;) {
         // A saved setting rebuilds the running Flock instead of waiting for a restart.
         RuntimeOptions options;
@@ -413,10 +414,12 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
             auto result = section == "system" ? system.change(args, T3Connections(store).port()) : connections.change(section, args);
             if (unapplied(result) && result.is_object()) {
                 reloadRequested = true;
+                if (section == "system" && args.contains("port")) portChange = true;
                 unsigned target = 0;
                 try {
-                    target = SettingsSystem(home, port == 0u && boundPort ? std::optional(boundPort) : port)
-                                 .startupPort(T3Connections(store).port());
+                    if (portChange)
+                        target = SettingsSystem(home, port == 0u && boundPort ? std::optional(boundPort) : port)
+                                     .startupPort(T3Connections(store).port());
                 } catch (const std::exception&) {
                 }
                 result["reload"] = {{"startedAt", startedAt}, {"port", target ? target : boundPort}};
@@ -441,8 +444,10 @@ void daemon(Arguments& args, const std::filesystem::path& home, Bots& bots) {
         std::unique_ptr<WebServer> server, remoteServer;
         if (web) {
             callbacks.githubWebhookSecret = connections.githubWebhookSecret();
-            // An automatic port stays where it is when other settings rebuild Flock.
-            const auto firstPort = system.startupPort(savedPort) ? system.startupPort(savedPort) : boundPort;
+            // Only a port save moves Flock. Other settings rebuild it on the port it already serves.
+            const auto chosenPort = portChange || !boundPort ? system.startupPort(savedPort) : 0u;
+            const auto firstPort = chosenPort ? chosenPort : boundPort;
+            portChange = false;
             const auto onBound = [&](unsigned bound) {
                 boundPort = bound;
                 rebindT3Port(store, bound);
