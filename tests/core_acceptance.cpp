@@ -338,6 +338,32 @@ void conversationTaskUsesRequestedSessionModel() {
           "a task that omitted sessionModel did not use the unchanged Bot defaults: " + defaults.dump());
 }
 
+void botChoosesAWorktreeForParallelWork() {
+    Fixture f;
+    const Json shared{{"type", "root"}};
+    f.intake = [shared](std::string_view bot, std::string_view request) {
+        return Intake{std::string(bot), std::string(request), "e", "p", {{"session", {{"workspaceStrategy", shared}}}}};
+    };
+    f.restart();
+    f.start({}, "First change");
+    check(f.t3.seen.back().config.at("session").at("workspaceStrategy") == shared, "a task without a choice lost the Bot's setting");
+    const Json worktree{{"type", "worktree"}, {"baseRef", "main"}};
+    const auto second = f.start({{"workspace", worktree}}, "Second change in parallel");
+    check(second.value("ok", false) && f.t3.launches == 2 && f.t3.seen.back().config.at("session").at("workspaceStrategy") == worktree,
+          "the Bot's worktree choice did not reach the new Session: " + second.dump());
+    f.onWake([&](const Json& event) -> Decision {
+        return {"send_to_task",
+                {{"taskId", event.at("task").at("taskId")}, {"instruction", "Try again apart"}, {"newSession", true}, {"workspace", worktree}},
+                "Start fresh"};
+    });
+    f.t3.finish("run-1");
+    f.pump();
+    check(f.t3.launches == 3 && f.t3.seen.back().config.at("session").at("workspaceStrategy") == worktree,
+          "a new Session for an open task did not use the Bot's worktree choice");
+    const auto invalid = f.start({{"workspace", {{"type", "worktree"}}}}, "Missing base");
+    check(!invalid.value("ok", true) && f.t3.launches == 3, "a worktree without baseRef reached T3: " + invalid.dump());
+}
+
 void sessionWakeLeavesTheTaskToTheBot() {
     struct Scenario {
         const char* status;
@@ -564,6 +590,7 @@ int main() {
              {"exclusive Runtime database lock", runtimeDatabaseLockIsExclusive},
              {"conversation task launches its request", conversationTaskLaunchesItsRequest},
              {"conversation task uses its requested Session model", conversationTaskUsesRequestedSessionModel},
+             {"the Bot chooses a worktree for parallel work", botChoosesAWorktreeForParallelWork},
              {"Session wake leaves the task to the Bot", sessionWakeLeavesTheTaskToTheBot},
              {"the Bot completes the task", botCompletesTheTask},
              {"an unavailable report still wakes the Bot", unavailableReportStillWakesTheBot},

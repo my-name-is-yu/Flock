@@ -414,6 +414,19 @@ Json toolSchema(const std::string& name, const ModelInput&) {
         throw ModelError("Unknown Flock decision tool: " + name, false);
     }
     if (name == "start_task" || name == "send_to_task") {
+        fields["workspace"] = {
+            {"type", "object"},
+            {"properties",
+             {{"type", {{"type", "string"}, {"enum", {"root", "worktree", "existing_worktree"}}}},
+              {"baseRef", textParameter("For a new worktree: the branch or commit to start from, such as the default branch")},
+              {"branch", textParameter("Optional branch name for a new worktree")},
+              {"startFromOrigin", {{"type", "boolean"}, {"description", "Start the new worktree from the remote's copy of baseRef"}}},
+              {"worktreePath", textParameter("Path of an existing worktree")}}},
+            {"required", {"type"}},
+            {"additionalProperties", false},
+            {"description", "Where a new Session works. Omit to use this Bot's Session setting, which usually is the project's "
+                            "shared checkout. Choose a new worktree when another open task's Session may be editing the same "
+                            "project, so the two do not change the same files. Ignored for a message to an existing Session."}};
         fields["attachments"] = {
             {"type", "array"},
             {"maxItems", limits::messages::maxAttachments},
