@@ -471,7 +471,7 @@ void connectedSearchRespectsCurrentAccess() {
     auto& denied = f.t3.denied[nativeSession];
     denied = true;
     check(f.call(search, filters).at("sessions").empty() && f.call(events, read).at("ok") == false &&
-              f.call("start_task", work).at("ok") == false,
+              f.call("start_session", work).at("ok") == false,
           "upstream denial did not revoke a discovered Session");
     denied = false;
 
@@ -484,14 +484,14 @@ void connectedSearchRespectsCurrentAccess() {
 
     botAccess.setMember(localOwner, "alpha", "guest", true);
     check(f.call(search, filters).at("sessions").empty() && f.call(events, read).at("ok") == false &&
-              f.call("start_task", work).at("ok") == false,
+              f.call("start_session", work).at("ok") == false,
           "sharing a Bot retained private connected Session access");
     botAccess.setMember(localOwner, "alpha", "guest", false);
     check(f.call(events, read).at("ok") == true, "removing the share did not restore private scope");
 
     connections.disconnect(otherEnv);
     const int reads = f.t3.reads;
-    check(f.call(events, read).at("ok") == false && f.call("start_task", work).at("ok") == false && f.t3.reads == reads,
+    check(f.call(events, read).at("ok") == false && f.call("start_session", work).at("ok") == false && f.t3.reads == reads,
           "a disconnected environment remained reachable using a saved reference");
 }
 

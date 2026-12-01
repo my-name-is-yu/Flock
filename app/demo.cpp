@@ -63,7 +63,7 @@ class DemoModel final : public Model {
                 if (turn.size() >= 2)
                     return {{{"reply", {{"text", "I queued the implementation and a separate verification Session."}}, {}}}};
                 const auto taskRequest = turn.empty() ? "Implement the release summary" : "Verify the release summary";
-                return {{{"start_task", {{"request", taskRequest}, {"projectId", "demo-project"}}, {}}}};
+                return {{{"start_session", {{"request", taskRequest}, {"projectId", "demo-project"}}, {}}}};
             }
             if (!turn.empty()) {
                 const auto& last = turn.back();
@@ -109,7 +109,7 @@ class DemoModel final : public Model {
                 const auto source = reply.value("inReplyTo", Json::object()).value("replyToMessageId", Json(nullptr));
                 if (!source.is_null()) return {{{"read_result", {{"messageId", source}}, {}}}};
             }
-            return {{{"start_task", {{"request", request}}, {}}}};
+            return {{{"start_session", {{"request", request}}, {}}}};
         }
         throw ModelError("No fixed demo decision for this event", false);
     }

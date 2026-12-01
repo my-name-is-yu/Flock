@@ -101,7 +101,7 @@ void parallelDestinations() {
     Store store(temp.path / "state.db");
     T3Connections(store).connect("mini-env", localOwner.id, 48123);
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    model.action = {"start_task",
+    model.action = {"start_session",
                     {{"request", "Verify the release"},
                      {"environments", {{{"environment", "mini-env"}, {"projectId", "mini-project"}}, "env-canonical"}},
                      {"commit", std::string(40, 'A')}},
@@ -150,7 +150,7 @@ void genericDestinationCounts() {
     T3Connections(store).connect("mini-env", localOwner.id, 48123);
     T3Connections(store).connect("cloud-env", localOwner.id, 48123);
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    model.action = {"start_task",
+    model.action = {"start_session",
                     {{"request", "Run on the Mini"}, {"environments", {{{"environment", "mini-env"}, {"projectId", "mini-project"}}}}},
                     "Use the one selected destination."};
     ConversationIntake(store).receive(localOwner, intake, "single-route-work", "Run this on the Mini");
@@ -185,7 +185,7 @@ void manyConnectedDestinations() {
     const auto intake = pinnedBot(temp);
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
     model.action = {
-        "start_task", {{"request", "Verify on every destination"}, {"environments", selected}}, "Use all selected destinations."};
+        "start_session", {{"request", "Verify on every destination"}, {"environments", selected}}, "Use all selected destinations."};
     ConversationIntake(store).receive(localOwner, intake, "seventeen-destinations", "Verify on all 17 destinations");
     runtime.runConversations();
     bool allOptionsOffered = model.offeredEnvironments.size() >= 17;

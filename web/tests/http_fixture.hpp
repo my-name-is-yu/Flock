@@ -43,7 +43,7 @@ struct FixedModel : Model {
                       "The Session report matches the request"}}};
         const auto text = event.value("text", "");
         if (event.at("kind") == "conversation_turn" && event.at("turn").empty() && text.starts_with("start: "))
-            return {{{"start_task", {{"request", text.substr(7)}}, "Start the requested work"}}};
+            return {{{"start_session", {{"request", text.substr(7)}}, "Start the requested work"}}};
         return {{{"reply", {{"text", "Done."}}, {}}}};
     }
 };
@@ -112,7 +112,7 @@ inline void tick(Runtime& runtime, int count) {
     for (int i = 0; i < count; ++i) runtime.tick();
 }
 
-// Starts a task the way a person does: a message the Bot answers with start_task.
+// Starts a task the way a person does: a message the Bot answers with start_session.
 inline Id startTask(Store& store, Runtime& runtime, std::string bot, std::string request, std::string project = {}) {
     static unsigned sequence = 0;
     auto routing = callbacks().intake(bot, "");

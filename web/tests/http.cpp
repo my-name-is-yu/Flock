@@ -441,7 +441,7 @@ void conversationRequestApproval(const std::filesystem::path& path) {
         ModelTurn decide(const ModelInput& input) override {
             if (input.event.at("kind") != "conversation_turn") return FixedModel::decide(input);
             if (input.event.at("turn").empty())
-                return {{{"start_task", {{"request", input.event.at("text")}}, "Start the requested work"}}};
+                return {{{"start_session", {{"request", input.event.at("text")}}, "Start the requested work"}}};
             return {{{"reply", {{"text", "I queued your request."}}, "Report the queued Task"}}};
         }
     } model;

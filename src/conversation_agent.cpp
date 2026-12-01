@@ -113,7 +113,7 @@ TaskResult taskResult(Id id, std::string_view kind, const Json& data) {
     return {field(data, "text"), false, nullptr};
 }
 
-const std::vector<std::string> turnTools{"start_task",
+const std::vector<std::string> turnTools{"start_session",
                                          "send_to_task",
                                          "cancel_task",
                                          "complete_task",

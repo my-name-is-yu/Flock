@@ -260,7 +260,7 @@ void sessionOriginLaunch(T3& t3, const std::filesystem::path& database, const st
         .intake = [](std::string_view bot,
                      std::string_view text) { return Intake{std::string(bot), std::string(text), "env-1", "project"}; }};
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, options);
-    model.next = {"start_task", {{"request", "Check the release fixture."}}, "Start work in a new Session"};
+    model.next = {"start_session", {{"request", "Check the release fixture."}}, "Start work in a new Session"};
     const auto launches = [&] { return effects("t3_thread_launch"); };
     const auto before = launches().size();
     runtime.runConversations();

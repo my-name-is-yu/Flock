@@ -756,7 +756,7 @@ void webhookRechecksSavedMetadata(const std::filesystem::path& db) {
         }
     } adapter;
     Script model;
-    model.choices = {{"start_task", {{"request", "Check the deployment"}}, "The event needs a check"}};
+    model.choices = {{"start_session", {{"request", "Check the deployment"}}, "The event needs a check"}};
     RuntimeOptions options;
     options.clock = [&] { return now; };
     Runtime runtime(store, model, adapter, [](auto) { return std::string{}; }, options);

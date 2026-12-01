@@ -61,7 +61,7 @@ public:
           sessionParticipations(sessionParticipations), sessionReadStorage(sessionReadStorage), attachments(attachments),
           taskRecords(taskRecords), taskRouting(taskRouting), memoryStorage(memoryStorage) {}
 
-    // start_task, send_to_task and answer_session_question.
+    // start_session, send_to_task and answer_session_question.
     CallOutcome send(const conversation::Message&, int step, const Decision&, std::string_view key, const ConversationCallContext&);
     // Saves what T3 answered for one Session. Returns the Session's part of the tool result.
     Json settle(const TaskSendRecord&, const Command&, Delivery, std::optional<Seconds> interruptAt = {});

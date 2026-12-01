@@ -82,7 +82,7 @@ public:
         }
         if (!event.contains("gitEvent")) {
             const auto& turn = event.at("turn");
-            if (!turn.empty() && turn.back().at("tool") == "start_task") started = turn.back().at("result").at("taskId").get<Id>();
+            if (!turn.empty() && turn.back().at("tool") == "start_session") started = turn.back().at("result").at("taskId").get<Id>();
             if (turn.empty() && conversationAction) return *conversationAction;
             if (event.at("turn").empty())
                 return {"git_request_review",
@@ -125,7 +125,7 @@ std::string lastReply(Store& store) {
 }
 
 Id startTask(Store& store, Runtime& runtime, Bot& bot) {
-    bot.conversationAction = Decision{"start_task", {{"request", "Ship the tested change"}}, {}};
+    bot.conversationAction = Decision{"start_session", {{"request", "Ship the tested change"}}, {}};
     ConversationIntake(store).receive(localOwner, intake(), "start-" + std::to_string(bot.received) + "-" + std::to_string(unixTime()),
                                       "Ship the tested change");
     runtime.runConversations();

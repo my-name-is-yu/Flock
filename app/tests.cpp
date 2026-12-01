@@ -81,7 +81,7 @@ public:
             return event.at("turn").empty()
                        ? Decision{"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", "Checked"}}, "The work finished"}
                        : Decision{"no_reply", Json::object(), "Closed"};
-        if (event.at("turn").empty()) return {"start_task", {{"request", event.at("text")}}, "Start the requested work"};
+        if (event.at("turn").empty()) return {"start_session", {{"request", event.at("text")}}, "Start the requested work"};
         return {"no_reply", Json::object(), "Started"};
     }
 };
@@ -208,7 +208,7 @@ void notesAcrossConversationAndWork() {
                     for (const auto& entry : context.at("history"))
                         if (entry.at("role") == "user") request = entry.at("text");
                 }
-                return {"start_task", {{"request", request}, {"doneWhen", criterion}}, "Start the requested work"};
+                return {"start_session", {{"request", request}, {"doneWhen", criterion}}, "Start the requested work"};
             }
             throw std::runtime_error("unexpected task decision for a conversation task");
         }
@@ -414,7 +414,7 @@ void responseContract() {
         {{"kind", "conversation_turn"}, {"text", "Check the release"}, {"turn", Json::array()}},
         Json::array({{{"text", "Older turn"}}}),
         {"New SOUL", "Current MEMORY"},
-        {"reply", "start_task", "complete_task", "cancel_task"},
+        {"reply", "start_session", "complete_task", "cancel_task"},
         {{"modelProvider", "chatgpt"}, {"model", "fixture-slug"}, {"secret", "must-stay-local"}},
     };
     const auto request = responseRequest(input);
@@ -463,7 +463,7 @@ void responseContract() {
               "conversation instructions changed with the event or the offered tools");
     }
 
-    input.tools = {"start_task",
+    input.tools = {"start_session",
                    "send_to_task",
                    "answer_session_question",
                    "cancel_task",
@@ -507,19 +507,19 @@ void responseContract() {
               turnTool("message_bot")["required"] == Json::array({"botId"}) &&
               turnTool("message_bot")["properties"]["forward"]["type"] == "boolean" &&
               turnTool("leave_session")["required"] == Json::array({"environmentId", "threadId"}) &&
-              turnTool("start_task")["required"] == Json::array({"request"}) &&
-              turnTool("start_task")["properties"]["sessionRef"]["type"] == "string" &&
-              turnTool("start_task")["properties"]["sourceResultMessageId"]["type"] == "integer" &&
-              turnTool("start_task")["properties"]["environments"]["minItems"] == 1 &&
-              !turnTool("start_task")["properties"]["environments"].contains("maxItems") &&
-              turnTool("start_task")["properties"]["commit"]["type"] == "string" &&
-              turnTool("start_task")["properties"]["projectId"]["type"] == "string" &&
-              turnTool("start_task")["properties"].contains("sessionModel") &&
-              turnTool("start_task")["properties"]["sessionModel"]["type"] == "object" &&
-              turnTool("start_task")["properties"]["sessionModel"]["properties"]["model"]["type"] == "string" &&
-              turnTool("start_task")["properties"]["sessionModel"]["properties"]["providerInstanceId"]["type"] == "string" &&
-              turnTool("start_task")["properties"]["sessionModel"]["required"] == Json::array({"model", "providerInstanceId"}) &&
-              turnTool("start_task")["properties"]["sessionModel"]["additionalProperties"] == false &&
+              turnTool("start_session")["required"] == Json::array({"request"}) &&
+              turnTool("start_session")["properties"]["sessionRef"]["type"] == "string" &&
+              turnTool("start_session")["properties"]["sourceResultMessageId"]["type"] == "integer" &&
+              turnTool("start_session")["properties"]["environments"]["minItems"] == 1 &&
+              !turnTool("start_session")["properties"]["environments"].contains("maxItems") &&
+              turnTool("start_session")["properties"]["commit"]["type"] == "string" &&
+              turnTool("start_session")["properties"]["projectId"]["type"] == "string" &&
+              turnTool("start_session")["properties"].contains("sessionModel") &&
+              turnTool("start_session")["properties"]["sessionModel"]["type"] == "object" &&
+              turnTool("start_session")["properties"]["sessionModel"]["properties"]["model"]["type"] == "string" &&
+              turnTool("start_session")["properties"]["sessionModel"]["properties"]["providerInstanceId"]["type"] == "string" &&
+              turnTool("start_session")["properties"]["sessionModel"]["required"] == Json::array({"model", "providerInstanceId"}) &&
+              turnTool("start_session")["properties"]["sessionModel"]["additionalProperties"] == false &&
               turnTool("cancel_task")["required"] == Json::array({"taskId"}) &&
               turnTool("complete_task")["required"] == Json::array({"taskId", "report"}) &&
               turnTool("answer_session_question")["required"] == Json::array({"taskId", "answers"}) &&
@@ -569,7 +569,7 @@ void responseContract() {
             {{{"type", "function_call"}, {"name", tool}, {"namespace", "flock"}, {"status", "completed"}, {"arguments", args.dump()}}});
     };
     const auto rejected = [](const Json& output, const Json& request) { return responseDecision(output, request).rejections.contains(0); };
-    check(rejected(modelCall("start_task", {{"request", "Start work"}, {"reason", "Extra"}}), turn),
+    check(rejected(modelCall("start_session", {{"request", "Start work"}, {"reason", "Extra"}}), turn),
           "Conversation routing accepted an undeclared rationale");
     const Json searchArgs{{"query", "staging"}, {"project", "Release"}, {"fromTime", "2026-11-21T00:00:00Z"}, {"limit", 2}};
     const Json eventArgs{{"sessionRef", "opaque-session"}, {"operation", "get_attachment"}, {"attachmentRef", "opaque-attachment"}};
@@ -588,7 +588,7 @@ void responseContract() {
     check(mixed.calls.size() == 2 && mixed.calls[0].tool == "flock_session_search" &&
               mixed.calls[1].tool == "check_environment_readiness" && mixed.rejections.empty(),
           "Mixed Session and readiness reads were not decoded in order");
-    mixedCalls.push_back(modelCall("start_task", {{"request", "Start work"}}).front());
+    mixedCalls.push_back(modelCall("start_session", {{"request", "Start work"}}).front());
     mixedCalls.push_back(modelCall("reply", {{"unexpected", "Sensitive data"}}).front());
     const auto partial = responseDecision(mixedCalls, batchRequest);
     check(partial.calls.size() == 4 && partial.rejections.size() == 2 && partial.rejections.contains(2) && partial.rejections.contains(3) &&
