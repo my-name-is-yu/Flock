@@ -9,7 +9,7 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 36;
+constexpr Id schemaVersion = 37;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
@@ -128,6 +128,8 @@ CREATE TABLE session_message_waits(
   run_finished INTEGER NOT NULL DEFAULT 0, interrupt_at INTEGER, session_missing INTEGER NOT NULL DEFAULT 0,
   wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
   wake_skipped INTEGER NOT NULL DEFAULT 0 CHECK(wake_skipped IN (0,1)),
+  -- The Bot launched this Session with start_session, so it may watch the Run without a person's Session access.
+  launched INTEGER NOT NULL DEFAULT 0 CHECK(launched IN (0,1)),
   PRIMARY KEY(message_id,environment,thread,run));
 CREATE INDEX session_message_interrupts_due ON session_message_waits(interrupt_at) WHERE interrupt_at IS NOT NULL;
 CREATE TABLE conversation_model_failures(

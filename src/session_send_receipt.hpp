@@ -23,5 +23,7 @@ struct SessionSendReceipt {
     bool hasAttachments = false;
     // False when the message only shares information: the Bot wakes for a question from its Run, not for the Run's end.
     bool wakeOnEnd = true;
+    // The send launched a new Session for the Bot.
+    bool launched = false;
 };
 }

@@ -1506,6 +1506,55 @@ void startSessionLaunchesAndWakesWithoutTask() {
           "the Bot could not continue the Session it started: " + followed.dump());
 }
 
+void scheduledStartSessionCarriesContextAndWakes() {
+    Fixture f([](std::string_view) { return "Use the signing process."; });
+    f.role = "Use the benchmark database.";
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    const auto schedule = Automations(*f.store).createAutomation(
+        localOwner, f.routing(), {{"kind", "schedule"}, {"cron", "* * * * *"}, {"timezone", "Etc/UTC"}, {"request", "Check the release"}},
+        f.now);
+    f.now = schedule.at("nextRunAt");
+    f.script("Check the release", {[](const ModelInput&) { return Decision{"start_session", {{"text", "Check the release notes"}}, {}}; },
+                                   [](const ModelInput&) { return Decision{"no_reply", Json::object(), {}}; }});
+    bool woke = false;
+    f.model.onWake = [&](const ModelInput& input) -> Decision {
+        woke = woke || input.event.at("turn").empty();
+        return {"no_reply", Json::object(), {}};
+    };
+    Automations(*f.store).fireDueAutomations(f.now);
+    f.runtime->runConversations();
+    check(f.t3.sent.size() == 1 && f.t3.sent.front().tool == CommandTool::delegate, "the scheduled turn did not launch a Session");
+    const auto& prompt = f.t3.sent.front().instruction;
+    check(prompt.find("Use the benchmark database.") != prompt.npos && prompt.find("Use the signing process.") != prompt.npos &&
+              prompt.find("Check the release notes") != prompt.npos,
+          "the new Session's first prompt lacked the Bot's standing context: " + prompt);
+    f.tick(4);
+    check(woke, "a Session launched by a schedule did not wake the Bot when it finished");
+}
+
+void lostStartSessionIsRecovered() {
+    Fixture f;
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    f.t3.loseNextSend = true;
+    Json started;
+    f.script("Start the release check",
+             {[](const ModelInput&) { return Decision{"start_session", {{"text", "Check the release notes"}}, "Start work"}; },
+              [&](const ModelInput& input) {
+                  started = input.event.at("turn").at(0).at("result");
+                  return Decision{"reply", {{"text", "Started."}}, "Report the start"};
+              }});
+    f.receive("lost-session", "Start the release check");
+    check(started.value("delivery", "") == "unknown", "a lost launch was not reported as uncertain: " + started.dump());
+    bool woke = false;
+    f.model.onWake = [&](const ModelInput& input) -> Decision {
+        woke = woke || (input.event.at("turn").empty() && input.event.at("sessionWake").at("threadId") == "session-1");
+        return {"no_reply", Json::object(), {}};
+    };
+    f.now += 10;
+    f.advanceUntil([&] { return woke; }, "the uncertain launch was not recovered and watched");
+    check(f.t3.sent.size() == 1 && f.t3.interruptedRuns.empty(), "recovering the launch sent it again or stopped its Run");
+}
+
 void usageReportSeparatesRequestsAndMarksMissingUsage() {
     Fixture f;
     f.script("First request", {say("First.")});
@@ -2299,6 +2348,8 @@ int main() {
         {"informationOnlySessionMessageSkipsTheEndWake", [] { informationOnlySessionMessageSkipsTheEndWake(); }},
         {"sessionWakeKeepsEarlierQuietSends", [] { sessionWakeKeepsEarlierQuietSends(); }},
         {"startSessionLaunchesAndWakesWithoutTask", [] { startSessionLaunchesAndWakesWithoutTask(); }},
+        {"scheduledStartSessionCarriesContextAndWakes", [] { scheduledStartSessionCarriesContextAndWakes(); }},
+        {"lostStartSessionIsRecovered", [] { lostStartSessionIsRecovered(); }},
         {"usageReportSeparatesRequestsAndMarksMissingUsage", [] { usageReportSeparatesRequestsAndMarksMissingUsage(); }},
         {"usageReportKeepsRequestsWithAnExpectedWakeRunning", [] { usageReportKeepsRequestsWithAnExpectedWakeRunning(); }},
         {"turnsKeepOneToolCatalog", [] { turnsKeepOneToolCatalog(); }},

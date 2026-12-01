@@ -477,22 +477,30 @@ std::optional<CallOutcome> TaskSends::approve(Send& send) {
 
 std::string TaskSends::workPrompt(const Send& send, const Target& target, Seconds now) const {
     const auto& command = target.command;
+    if (command.tool == CommandTool::delegate || command.tool == CommandTool::start_in_session)
+        return freshSessionPrompt(send.message, send.ctx, command, send.instruction, now);
     const auto scrub = secretStorage.redactor(send.message.bot);
+    auto instruction = sessionPrompt(command.actionId, send.instruction);
+    if (instruction.size() > limits::session_prompt::maxBytes) throw Conflict("The Session prompt is too long. Shorten the request.");
+    if (scrub.containsProtectedText(instruction)) throw Conflict("The Session prompt contains protected text.");
+    return instruction;
+}
+
+std::string TaskSends::freshSessionPrompt(const Message& message, const ConversationCallContext& ctx, const Command& command,
+                                          std::string_view work, Seconds now) const {
+    const auto scrub = secretStorage.redactor(message.bot);
     std::string instruction;
-    if (command.tool == CommandTool::delegate || command.tool == CommandTool::start_in_session) {
-        const auto reserved = send.instruction.size() + sessionPrompt(command.actionId, {}).size() + standingContextPrecedence.size();
-        const auto bytes = limits::session_prompt::maxBytes - std::min(reserved, limits::session_prompt::maxBytes);
-        const auto name = field(send.message.routing.at("config"), "botDisplayName");
-        if (send.ctx.soul) {
-            const auto context =
-                memoryStorage.sessionContext({send.message.bot, name, command.environmentId, command.target.threadId}, *send.ctx.soul, scrub,
-                                             bytes, now);
-            if (context.role) instruction += context.role->section;
-            if (context.memory) instruction += context.memory->section;
-            if (context.role || context.memory) instruction += standingContextPrecedence;
-        }
+    const auto reserved = work.size() + sessionPrompt(command.actionId, {}).size() + standingContextPrecedence.size();
+    const auto bytes = limits::session_prompt::maxBytes - std::min(reserved, limits::session_prompt::maxBytes);
+    const auto name = field(message.routing.at("config"), "botDisplayName");
+    if (ctx.soul) {
+        const auto context =
+            memoryStorage.sessionContext({message.bot, name, command.environmentId, command.target.threadId}, *ctx.soul, scrub, bytes, now);
+        if (context.role) instruction += context.role->section;
+        if (context.memory) instruction += context.memory->section;
+        if (context.role || context.memory) instruction += standingContextPrecedence;
     }
-    instruction += send.instruction;
+    instruction += work;
     instruction = sessionPrompt(command.actionId, instruction);
     if (instruction.size() > limits::session_prompt::maxBytes) throw Conflict("The Session prompt is too long. Shorten the request.");
     if (scrub.containsProtectedText(instruction)) throw Conflict("The Session prompt contains protected text.");

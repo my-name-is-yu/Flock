@@ -299,6 +299,8 @@ VALUES
   run_finished INTEGER NOT NULL DEFAULT 0, interrupt_at INTEGER, session_missing INTEGER NOT NULL DEFAULT 0,
   wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
   wake_skipped INTEGER NOT NULL DEFAULT 0 CHECK(wake_skipped IN (0,1)),
+  -- The Bot launched this Session with start_session, so it may watch the Run without a person''s Session access.
+  launched INTEGER NOT NULL DEFAULT 0 CHECK(launched IN (0,1)),
   PRIMARY KEY(message_id,environment,thread,run))'),
     ('table', 'session_participations', 'session_participations', 'CREATE TABLE session_participations(
  id INTEGER PRIMARY KEY,

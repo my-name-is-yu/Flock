@@ -44,6 +44,7 @@
 #include "task_interaction_storage.hpp"
 #include "workspace_internal.hpp"
 #include "flock/session_settings.hpp"
+#include "t3_connected_environments.hpp"
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -88,12 +89,12 @@ ON CONFLICT(bot_id,environment_id,thread_id) DO NOTHING
 )SQL",
                   {receipt.bot, target.environmentId, target.threadId});
     database.exec("INSERT OR IGNORE INTO session_message_waits(message_id,bot,environment,thread,run,title,notified,gateway_environment,"
-                  "delivery,link,interrupt_at,wake_on_end) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                  "delivery,link,interrupt_at,wake_on_end,launched) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   {message, receipt.bot, target.environmentId, target.threadId, outcome.run.runId, receipt.title,
                    interruptAt || !receipt.notify || sessionParticipations.stopped(receipt.bot, target, message) ? 1 : 0,
                    target.gatewayEnvironmentId, outcome.status == Queued ? "queued" : "started",
                    secretStorage.redactor(receipt.bot).text(outcome.run.link), interruptAt ? Json(*interruptAt) : Json(nullptr),
-                   receipt.wakeOnEnd ? 1 : 0});
+                   receipt.wakeOnEnd ? 1 : 0, receipt.launched ? 1 : 0});
     return true;
 }
 
@@ -226,8 +227,12 @@ WHERE s.interrupt_at<=?1 OR (s.interrupt_at IS NULL AND s.retry_at<=?1) ORDER BY
         SessionTarget target{command.environmentId, command.target.threadId, command.gatewayEnvironmentId};
         auto outcome = sessionSendOutcome(target, std::move(delivery));
         if (target.threadId.empty()) target.threadId = outcome.run.threadId;
-        receipts.persist(message, {command.ownerBotId, target, {}, std::move(outcome), static_cast<int>(row.number(0)), command.actionId, false},
-                         now);
+        // A recovered launch is the Bot's new Session and is watched; any other uncertain send that is stopping is interrupted.
+        const bool launch = command.tool == CommandTool::delegate;
+        SessionSendReceipt receipt{command.ownerBotId, target, {}, std::move(outcome), static_cast<int>(row.number(0)), command.actionId,
+                                   launch};
+        receipt.launched = launch;
+        receipts.persist(message, receipt, launch && !stopping ? std::nullopt : std::optional<Seconds>(now));
         transaction.commit();
     }
 }
@@ -363,8 +368,10 @@ void SessionMessageStorage::addressSessionSend(SessionSend& send) {
             send.wakeOnEnd = wake->get<bool>();
         }
     }
-    const auto name = message.routing.at("config").value("botDisplayName", message.bot);
-    command.instruction = name + ": " + command.instruction;
+    if (!send.starts()) {
+        const auto name = message.routing.at("config").value("botDisplayName", message.bot);
+        command.instruction = name + ": " + command.instruction;
+    }
     command.instruction = secretStorage.redactor(message.bot).text(command.instruction);
     if (decision.tool == "message_session" &&
         (decision.args.contains("taskId") || decision.args.contains("generation") || decision.args.contains("runId")))
@@ -447,9 +454,16 @@ std::optional<CallOutcome> SessionMessageStorage::approveSessionSend(SessionSend
     if (!send.starts() && sessionParticipations.stopped(message.bot, target, id)) return fail(participationStopped);
     if (!send.error.empty()) return fail(send.error);
     if (send.namesSession() && !sessionReadStorage.connectedSessionAccess(message, target)) return fail(sessionUnavailable);
+    if (send.starts() && send.ctx.requireT3Connection &&
+        !t3EnvironmentConnected(database, target.gatewayEnvironmentId.empty() ? target.environmentId : target.gatewayEnvironmentId))
+        return fail("Connect this T3 environment in Flock settings before sending work.");
     auto origin = policyApprovals.policyOrigin(message);
     auto approvalOperation = std::string(send.key);
     Json policyPayload{decision.tool, decision.args, send.command.authGeneration};
+    // The approval covers the resolved project, so a changed default cannot redirect an approved launch.
+    if (send.starts())
+        policyPayload.push_back({{"environmentId", target.environmentId}, {"projectId", send.command.projectId},
+                                 {"gatewayEnvironmentId", target.gatewayEnvironmentId}});
     if (send.fixesPullRequest()) {
         const auto current = send.availableFollowup(gitStorage);
         if (!current) return fail(followupUnavailable);
@@ -493,6 +507,9 @@ ON CONFLICT(bot_id,environment_id,thread_id) DO NOTHING
         if (!send.attachmentRefs.empty())
             send.command.attachments = attachments.taskAttachments(message.bot, send.attachmentRefs, secretStorage.redactor(message.bot));
         send.command.attachmentCount = send.attachmentRefs.size();
+        if (send.starts())
+            send.command.instruction =
+                taskSends.freshSessionPrompt(message, send.ctx, send.command, send.command.instruction, policyApprovals.now());
     } catch (const Conflict& error) {
         saveSessionSendStep(send, toolFailure(error.what()));
         transaction.commit();
@@ -542,9 +559,15 @@ void SessionMessageStorage::deliverSessionSend(SessionSend& send) {
     // If this write fails, the retried step reports an unknown delivery and the Bot checks the Session.
     std::lock_guard lock(database.mutex);
     Transaction transaction(database.db);
-    receipts.persist(message.id, {message.bot, send.target, std::move(send.title), std::move(outcome),
-                                  send.step, send.command.actionId, !send.fixesPullRequest(),
-                                  !send.attachmentRefs.empty(), send.wakeOnEnd});
+    const bool uncertainLaunch = send.starts() && outcome.status == SessionSendOutcome::Status::Unknown;
+    SessionSendReceipt sent{message.bot, send.target, std::move(send.title), std::move(outcome), send.step, send.command.actionId,
+                            !send.fixesPullRequest(), !send.attachmentRefs.empty(), send.wakeOnEnd};
+    sent.launched = send.starts();
+    receipts.persist(message.id, sent);
+    // T3 may have launched the Session; Flock asks again until it knows, then watches the Run.
+    if (uncertainLaunch)
+        database.exec("UPDATE session_message_sends SET retry_at=? WHERE action=? AND interrupt_at IS NULL",
+                      {policyApprovals.now() + 5, send.command.actionId});
     transaction.commit();
 }
 
@@ -575,12 +598,12 @@ void SessionMessageStorage::wakeSessionMessages(T3& t3, std::stop_token shutdown
         std::string bot;
         SessionTarget target;
         std::string run, title;
-        bool wakeOnEnd;
+        bool wakeOnEnd, launched;
     };
     std::vector<Wait> waits;
     {
         std::lock_guard lock(database.mutex);
-        auto rows = database.query("SELECT rowid,message_id,bot,environment,thread,run,title,gateway_environment,wake_on_end "
+        auto rows = database.query("SELECT rowid,message_id,bot,environment,thread,run,title,gateway_environment,wake_on_end,launched "
                                    "FROM session_message_waits WHERE notified=0 AND task_session_id IS NULL ORDER BY rowid");
         while (rows.next())
             waits.push_back({rows.number(0),
@@ -589,7 +612,8 @@ void SessionMessageStorage::wakeSessionMessages(T3& t3, std::stop_token shutdown
                              {rows.string(3), rows.string(4), rows.string(7)},
                              rows.string(5),
                              rows.string(6),
-                             rows.number(8) != 0});
+                             rows.number(8) != 0,
+                             rows.number(9) != 0});
     }
     for (const auto& wait : waits) {
         if (shutdown.stop_requested()) return;
@@ -599,9 +623,12 @@ void SessionMessageStorage::wakeSessionMessages(T3& t3, std::stop_token shutdown
                 !database.query("SELECT 1 FROM session_message_waits WHERE rowid=? AND notified=0", {wait.key}).next())
                 return false;
             const auto message = conversationMessages.load(wait.message);
+            // A Session the Bot launched is its own work, like a task's Run, even when no person's Session access covers it.
+            const bool access = wait.launched ? !permissions.forbidden(wait.bot, Action::environment_launch, wait.target.environmentId)
+                                              : sessionReadStorage.connectedSessionAccess(message, wait.target);
             return !sessionParticipations.stopped(wait.bot, wait.target, wait.message) &&
                    (message.principalSource != conversation::PrincipalSource::session || sessionParticipations.activeOrigin(message)) &&
-                   sessionReadStorage.connectedSessionAccess(message, wait.target);
+                   access;
         };
         // A revoked connection settles the wait silently, including on restart.
         const auto settle = [&](bool finished = false) {
