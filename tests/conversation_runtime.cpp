@@ -1504,6 +1504,18 @@ void startSessionLaunchesAndWakesWithoutTask() {
     f.receive("follow-session", "Ask for a summary");
     check(followed.value("ok", false) && f.t3.sent.size() == 2 && f.t3.sent.back().tool == CommandTool::message_session,
           "the Bot could not continue the Session it started: " + followed.dump());
+    // Disconnecting the environment also ends what the launch lets the Bot do there.
+    check(T3Connections(*f.store).disconnect("desktop"), "the environment did not disconnect");
+    f.script("Ask again",
+             {[environment](const ModelInput&) {
+                  return Decision{"message_session", {{"environmentId", environment}, {"threadId", "session-1"}, {"text", "Again"}}, "Follow up"};
+              },
+              [&](const ModelInput& input) {
+                  followed = input.event.at("turn").at(0).at("result");
+                  return Decision{"reply", {{"text", "Asked."}}, "Report the send"};
+              }});
+    f.receive("follow-disconnected", "Ask again");
+    check(!followed.value("ok", true) && f.t3.sent.size() == 2, "a launch kept its access after the environment was disconnected");
 }
 
 void scheduledStartSessionCarriesContextAndWakes() {

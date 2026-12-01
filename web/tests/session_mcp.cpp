@@ -1504,9 +1504,17 @@ void stopTaskFreeChildSessions(std::string_view fixtureUrl, const std::filesyste
         return Browser::checked(fixture.Get("/fixture/effects"), 200).value("t3_thread_interrupt", Json::array());
     };
     struct ChildModel : Model {
-        Json started;
+        Json started, continued;
+        bool continueChild = false;
         ModelTurn decide(const ModelInput& input) override {
             if (input.event.contains("sessionWake")) return {{{"reply", {{"text", "Noted."}}, "Acknowledge the wake"}}};
+            if (std::exchange(continueChild, false))
+                return {{{"message_session", {{"environmentId", "env-1"}, {"threadId", "lineage-child-1"}, {"text", "Keep going."}},
+                          "Continue the child"}}};
+            if (!input.event.at("turn").empty() && input.event.at("text") == "Continue the child.") {
+                continued = input.event.at("turn").back().at("result");
+                return {{{"reply", {{"text", "Continued."}}, "End the turn"}}};
+            }
             const auto& steps = input.event.at("turn");
             if (steps.empty()) return {{{"start_session", {{"text", input.event.at("text")}}, "Start a child Session"}}};
             started = steps.back().at("result");
@@ -1533,13 +1541,20 @@ void stopTaskFreeChildSessions(std::string_view fixtureUrl, const std::filesyste
     check(model.started.value("ok", false) && model.started.value("threadId", "") == "lineage-child-1",
           "The Session-origin turn did not launch a child Session: " + model.started.dump());
     tick(*runtime, 3);
+    model.continueChild = true;
+    Mcp(*server, token)
+        .call("flock_ask", {{"bot", "release"}, {"threadId", "lineage-parent"}, {"requestId", "continue-child"}, {"text", "Continue the child."}})
+        .at("structuredContent");
+    runtime->runConversations();
+    check(model.continued.value("ok", false), "The Bot could not continue its child Session: " + model.continued.dump());
+    tick(*runtime, 3);
     const Json stop{{"bot", "release"}, {"threadId", "lineage-parent"}};
     const auto stopped = Mcp(*server, token).call("flock_stop", stop);
     check(stopped.at("structuredContent").at("stoppedChildSessions") == 1, "Stop did not count the task-free child: " + stopped.dump());
     tick(*runtime, 3);
     const auto childRuns = interrupts();
-    check(childRuns.size() == 1 && childRuns.at(0).at("threadId") == "lineage-child-1",
-          "Stopping the origin did not interrupt the task-free child's Run: " + childRuns.dump());
+    check(!childRuns.empty() && childRuns.back().at("threadId") == "lineage-child-1",
+          "Stopping the origin did not interrupt the task-free child's Run: " + childRuns.dump() + " " + model.continued.dump());
 }
 
 }

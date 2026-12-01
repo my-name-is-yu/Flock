@@ -508,13 +508,22 @@ JOIN json_each(?3) target ON target.value=entry.value
         std::erase_if(batch, [&](const SessionTarget& target) { return emitted.contains({target.environmentId, target.threadId}); });
     }
 
+    // A Session this Bot launched through a linked gateway is read through that gateway.
+    SessionTarget launchRoute(SessionTarget target) const {
+        auto row = store_.database.query(
+            "SELECT gateway_environment_id FROM session_launches WHERE bot_id=? AND environment_id=? AND thread_id=?",
+            {bot_, target.environmentId, target.threadId});
+        if (target.gatewayEnvironmentId.empty() && row.next()) target.gatewayEnvironmentId = row.string(0);
+        return target;
+    }
+
     std::optional<Reference> resolve(std::string_view ref, RefKind kind) const {
         if (ref.empty()) return {};
         std::lock_guard lock(store_.database.mutex);
         auto row = store_.database.query("SELECT environment,thread,payload FROM session_read_refs WHERE ref=? AND bot=? AND kind=?",
                                          {ref, bot_, static_cast<int>(kind)});
         if (!row.next()) return {};
-        return Reference{{row.string(0), row.string(1)}, row.json(2)};
+        return Reference{launchRoute({row.string(0), row.string(1)}), row.json(2)};
     }
 
     std::optional<Json> scoped(const Json& args, const char* key, RefKind kind, const SessionTarget& target) const {
@@ -528,7 +537,8 @@ JOIN json_each(?3) target ON target.value=entry.value
         if (!ref.empty()) return resolve(ref, RefKind::session);
         SessionTarget target{argument(args, "environmentId", 256), argument(args, "threadId", 256)};
         if (target.environmentId.empty() || target.threadId.empty()) return {};
-        return Reference{std::move(target), connectedScope};
+        std::lock_guard lock(store_.database.mutex);
+        return Reference{launchRoute(std::move(target)), connectedScope};
     }
 
     std::optional<Reference> authorizedTarget(const Json& args) const {
@@ -715,6 +725,7 @@ bool SessionReadStorage::connectedSessionAccess(const conversation::Message& mes
     const bool launched = database
                               .query(R"SQL(
 SELECT 1 FROM session_launches l JOIN messages m ON m.id=l.message_id
+JOIN t3_connected_environments c ON c.environment_id=coalesce(nullif(l.gateway_environment_id,''),l.environment_id)
 WHERE l.bot_id=? AND l.environment_id=? AND l.thread_id=?
   AND coalesce(json_extract(m.routing,'$.sessionOrigin.environmentId'),'')=?
   AND coalesce(json_extract(m.routing,'$.sessionOrigin.threadId'),'')=? LIMIT 1

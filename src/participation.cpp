@@ -646,26 +646,41 @@ UPDATE session_message_sends SET interrupt_at=coalesce(interrupt_at,?3) WHERE ro
 )SQL")
                       .c_str(),
                   {id, cutoff, policyApprovals.now()});
-    // Sessions the Bot launched from the ended Session stop with it, as a task started there would.
-    database.exec((stopCascade + R"SQL(
-UPDATE session_message_waits SET interrupt_at=coalesce(interrupt_at,?3) WHERE launched=1 AND run_finished=0 AND rowid IN (
- SELECT w.rowid FROM stopping s JOIN session_participations p ON p.id=s.id
- JOIN session_message_waits w ON w.bot=p.bot_id
- JOIN messages m ON m.id=w.message_id
+    // Sessions the Bot launched from the ended Session stop with it, as a task started there would: every unfinished Run and
+    // pending message in them, including continuations sent after the launch.
+    const std::string launchedChildren = R"SQL(
+ SELECT l.bot_id,l.environment_id,l.thread_id FROM stopping s JOIN session_participations p ON p.id=s.id
+ JOIN session_launches l ON l.bot_id=p.bot_id
+ JOIN messages lm ON lm.id=l.message_id AND lm.person_id=p.person_id
+ WHERE json_extract(lm.routing,'$.sessionOrigin.environmentId')=p.environment_id
+   AND json_extract(lm.routing,'$.sessionOrigin.threadId')=p.thread_id
+)SQL";
+    const std::string origin = R"SQL(
+ SELECT m.id FROM stopping s JOIN session_participations p ON p.id=s.id
+ JOIN messages m ON m.bot_id=p.bot_id AND m.person_id=p.person_id
  WHERE json_extract(m.routing,'$.sessionOrigin.environmentId')=p.environment_id
-   AND json_extract(m.routing,'$.sessionOrigin.threadId')=p.thread_id AND m.person_id=p.person_id
-)
+   AND json_extract(m.routing,'$.sessionOrigin.threadId')=p.thread_id
+)SQL";
+    auto active = database.query((stopCascade + R"SQL(
+SELECT count(*) FROM (
+ SELECT DISTINCT w.environment,w.thread FROM session_message_waits w
+ WHERE w.run_finished=0 AND (w.bot,w.environment,w.thread) IN ()SQL" + launchedChildren + R"SQL()
+ UNION SELECT x.environment,x.thread FROM session_message_sends x WHERE x.interrupt_at IS NULL AND x.tool='delegate'
+   AND x.message_id IN ()SQL" + origin + R"SQL())
+)SQL").c_str(),
+                                 {id, cutoff});
+    active.next();
+    stop.stoppedChildSessions += active.number(0);
+    database.exec((stopCascade + R"SQL(
+UPDATE session_message_waits SET interrupt_at=coalesce(interrupt_at,?3)
+WHERE run_finished=0 AND (bot,environment,thread) IN ()SQL" + launchedChildren + R"SQL()
 )SQL")
                       .c_str(),
                   {id, cutoff, policyApprovals.now()});
-    stop.stoppedChildSessions += sqlite3_changes(database.db);
     database.exec((stopCascade + R"SQL(
-UPDATE session_message_sends SET interrupt_at=coalesce(interrupt_at,?3) WHERE tool='delegate' AND rowid IN (
- SELECT x.rowid FROM stopping s JOIN session_participations p ON p.id=s.id
- JOIN session_message_sends x JOIN messages m ON m.id=x.message_id AND m.bot_id=p.bot_id
- WHERE json_extract(m.routing,'$.sessionOrigin.environmentId')=p.environment_id
-   AND json_extract(m.routing,'$.sessionOrigin.threadId')=p.thread_id AND m.person_id=p.person_id
-)
+UPDATE session_message_sends SET interrupt_at=coalesce(interrupt_at,?3)
+WHERE (tool='delegate' AND message_id IN ()SQL" + origin + R"SQL())
+   OR ((SELECT bot_id FROM messages WHERE id=message_id),environment,thread) IN ()SQL" + launchedChildren + R"SQL()
 )SQL")
                       .c_str(),
                   {id, cutoff, policyApprovals.now()});
