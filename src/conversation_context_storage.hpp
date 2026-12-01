@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include "flock/json.hpp"
 #include "flock/types.hpp"
 
@@ -22,6 +24,13 @@ public:
     static std::size_t boundExpandedContext(Json& turn);
     Json conversationHistory(const conversation::Message&, const Json& summaries, std::size_t expandedBytes) const;
     Json contextTool(std::string_view tool, const Json&, const conversation::Message&, int step);
+    // The work a wake turn is about: its task, or the Session of a wake without a task. Other turns have no scope.
+    struct HistoryScope {
+        enum class Kind { conversation, task, session } kind = Kind::conversation;
+        Id taskId = 0, sourceMessageId = 0;
+        std::string environmentId, threadId;
+    };
+    HistoryScope historyScope(const conversation::Message&) const;
 private:
     Database& database_;
     const SecretStorage& secretStorage_;

@@ -184,33 +184,42 @@ SELECT ?,?,scope_key,origin,sender_id,person_id FROM channel_messages WHERE mess
     return id;
 }
 
+namespace {
+// A Bot runs one turn at a time in each context: the person conversation, one task's wakes, or one Session's wakes.
+// A wake also waits for the turn that started its work.
+std::string turnLane(std::string_view m) {
+    const std::string r = std::string(m) + ".routing";
+    return "CASE WHEN json_type(" + r + ",'$.sessionWake') IS NULL THEN ''"
+           " WHEN coalesce(json_extract(" + r + ",'$.sessionWake.taskId'),0)>0 THEN 't'||json_extract(" + r + ",'$.sessionWake.taskId')"
+           " ELSE 's'||coalesce(json_extract(" + r + ",'$.sessionWake.environmentId'),'')||char(31)||"
+           "coalesce(json_extract(" + r + ",'$.sessionWake.threadId'),'') END";
+}
+
+std::string turnBlocked(std::string_view m) {
+    return "EXISTS (SELECT 1 FROM conversation_turns bt CROSS JOIN messages bm ON bm.id=bt.message_id"
+           " WHERE bt.status='running' AND bt.message_id<" + std::string(m) + ".id AND bm.bot_id=" + std::string(m) + ".bot_id AND (" +
+           turnLane("bm") + "=" + turnLane(m) + " OR bm.id=json_extract(" + std::string(m) + ".routing,'$.sessionWake.sourceMessageId')))";
+}
+}
+
 std::vector<std::pair<std::string, Id>> ConversationTurns::pendingConversations(unsigned limit, Seconds now) const {
     std::lock_guard lock(database.mutex);
-    auto next = database.query(R"SQL(
-WITH heads AS (
-  SELECT m.bot_id AS bot,min(t.message_id) AS id
-  FROM conversation_turns t CROSS JOIN messages m ON m.id=t.message_id
-  WHERE t.status='running' GROUP BY m.bot_id
-)
-SELECT h.bot,h.id FROM heads h LEFT JOIN conversation_retries r ON r.message_id=h.id
-WHERE r.retry_at IS NULL OR r.retry_at<=? ORDER BY h.id LIMIT ?
-)SQL",
-                               {now, limit});
+    static const auto sql = "SELECT m.bot_id||char(31)||" + turnLane("m") +
+                            ",m.id FROM conversation_turns t CROSS JOIN messages m ON m.id=t.message_id"
+                            " LEFT JOIN conversation_retries r ON r.message_id=m.id"
+                            " WHERE t.status='running' AND (r.retry_at IS NULL OR r.retry_at<=?) AND NOT " +
+                            turnBlocked("m") + " ORDER BY m.id LIMIT ?";
+    auto next = database.query(sql.c_str(), {now, limit});
     std::vector<std::pair<std::string, Id>> result;
     while (next.next()) result.emplace_back(next.string(0), next.number(1));
     return result;
 }
 
 bool ConversationTurns::isNextTurn(Id id) const {
-    return database
-        .query(R"SQL(
-SELECT 1 WHERE ?1=(
-  SELECT t.message_id FROM conversation_turns t CROSS JOIN messages m ON m.id=t.message_id
-  WHERE t.status='running' AND t.message_id<=?1 AND m.bot_id=(SELECT bot_id FROM messages WHERE id=?1)
-  ORDER BY t.message_id LIMIT 1)
-)SQL",
-               {id})
-        .next();
+    static const auto sql =
+        "SELECT 1 FROM conversation_turns t CROSS JOIN messages m ON m.id=t.message_id WHERE m.id=? AND t.status='running' AND NOT " +
+        turnBlocked("m");
+    return database.query(sql.c_str(), {id}).next();
 }
 
 void ConversationTurns::deferConversation(Id id, Seconds now) {

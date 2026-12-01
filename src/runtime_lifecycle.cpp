@@ -91,10 +91,10 @@ void runtime::Workers::stepSessionWake() {
 
 void runtime::Workers::startConversations(const std::function<Seconds()>& clock, const std::function<void(Id)>& run) {
     if (conversations.size() >= batchLimit) return;
-    for (const auto& [bot, id] : conversationTurns.pendingConversations(batchLimit, clock())) {
+    for (const auto& [lane, id] : conversationTurns.pendingConversations(batchLimit, clock())) {
         if (conversations.size() >= batchLimit) break;
-        if (!conversations.contains(bot)) {
-            conversations.emplace(bot, std::async(std::launch::async, run, id));
+        if (!conversations.contains(lane)) {
+            conversations.emplace(lane, std::async(std::launch::async, run, id));
         }
     }
 }

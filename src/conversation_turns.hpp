@@ -67,6 +67,7 @@ public:
     Id enqueueWake(const conversation::Message& source, Json routing, const ConversationWakeEntry&, std::string_view clientId);
     std::optional<Json> messageReceipt(const Person&, std::string_view bot, std::string_view clientId, std::string_view text, Id replyTo,
                                        const Json& attachments) const;
+    // Turns ready to run, keyed by the Bot and context they run in; each key runs one turn at a time.
     std::vector<std::pair<std::string, Id>> pendingConversations(unsigned limit, Seconds now) const;
     bool isNextTurn(Id messageId) const;
     bool authorizeTurn(const conversation::Message&);

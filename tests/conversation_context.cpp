@@ -26,6 +26,10 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
+#include <future>
+#include <atomic>
 #include <cstddef>
 #include <exception>
 #include <filesystem>
@@ -475,6 +479,143 @@ void compactConversationAcrossRestart() {
 }
 }
 
+void wakeHistoryStaysOnItsTask() {
+    Fixture f;
+    const Id first = f.turn("Please compare option A", "start_task", {{"request", "Compare option A"}});
+    const Id taskA = f.bot.result.at("taskId");
+    f.turn("Please compare option B", "start_task", {{"request", "Compare option B"}});
+    require(first > 0 && f.t3.commands.size() == 2, "fixture did not start both tasks");
+    f.t3.finish("run-2", "Report B says no");
+    f.ticks(3);
+    f.runtime->runConversations();
+    f.turn("Unrelated note about lunch");
+    Json wakeHistory;
+    std::string wakeScope;
+    f.bot.conversation = [&](const ModelInput& input) -> Decision {
+        if (input.event.contains("sessionWake") && input.event.at("turn").empty()) {
+            wakeHistory = input.history;
+            wakeScope = input.cacheScope;
+            return {"complete_task", {{"taskId", taskA}, {"report", "A is done"}}, "Close the finished task"};
+        }
+        return {"reply", {{"text", "Noted"}}, "Tell the person"};
+    };
+    f.t3.finish("run-1", "Report A says yes");
+    f.ticks(3);
+    f.runtime->runConversations();
+    const auto wake = wakeHistory.dump();
+    require(wake.find("Please compare option A") != std::string::npos && wake.find("Report A says yes") != std::string::npos,
+            "the wake lost its own task's request or report: " + wake);
+    require(wake.find("Report B says no") == std::string::npos && wake.find("Please compare option B") == std::string::npos &&
+                wake.find("Unrelated note about lunch") == std::string::npos,
+            "the wake history carried other work: " + wake);
+    require(wakeScope.find("task") != std::string::npos, "the wake shared the person conversation's cache scope");
+    f.bot.conversation = {};
+    f.turn("What is next?");
+    const auto person = f.bot.history.dump();
+    require(person.find("Unrelated note about lunch") != std::string::npos && person.find("Please compare option B") != std::string::npos,
+            "the person conversation lost its own messages: " + person);
+    require(person.find("Report A says yes") == std::string::npos && person.find("Report B says no") == std::string::npos,
+            "the person conversation carried Session reports: " + person);
+}
+
+void wakeRunsBesidePersonTurn() {
+    Fixture f;
+    const auto task = f.start("Compare option A");
+    std::promise<void> entered, release;
+    auto released = release.get_future().share();
+    std::atomic<bool> holding = false, wakeRan = false, personDone = false;
+    f.bot.conversation = [&](const ModelInput& input) -> Decision {
+        if (input.event.contains("sessionWake")) {
+            if (!input.event.at("turn").empty()) return {"reply", {{"text", "Closed"}}, "Tell the person"};
+            wakeRan = true;
+            return {"complete_task", {{"taskId", task}, {"report", "A is done"}}, "Close the finished task"};
+        }
+        if (input.event.at("turn").empty() && !holding.exchange(true)) {
+            entered.set_value();
+            released.wait();
+        }
+        personDone = true;
+        return {"reply", {{"text", "Noted"}}, "Tell the person"};
+    };
+    ConversationIntake(*f.store).receive({"owner", true}, {"bot", "", "env", "project", Json::object()}, "hold", "Think it over slowly");
+    f.runtime->tickConcurrent();
+    require(entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready, "the person turn did not start");
+    f.t3.finish("run-1", "Report A says yes");
+    for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+         Tasks(*f.store).task(task).state != TaskState::completed && std::chrono::steady_clock::now() < deadline;
+         std::this_thread::sleep_for(std::chrono::milliseconds(2)))
+        f.runtime->tickConcurrent();
+    const bool closedWhileHeld = Tasks(*f.store).task(task).state == TaskState::completed && !personDone;
+    release.set_value();
+    for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5); !personDone && std::chrono::steady_clock::now() < deadline;
+         std::this_thread::sleep_for(std::chrono::milliseconds(2)))
+        f.runtime->tickConcurrent();
+    f.runtime->requestStop();
+    f.runtime.reset();
+    require(wakeRan && closedWhileHeld, "a task wake waited behind an unrelated person turn");
+    require(personDone, "the held person turn did not finish");
+}
+
+void wakeKeepsSharedFollowUpAndCannotCompact() {
+    Fixture f;
+    const auto taskA = f.start("Compare option A");
+    const auto taskB = f.start("Compare option B");
+    Json wakeHistory, compactResult;
+    f.bot.conversation = [&](const ModelInput& input) -> Decision {
+        const auto& turn = input.event.at("turn");
+        if (input.event.contains("sessionWake")) {
+            if (input.event.at("task").at("taskId") != taskA || f.t3.commands.size() < 4)
+                return {"reply", {{"text", "Waiting"}}, "Keep the task open"};
+            if (turn.empty()) {
+                wakeHistory = input.history;
+                return {"compact_conversation", {{"endMessageId", 1}, {"summary", "Everything so far"}}, "Shrink history"};
+            }
+            compactResult = turn.back().at("result");
+            return {"reply", {{"text", "Done"}}, "Tell the person"};
+        }
+        if (turn.empty()) return {"send_to_task", {{"taskId", taskA}, {"instruction", "Use CSV"}}, "Tell A"};
+        if (turn.size() == 1) return {"send_to_task", {{"taskId", taskB}, {"instruction", "Use CSV"}}, "Tell B"};
+        return {"reply", {{"text", "Both will use CSV"}}, "Tell the person"};
+    };
+    f.t3.finish("run-1", "Report A");
+    f.t3.finish("run-2", "Report B");
+    f.ticks(3);
+    f.runtime->runConversations();
+    ConversationIntake(*f.store).receive({"owner", true}, {"bot", "", "env", "project", Json::object()}, "csv", "Both should use CSV");
+    f.runtime->runConversations();
+    require(f.t3.commands.size() == 4, "the follow-up did not reach both tasks");
+    f.t3.finish(f.t3.runs.at(f.t3.commands.at(2).actionId).runId, "Report A with CSV");
+    f.ticks(3);
+    f.runtime->runConversations();
+    require(wakeHistory.dump().find("Both should use CSV") != std::string::npos,
+            "the wake lost a follow-up that also went to another task: " + wakeHistory.dump());
+    require(compactResult.value("ok", true) == false, "a wake compacted the whole conversation: " + compactResult.dump());
+}
+
+void wakeIgnoresPersonCompaction() {
+    Fixture f;
+    const auto task = f.start("Compare option A");
+    f.bot.conversation = [&](const ModelInput& input) -> Decision {
+        if (input.event.contains("sessionWake")) return {"reply", {{"text", "Still working"}}, "Keep the task open"};
+        return {"reply", {{"text", "Noted"}}, "Tell the person"};
+    };
+    f.t3.finish("run-1", "First report about option A");
+    f.ticks(3);
+    f.runtime->runConversations();
+    f.bot.conversation = {};
+    f.turn("Another note");
+    const auto summary = f.call("compact_conversation", {{"endMessageId", f.bot.history.back().at("messageId")}, {"summary", "Earlier talk"}});
+    f.call("send_to_task", {{"taskId", task}, {"instruction", "Check once more"}});
+    f.t3.finish(f.t3.runs.at(f.t3.commands.back().actionId).runId, "Second report about option A");
+    f.ticks(3);
+    f.runtime->runConversations();
+    const auto wake = f.bot.history.dump();
+    require(summary.value("ok", false) && wake.find("First report about option A") != std::string::npos &&
+                wake.find("Second report about option A") != std::string::npos &&
+                wake.find("Earlier talk") == std::string::npos,
+            "a person compaction hid a task's own history from its wake: " + wake);
+}
+
 int main() {
     try {
         taskLaunchHonorsNeverAndProtectedText();
@@ -486,6 +627,10 @@ int main() {
         taskRequestKeepsEmbeddedNul();
         cancelStopsTheRunWithoutAlerts();
         sessionQuestionWakesTheBot();
+        wakeHistoryStaysOnItsTask();
+        wakeRunsBesidePersonTurn();
+        wakeKeepsSharedFollowUpAndCannotCompact();
+        wakeIgnoresPersonCompaction();
         scopedCompactionPages();
         historyKeepsWholeEntriesWithinItsBudget();
         compactConversationAcrossRestart();
