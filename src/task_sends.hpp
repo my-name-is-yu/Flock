@@ -67,9 +67,6 @@ public:
     Json settle(const TaskSendRecord&, const Command&, Delivery, std::optional<Seconds> interruptAt = {});
     // Checks the task Runs Flock watches and wakes the Bot when one ends or asks a question.
     void watch(T3&, std::stop_token);
-    // The first prompt of a new Session: the owning Bot's Role and memory, then the work.
-    std::string freshSessionPrompt(const conversation::Message&, const ConversationCallContext&, const Command&, std::string_view work,
-                                   Seconds now) const;
 private:
     struct Target;
     struct Send;

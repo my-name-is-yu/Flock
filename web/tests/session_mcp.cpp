@@ -1490,73 +1490,6 @@ void stopChildSessions(std::string_view fixtureUrl, const std::filesystem::path&
               interrupts() == childRuns,
           "A later stop counted or repeated the previous participation's child cancellation");
 }
-
-void stopTaskFreeChildSessions(std::string_view fixtureUrl, const std::filesystem::path& credentials) {
-    httplib::Client fixture(fixtureUrl.data());
-    Browser::checked(
-        fixture.Post(
-            "/fixture",
-            Json{{"effects", Json::object()}, {"lineageFixture", true}, {"lineageSessions", Json::object()}, {"sessionWakeFixture", false}}
-                .dump(),
-            "application/json"),
-        200);
-    const auto interrupts = [&] {
-        return Browser::checked(fixture.Get("/fixture/effects"), 200).value("t3_thread_interrupt", Json::array());
-    };
-    struct ChildModel : Model {
-        Json started, continued;
-        bool continueChild = false;
-        ModelTurn decide(const ModelInput& input) override {
-            if (input.event.contains("sessionWake")) return {{{"reply", {{"text", "Noted."}}, "Acknowledge the wake"}}};
-            if (std::exchange(continueChild, false))
-                return {{{"message_session", {{"environmentId", "env-1"}, {"threadId", "lineage-child-1"}, {"text", "Keep going."}},
-                          "Continue the child"}}};
-            if (!input.event.at("turn").empty() && input.event.at("text") == "Continue the child.") {
-                continued = input.event.at("turn").back().at("result");
-                return {{{"reply", {{"text", "Continued."}}, "End the turn"}}};
-            }
-            const auto& steps = input.event.at("turn");
-            if (steps.empty()) return {{{"start_session", {{"text", input.event.at("text")}}, "Start a child Session"}}};
-            started = steps.back().at("result");
-            return {{{"reply", {{"text", "Session started."}}, "End the turn"}}};
-        }
-    } model;
-    TemporaryDirectory dir;
-    auto db = std::make_unique<Store>(dir.path / "flock.sqlite3");
-    auto t3 = makeT3Mcp(credentials);
-    auto cb = callbacks();
-    cb.sessionT3 = t3.get();
-    cb.intake = [](std::string_view bot, std::string_view request) -> Intake {
-        return {std::string(bot), std::string(request), "env-1", "project", Json::object()};
-    };
-    PolicyRules{*db}.setMode(localOwner, "full");
-    const auto token = T3Connections(*db).connect("env-1", localOwner.id, 4173);
-    auto server = startWeb(*db, 0, cb);
-    const auto soul = [](std::string_view) { return std::string{}; };
-    auto runtime = std::make_unique<Runtime>(*db, model, *t3, soul, RuntimeOptions{});
-    Mcp(*server, token)
-        .call("flock_ask", {{"bot", "release"}, {"threadId", "lineage-parent"}, {"requestId", "free-child"}, {"text", "Start a child."}})
-        .at("structuredContent");
-    runtime->runConversations();
-    check(model.started.value("ok", false) && model.started.value("threadId", "") == "lineage-child-1",
-          "The Session-origin turn did not launch a child Session: " + model.started.dump());
-    tick(*runtime, 3);
-    model.continueChild = true;
-    Mcp(*server, token)
-        .call("flock_ask", {{"bot", "release"}, {"threadId", "lineage-parent"}, {"requestId", "continue-child"}, {"text", "Continue the child."}})
-        .at("structuredContent");
-    runtime->runConversations();
-    check(model.continued.value("ok", false), "The Bot could not continue its child Session: " + model.continued.dump());
-    tick(*runtime, 3);
-    const Json stop{{"bot", "release"}, {"threadId", "lineage-parent"}};
-    const auto stopped = Mcp(*server, token).call("flock_stop", stop);
-    check(stopped.at("structuredContent").at("stoppedChildSessions") == 1, "Stop did not count the task-free child: " + stopped.dump());
-    tick(*runtime, 3);
-    const auto childRuns = interrupts();
-    check(!childRuns.empty() && childRuns.back().at("threadId") == "lineage-child-1",
-          "Stopping the origin did not interrupt the task-free child's Run: " + childRuns.dump() + " " + model.continued.dump());
-}
-
 }
 
 int main(int argc, char** argv) {
@@ -1592,8 +1525,6 @@ int main(int argc, char** argv) {
         scenario = "invite into a peer launch";
         scenario = "stop child Sessions";
         stopChildSessions(argv[1], argv[2]);
-        scenario = "task-free child stop";
-        stopTaskFreeChildSessions(argv[1], argv[2]);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << scenario << ": " << error.what() << '\n';

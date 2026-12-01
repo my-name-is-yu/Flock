@@ -2103,7 +2103,7 @@ void demoUsesSeparateTasksForImplementationAndVerification(const std::filesystem
     check(actions.size() == 2 && actions[0].at("tool") == "start_task" && actions[1].at("tool") == "start_task",
           "The Demo did not start two ordinary tasks in one conversation");
     // Every turn of a conversation surface offers the same tools, so the definitions sent stay the same.
-    check(model.definitions == 46, "The default Web conversation provider catalog changed: " + std::to_string(model.definitions));
+    check(model.definitions == 45, "The default Web conversation provider catalog changed: " + std::to_string(model.definitions));
 
     const Id implementation = actions[0].at("taskId"), verification = actions[1].at("taskId");
     for (int i = 0; i < 12; ++i) {

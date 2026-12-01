@@ -9,7 +9,7 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 37;
+constexpr Id schemaVersion = 36;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
@@ -128,8 +128,6 @@ CREATE TABLE session_message_waits(
   run_finished INTEGER NOT NULL DEFAULT 0, interrupt_at INTEGER, session_missing INTEGER NOT NULL DEFAULT 0,
   wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
   wake_skipped INTEGER NOT NULL DEFAULT 0 CHECK(wake_skipped IN (0,1)),
-  -- The Bot launched this Session with start_session, so it may watch the Run without a person's Session access.
-  launched INTEGER NOT NULL DEFAULT 0 CHECK(launched IN (0,1)),
   PRIMARY KEY(message_id,environment,thread,run));
 CREATE INDEX session_message_interrupts_due ON session_message_waits(interrupt_at) WHERE interrupt_at IS NOT NULL;
 CREATE TABLE conversation_model_failures(
@@ -144,11 +142,6 @@ CREATE TABLE session_participations(
  state TEXT NOT NULL CHECK(state IN ('active','removed','left')),
  stopped_through INTEGER NOT NULL DEFAULT 0,
  UNIQUE(bot_id,environment_id,thread_id));
--- A Session a Bot launched with start_session, and the turn that launched it (its person, channel and Session origin).
-CREATE TABLE session_launches(
- bot_id TEXT NOT NULL, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, gateway_environment_id TEXT NOT NULL,
- message_id INTEGER NOT NULL REFERENCES messages(id),
- PRIMARY KEY(bot_id,environment_id,thread_id));
 CREATE TABLE session_asks(
  person_id TEXT NOT NULL, request_id TEXT NOT NULL,
  participation_id INTEGER NOT NULL REFERENCES session_participations(id),
@@ -313,8 +306,6 @@ CREATE TABLE session_message_sends(
   instruction TEXT NOT NULL, interrupt_at INTEGER, step INTEGER,
   tool TEXT NOT NULL DEFAULT 'message_session', project TEXT NOT NULL DEFAULT '',
   task_session_id INTEGER REFERENCES task_sessions(id),
-  -- False when a start_session launch asked not to be woken when its work ends.
-  wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
   -- An answer's Run, link, question ID and values, so an uncertain answer can be reconciled.
   answer TEXT,
   -- When an uncertain send of an open task is next checked with T3.

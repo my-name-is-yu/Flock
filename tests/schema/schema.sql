@@ -81,7 +81,6 @@ VALUES
     ('index', 'sqlite_autoindex_session_asks_2', 'session_asks', NULL),
     ('index', 'sqlite_autoindex_session_invitations_1', 'session_invitations', NULL),
     ('index', 'sqlite_autoindex_session_invitations_2', 'session_invitations', NULL),
-    ('index', 'sqlite_autoindex_session_launches_1', 'session_launches', NULL),
     ('index', 'sqlite_autoindex_session_message_sends_1', 'session_message_sends', NULL),
     ('index', 'sqlite_autoindex_session_message_waits_1', 'session_message_waits', NULL),
     ('index', 'sqlite_autoindex_session_participations_1', 'session_participations', NULL),
@@ -279,10 +278,6 @@ VALUES
  message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
  PRIMARY KEY(source_message_id,step),
  FOREIGN KEY(source_message_id,step) REFERENCES conversation_steps(message_id,step))'),
-    ('table', 'session_launches', 'session_launches', 'CREATE TABLE session_launches(
- bot_id TEXT NOT NULL, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, gateway_environment_id TEXT NOT NULL,
- message_id INTEGER NOT NULL REFERENCES messages(id),
- PRIMARY KEY(bot_id,environment_id,thread_id))'),
     ('table', 'session_message_sends', 'session_message_sends', 'CREATE TABLE session_message_sends(
   action TEXT PRIMARY KEY,
   message_id INTEGER NOT NULL REFERENCES messages(id),
@@ -290,8 +285,6 @@ VALUES
   instruction TEXT NOT NULL, interrupt_at INTEGER, step INTEGER,
   tool TEXT NOT NULL DEFAULT ''message_session'', project TEXT NOT NULL DEFAULT '''',
   task_session_id INTEGER REFERENCES task_sessions(id),
-  -- False when a start_session launch asked not to be woken when its work ends.
-  wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
   -- An answer''s Run, link, question ID and values, so an uncertain answer can be reconciled.
   answer TEXT,
   -- When an uncertain send of an open task is next checked with T3.
@@ -306,8 +299,6 @@ VALUES
   run_finished INTEGER NOT NULL DEFAULT 0, interrupt_at INTEGER, session_missing INTEGER NOT NULL DEFAULT 0,
   wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
   wake_skipped INTEGER NOT NULL DEFAULT 0 CHECK(wake_skipped IN (0,1)),
-  -- The Bot launched this Session with start_session, so it may watch the Run without a person''s Session access.
-  launched INTEGER NOT NULL DEFAULT 0 CHECK(launched IN (0,1)),
   PRIMARY KEY(message_id,environment,thread,run))'),
     ('table', 'session_participations', 'session_participations', 'CREATE TABLE session_participations(
  id INTEGER PRIMARY KEY,

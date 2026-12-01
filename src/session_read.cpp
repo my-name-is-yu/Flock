@@ -391,11 +391,8 @@ private:
             return store_.database
                 .query(R"SQL(
 SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id JOIN channel_tasks c ON c.task_id=t.id
-JOIN channel_messages m ON m.message_id=c.message_id AND m.person_id=?1
-WHERE t.bot_id=?2 AND c.scope_key=?3 AND r.environment_id=?4 AND r.thread_id=?5
-UNION ALL
-SELECT 1 FROM session_launches l JOIN channel_messages m ON m.message_id=l.message_id AND m.person_id=?1
-WHERE l.bot_id=?2 AND m.scope_key=?3 AND l.environment_id=?4 AND l.thread_id=?5
+JOIN channel_messages m ON m.message_id=c.message_id AND m.person_id=?
+WHERE t.bot_id=? AND c.scope_key=? AND r.environment_id=? AND r.thread_id=?
 )SQL",
                        {message_.admittedActor.id, bot_, channelScope_, target.environmentId, target.threadId})
                 .next();
@@ -508,22 +505,13 @@ JOIN json_each(?3) target ON target.value=entry.value
         std::erase_if(batch, [&](const SessionTarget& target) { return emitted.contains({target.environmentId, target.threadId}); });
     }
 
-    // A Session this Bot launched through a linked gateway is read through that gateway.
-    SessionTarget launchRoute(SessionTarget target) const {
-        auto row = store_.database.query(
-            "SELECT gateway_environment_id FROM session_launches WHERE bot_id=? AND environment_id=? AND thread_id=?",
-            {bot_, target.environmentId, target.threadId});
-        if (target.gatewayEnvironmentId.empty() && row.next()) target.gatewayEnvironmentId = row.string(0);
-        return target;
-    }
-
     std::optional<Reference> resolve(std::string_view ref, RefKind kind) const {
         if (ref.empty()) return {};
         std::lock_guard lock(store_.database.mutex);
         auto row = store_.database.query("SELECT environment,thread,payload FROM session_read_refs WHERE ref=? AND bot=? AND kind=?",
                                          {ref, bot_, static_cast<int>(kind)});
         if (!row.next()) return {};
-        return Reference{launchRoute({row.string(0), row.string(1)}), row.json(2)};
+        return Reference{{row.string(0), row.string(1)}, row.json(2)};
     }
 
     std::optional<Json> scoped(const Json& args, const char* key, RefKind kind, const SessionTarget& target) const {
@@ -537,8 +525,7 @@ JOIN json_each(?3) target ON target.value=entry.value
         if (!ref.empty()) return resolve(ref, RefKind::session);
         SessionTarget target{argument(args, "environmentId", 256), argument(args, "threadId", 256)};
         if (target.environmentId.empty() || target.threadId.empty()) return {};
-        std::lock_guard lock(store_.database.mutex);
-        return Reference{launchRoute(std::move(target)), connectedScope};
+        return Reference{std::move(target), connectedScope};
     }
 
     std::optional<Reference> authorizedTarget(const Json& args) const {
@@ -720,33 +707,14 @@ bool SessionReadStorage::connectedSessionAccess(const conversation::Message& mes
     std::lock_guard lock(database.mutex);
     Policy policy = permissions;
     if (!policy.allows(message.bot, Action::environment_inspect, target.environmentId)) return false;
-    // A Session this Bot launched with start_session from the same origin, or from none, is the Bot's own work.
-    const auto origin = message.routing.find("sessionOrigin");
-    auto launch = database.query(R"SQL(
-SELECT coalesce(nullif(l.gateway_environment_id,''),l.environment_id) FROM session_launches l JOIN messages m ON m.id=l.message_id
-JOIN t3_connected_environments c ON c.environment_id=coalesce(nullif(l.gateway_environment_id,''),l.environment_id)
-WHERE l.bot_id=? AND l.environment_id=? AND l.thread_id=?
-  AND coalesce(json_extract(m.routing,'$.sessionOrigin.environmentId'),'')=?
-  AND coalesce(json_extract(m.routing,'$.sessionOrigin.threadId'),'')=?
-  AND (?='' OR EXISTS (SELECT 1 FROM channel_messages c WHERE c.message_id=l.message_id AND c.scope_key=? AND c.person_id=?)) LIMIT 1
-)SQL",
-                                     {message.bot, target.environmentId, target.threadId,
-                                      origin == message.routing.end() ? "" : field(*origin, "environmentId"),
-                                      origin == message.routing.end() ? "" : field(*origin, "threadId"), message.channelScope,
-                                      message.channelScope, message.admittedActor.id});
-    const bool launched = launch.next();
-    const auto connectionEnvironment = launched ? launch.string(0)
-                                       : target.gatewayEnvironmentId.empty() ? target.environmentId
-                                                                             : target.gatewayEnvironmentId;
-    if (launched && origin == message.routing.end()) return true;
-    if (origin != message.routing.end()) {
+    if (const auto origin = message.routing.find("sessionOrigin"); origin != message.routing.end()) {
         const SessionTarget parent{origin->at("environmentId"), origin->at("threadId")};
         const auto authorized = [&] {
             const auto actor = conversationMessages.actor(message);
-            return sessionParticipations.activeOrigin(message.bot, actor.id, parent, connectionEnvironment, message.id) &&
+            return sessionParticipations.activeOrigin(message.bot, actor.id, parent, target.environmentId, message.id) &&
                    policy.allows(actor, Action::bot_decide, message.bot);
         };
-        if (target == parent || launched) return authorized();
+        if (target == parent) return authorized();
         if (database
                 .query(R"SQL(
 SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id
@@ -757,6 +725,7 @@ WHERE t.bot_id=? AND r.environment_id=? AND r.thread_id=?
                 .next())
             return authorized();
     }
+    const auto connectionEnvironment = target.gatewayEnvironmentId.empty() ? target.environmentId : target.gatewayEnvironmentId;
     return connectedSessionEnvironments(message).contains(connectionEnvironment);
 }
 

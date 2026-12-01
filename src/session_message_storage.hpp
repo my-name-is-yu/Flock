@@ -27,7 +27,6 @@ class SessionParticipationRecords;
 class SessionReadStorage;
 class T3;
 class AttachmentStorage;
-class TaskRouting;
 enum class CallOutcome;
 struct ConversationCallContext;
 struct Decision;
@@ -42,12 +41,11 @@ public:
                           const Policy& permissions, const std::filesystem::path& path, JournalStorage& journalStorage,
                           TaskSends& taskSends, PolicyApprovals& policyApprovals, SecretStorage& secretStorage,
                           SessionParticipationRecords& sessionParticipations, SessionReadStorage& sessionReadStorage,
-                          SessionSendReceipts& receipts, AttachmentStorage& attachments, TaskRouting& taskRouting)
+                          SessionSendReceipts& receipts, AttachmentStorage& attachments)
         : database(database), botLifecycle(botLifecycle), conversationTurns(conversationTurns), conversationMessages(conversationMessages),
           turnResults(turnResults), gitStorage(gitStorage), permissions(permissions), path(path), journalStorage(journalStorage),
           taskSends(taskSends), policyApprovals(policyApprovals), secretStorage(secretStorage),
-          sessionParticipations(sessionParticipations), sessionReadStorage(sessionReadStorage), receipts(receipts), attachments(attachments),
-          taskRouting(taskRouting) {}
+          sessionParticipations(sessionParticipations), sessionReadStorage(sessionReadStorage), receipts(receipts), attachments(attachments) {}
 
     void reconcilePausedSessionSends(T3&, std::stop_token);
     CallOutcome sendSessionMessage(const conversation::Message&, int step, const Decision&, std::string_view key,
@@ -77,6 +75,5 @@ private:
     SessionReadStorage& sessionReadStorage;
     SessionSendReceipts& receipts;
     AttachmentStorage& attachments;
-    TaskRouting& taskRouting;
 };
 }
