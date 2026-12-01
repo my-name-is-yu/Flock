@@ -1463,6 +1463,49 @@ void sessionWakeKeepsEarlierQuietSends() {
           "a Session wake lost an earlier send to the same Session: " + history);
 }
 
+void startSessionLaunchesAndWakesWithoutTask() {
+    Fixture f;
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    f.t3.sessionWakeReason = "finished";
+    Json started, followed;
+    f.script("Start the release check",
+             {[](const ModelInput&) {
+                  return Decision{"start_session", {{"text", "Check the release notes"}, {"workspace", {{"type", "root"}}}}, "Start work"};
+              },
+              [&](const ModelInput& input) {
+                  started = input.event.at("turn").at(0).at("result");
+                  return Decision{"reply", {{"text", "Started."}}, "Report the start"};
+              }});
+    f.receive("start-session", "Start the release check");
+    check(started.value("ok", false) && f.t3.sent.size() == 1 && f.t3.sent.back().tool == CommandTool::delegate &&
+              f.t3.sent.back().instruction.find("Check the release notes") != std::string::npos &&
+              f.t3.sent.back().config.at("session").at("workspaceStrategy").at("type") == "root" &&
+              started.value("threadId", "") == "session-1",
+          "start_session did not launch one new Session: " + started.dump());
+    check(TaskList(*f.store).tasks("alpha", 0, 10).empty(), "start_session created a task");
+    f.tick(4);
+    const auto wake = std::ranges::find_if(f.model.turnInputs, [](const ModelInput& input) { return input.event.contains("sessionWake"); });
+    check(wake != f.model.turnInputs.end() && wake->event.at("sessionWake").at("threadId") == "session-1" &&
+              !wake->event.at("sessionWake").contains("taskId"),
+          "the new Session's end did not wake the Bot as a Session");
+    const auto environment = started.at("environmentId").get<std::string>();
+    f.t3.sessions[{environment, "session-1"}] = {"Release check", "Project", "project", "completed", "2026-11-25T00:00:00Z",
+                                                 "2026-11-25T00:00:00Z", {}, false};
+    f.script("Ask for a summary",
+             {[environment](const ModelInput&) {
+                  return Decision{"message_session",
+                                  {{"environmentId", environment}, {"threadId", "session-1"}, {"text", "Summarize it"}},
+                                  "Follow up"};
+              },
+              [&](const ModelInput& input) {
+                  followed = input.event.at("turn").at(0).at("result");
+                  return Decision{"reply", {{"text", "Asked."}}, "Report the send"};
+              }});
+    f.receive("follow-session", "Ask for a summary");
+    check(followed.value("ok", false) && f.t3.sent.size() == 2 && f.t3.sent.back().tool == CommandTool::message_session,
+          "the Bot could not continue the Session it started: " + followed.dump());
+}
+
 void usageReportSeparatesRequestsAndMarksMissingUsage() {
     Fixture f;
     f.script("First request", {say("First.")});
@@ -2255,6 +2298,7 @@ int main() {
         {"ordinarySessionApprovalKeepsItsPayload", [] { ordinarySessionApprovalKeepsItsPayload(); }},
         {"informationOnlySessionMessageSkipsTheEndWake", [] { informationOnlySessionMessageSkipsTheEndWake(); }},
         {"sessionWakeKeepsEarlierQuietSends", [] { sessionWakeKeepsEarlierQuietSends(); }},
+        {"startSessionLaunchesAndWakesWithoutTask", [] { startSessionLaunchesAndWakesWithoutTask(); }},
         {"usageReportSeparatesRequestsAndMarksMissingUsage", [] { usageReportSeparatesRequestsAndMarksMissingUsage(); }},
         {"usageReportKeepsRequestsWithAnExpectedWakeRunning", [] { usageReportKeepsRequestsWithAnExpectedWakeRunning(); }},
         {"turnsKeepOneToolCatalog", [] { turnsKeepOneToolCatalog(); }},

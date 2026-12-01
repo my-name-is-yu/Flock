@@ -158,6 +158,23 @@ Json toolSchema(const std::string& name, const ModelInput&) {
         description = "Cancel an open task and stop all of its Sessions' work.";
         integer("taskId", "The task to cancel.", true);
         text("reason", "Optional. Why the task stops, for the task history.", false);
+    } else if (name == "start_session") {
+        description = "Start a new T3 Session for work and wake this Bot once when its work ends or needs a person. "
+                      "The result gives the new Session's environmentId and threadId; continue it with message_session. "
+                      "You decide from its report whether the work is done.";
+        text("text", "Everything the Session needs to do the work: the outcome, constraints, and how to tell it is done.");
+        text("environment", "A name or environmentId from task.environments. Omit to use the default.", false);
+        text("projectId", "The exact projectId from the selected environment's projects. Omit to use the saved project.", false);
+        fields["sessionModel"] = {
+            {"type", "object"},
+            {"properties",
+             {{"model", textParameter("Session model ID")}, {"providerInstanceId", textParameter("T3 provider instance ID")}}},
+            {"required", {"model", "providerInstanceId"}},
+            {"additionalProperties", false},
+            {"description", "Model and provider instance ID for the new Session. Omit to use this Bot's Session setting."}};
+        fields["wakeOnFinish"] = {{"type", "boolean"},
+                                  {"description", "Set false when nothing you do next depends on how its work ends. "
+                                                  "You are still woken if the Session asks a question."}};
     } else if (name == "message_session") {
         description = "Queue a message in a T3 Session and wake this Bot once when its work ends or needs a person. "
                       "The delivery result says whether T3 started or queued it.";
@@ -413,7 +430,7 @@ Json toolSchema(const std::string& name, const ModelInput&) {
     } else {
         throw ModelError("Unknown Flock decision tool: " + name, false);
     }
-    if (name == "start_task" || name == "send_to_task") {
+    if (name == "start_task" || name == "send_to_task" || name == "start_session") {
         fields["workspace"] = {
             {"type", "object"},
             {"properties",

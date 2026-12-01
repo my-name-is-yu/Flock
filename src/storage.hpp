@@ -104,7 +104,8 @@ struct Store::Impl {
                                                 sessionParticipations,
                                                 sessionReadStorage,
                                                 sessionSendReceipts,
-                                                attachments};
+                                                attachments,
+                                                taskRouting};
     ModelCalls modelCalls{database, botLifecycle, permissions, secretStorage};
     TaskSends taskSends{database,           botLifecycle,       conversationTurns, conversationMessages, turnResults,
                         permissions,        path,               policyApprovals,   secretStorage,        sessionParticipations,
