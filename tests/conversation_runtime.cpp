@@ -1517,8 +1517,13 @@ void scheduledStartSessionCarriesContextAndWakes() {
     f.script("Check the release", {[](const ModelInput&) { return Decision{"start_session", {{"text", "Check the release notes"}}, {}}; },
                                    [](const ModelInput&) { return Decision{"no_reply", Json::object(), {}}; }});
     bool woke = false;
+    Json followed;
     f.model.onWake = [&](const ModelInput& input) -> Decision {
-        woke = woke || input.event.at("turn").empty();
+        if (input.event.at("turn").empty()) {
+            woke = true;
+            return {"message_session", {{"environmentId", "desktop"}, {"threadId", "session-1"}, {"text", "Also check the changelog"}}, {}};
+        }
+        followed = input.event.at("turn").back().at("result");
         return {"no_reply", Json::object(), {}};
     };
     Automations(*f.store).fireDueAutomations(f.now);
@@ -1528,8 +1533,11 @@ void scheduledStartSessionCarriesContextAndWakes() {
     check(prompt.find("Use the benchmark database.") != prompt.npos && prompt.find("Use the signing process.") != prompt.npos &&
               prompt.find("Check the release notes") != prompt.npos,
           "the new Session's first prompt lacked the Bot's standing context: " + prompt);
+    f.t3.sessions[{"desktop", "session-1"}] = {"Release check", "Project", "project", "completed", "2026-11-25T00:00:00Z",
+                                               "2026-11-25T00:00:00Z", {}, false};
     f.tick(4);
     check(woke, "a Session launched by a schedule did not wake the Bot when it finished");
+    check(followed.value("ok", false), "the scheduled Bot could not continue the Session it launched: " + followed.dump());
 }
 
 void lostStartSessionIsRecovered() {
@@ -1553,6 +1561,41 @@ void lostStartSessionIsRecovered() {
     f.now += 10;
     f.advanceUntil([&] { return woke; }, "the uncertain launch was not recovered and watched");
     check(f.t3.sent.size() == 1 && f.t3.interruptedRuns.empty(), "recovering the launch sent it again or stopped its Run");
+}
+
+void lostQuietStartSessionKeepsItsWakePreference() {
+    Fixture f;
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    f.t3.loseNextSend = true;
+    f.script("Start quietly", {[](const ModelInput&) {
+                                   return Decision{"start_session", {{"text", "Rebuild the cache"}, {"wakeOnFinish", false}}, {}};
+                               },
+                               [](const ModelInput&) { return Decision{"reply", {{"text", "Started."}}, {}}; }});
+    f.receive("quiet-session", "Start quietly");
+    bool woke = false;
+    f.model.onWake = [&](const ModelInput&) -> Decision {
+        woke = true;
+        return {"no_reply", Json::object(), {}};
+    };
+    f.now += 10;
+    f.advanceUntil([&] { return !f.t3.sessionWakeCalls.empty(); }, "the recovered quiet launch was not watched");
+    f.tick(3);
+    check(!woke, "a recovered launch woke the Bot although it asked not to be woken when the work ends");
+}
+
+void invalidStartSessionSettingsReturnToTheBot() {
+    Fixture f;
+    Json result;
+    f.script("Start in a worktree",
+             {[](const ModelInput&) {
+                  return Decision{"start_session", {{"text", "Try it"}, {"workspace", {{"type", "worktree"}}}}, {}};
+              },
+              [&](const ModelInput& input) {
+                  result = input.event.at("turn").at(0).at("result");
+                  return Decision{"reply", {{"text", "Fixing it."}}, {}};
+              }});
+    f.receive("bad-workspace", "Start in a worktree");
+    check(result.value("ok", true) == false && f.t3.sent.empty(), "invalid launch settings did not come back as a tool failure: " + result.dump());
 }
 
 void usageReportSeparatesRequestsAndMarksMissingUsage() {
@@ -2350,6 +2393,8 @@ int main() {
         {"startSessionLaunchesAndWakesWithoutTask", [] { startSessionLaunchesAndWakesWithoutTask(); }},
         {"scheduledStartSessionCarriesContextAndWakes", [] { scheduledStartSessionCarriesContextAndWakes(); }},
         {"lostStartSessionIsRecovered", [] { lostStartSessionIsRecovered(); }},
+        {"invalidStartSessionSettingsReturnToTheBot", [] { invalidStartSessionSettingsReturnToTheBot(); }},
+        {"lostQuietStartSessionKeepsItsWakePreference", [] { lostQuietStartSessionKeepsItsWakePreference(); }},
         {"usageReportSeparatesRequestsAndMarksMissingUsage", [] { usageReportSeparatesRequestsAndMarksMissingUsage(); }},
         {"usageReportKeepsRequestsWithAnExpectedWakeRunning", [] { usageReportKeepsRequestsWithAnExpectedWakeRunning(); }},
         {"turnsKeepOneToolCatalog", [] { turnsKeepOneToolCatalog(); }},

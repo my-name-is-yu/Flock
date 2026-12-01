@@ -646,6 +646,29 @@ UPDATE session_message_sends SET interrupt_at=coalesce(interrupt_at,?3) WHERE ro
 )SQL")
                       .c_str(),
                   {id, cutoff, policyApprovals.now()});
+    // Sessions the Bot launched from the ended Session stop with it, as a task started there would.
+    database.exec((stopCascade + R"SQL(
+UPDATE session_message_waits SET interrupt_at=coalesce(interrupt_at,?3) WHERE launched=1 AND run_finished=0 AND rowid IN (
+ SELECT w.rowid FROM stopping s JOIN session_participations p ON p.id=s.id
+ JOIN session_message_waits w ON w.bot=p.bot_id
+ JOIN messages m ON m.id=w.message_id
+ WHERE json_extract(m.routing,'$.sessionOrigin.environmentId')=p.environment_id
+   AND json_extract(m.routing,'$.sessionOrigin.threadId')=p.thread_id AND m.person_id=p.person_id
+)
+)SQL")
+                      .c_str(),
+                  {id, cutoff, policyApprovals.now()});
+    stop.stoppedChildSessions += sqlite3_changes(database.db);
+    database.exec((stopCascade + R"SQL(
+UPDATE session_message_sends SET interrupt_at=coalesce(interrupt_at,?3) WHERE tool='delegate' AND rowid IN (
+ SELECT x.rowid FROM stopping s JOIN session_participations p ON p.id=s.id
+ JOIN session_message_sends x JOIN messages m ON m.id=x.message_id AND m.bot_id=p.bot_id
+ WHERE json_extract(m.routing,'$.sessionOrigin.environmentId')=p.environment_id
+   AND json_extract(m.routing,'$.sessionOrigin.threadId')=p.thread_id AND m.person_id=p.person_id
+)
+)SQL")
+                      .c_str(),
+                  {id, cutoff, policyApprovals.now()});
     database.exec((stopCascade + R"SQL(
 UPDATE session_message_waits SET notified=1 WHERE notified=0 AND rowid IN (
  SELECT w.rowid FROM stopping s JOIN session_participations p ON p.id=s.id

@@ -308,6 +308,8 @@ CREATE TABLE session_message_sends(
   instruction TEXT NOT NULL, interrupt_at INTEGER, step INTEGER,
   tool TEXT NOT NULL DEFAULT 'message_session', project TEXT NOT NULL DEFAULT '',
   task_session_id INTEGER REFERENCES task_sessions(id),
+  -- False when a start_session launch asked not to be woken when its work ends.
+  wake_on_end INTEGER NOT NULL DEFAULT 1 CHECK(wake_on_end IN (0,1)),
   -- An answer's Run, link, question ID and values, so an uncertain answer can be reconciled.
   answer TEXT,
   -- When an uncertain send of an open task is next checked with T3.

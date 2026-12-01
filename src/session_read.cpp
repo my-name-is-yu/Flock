@@ -707,14 +707,28 @@ bool SessionReadStorage::connectedSessionAccess(const conversation::Message& mes
     std::lock_guard lock(database.mutex);
     Policy policy = permissions;
     if (!policy.allows(message.bot, Action::environment_inspect, target.environmentId)) return false;
-    if (const auto origin = message.routing.find("sessionOrigin"); origin != message.routing.end()) {
+    // A Session this Bot launched with start_session from the same origin, or from none, is the Bot's own work.
+    const auto origin = message.routing.find("sessionOrigin");
+    const bool launched = database
+                              .query(R"SQL(
+SELECT 1 FROM session_message_waits w JOIN messages m ON m.id=w.message_id
+WHERE w.bot=? AND w.environment=? AND w.thread=? AND w.launched=1
+  AND coalesce(json_extract(m.routing,'$.sessionOrigin.environmentId'),'')=?
+  AND coalesce(json_extract(m.routing,'$.sessionOrigin.threadId'),'')=? LIMIT 1
+)SQL",
+                                     {message.bot, target.environmentId, target.threadId,
+                                      origin == message.routing.end() ? "" : field(*origin, "environmentId"),
+                                      origin == message.routing.end() ? "" : field(*origin, "threadId")})
+                              .next();
+    if (launched && origin == message.routing.end()) return true;
+    if (origin != message.routing.end()) {
         const SessionTarget parent{origin->at("environmentId"), origin->at("threadId")};
         const auto authorized = [&] {
             const auto actor = conversationMessages.actor(message);
             return sessionParticipations.activeOrigin(message.bot, actor.id, parent, target.environmentId, message.id) &&
                    policy.allows(actor, Action::bot_decide, message.bot);
         };
-        if (target == parent) return authorized();
+        if (target == parent || launched) return authorized();
         if (database
                 .query(R"SQL(
 SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id

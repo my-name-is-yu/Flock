@@ -155,7 +155,7 @@ void SessionMessageStorage::reconcilePausedSessionSends(T3& t3, std::stop_token 
         Id message;
         Command command;
         TaskSendRecord task;
-        bool stopping;
+        bool stopping, wakeOnEnd;
     };
     std::vector<Pending> pending;
     {
@@ -163,7 +163,7 @@ void SessionMessageStorage::reconcilePausedSessionSends(T3& t3, std::stop_token 
         auto rows = database.query(R"SQL(
 SELECT s.message_id,m.bot_id,s.environment,s.thread,s.gateway_environment,s.action,s.instruction,
        coalesce(json_array_length(step.effect,'$.attachments'),0),s.tool,s.project,coalesce(s.task_session_id,0),
-       coalesce(ts.task_id,0),coalesce(s.step,-1),m.routing,coalesce(s.answer,''),s.interrupt_at IS NOT NULL
+       coalesce(ts.task_id,0),coalesce(s.step,-1),m.routing,coalesce(s.answer,''),s.interrupt_at IS NOT NULL,s.wake_on_end
 FROM session_message_sends s JOIN messages m ON m.id=s.message_id
 LEFT JOIN conversation_steps step ON step.message_id=s.message_id AND step.step=s.step
 LEFT JOIN task_sessions ts ON ts.id=s.task_session_id
@@ -192,10 +192,10 @@ WHERE s.interrupt_at<=?1 OR (s.interrupt_at IS NULL AND s.retry_at<=?1) ORDER BY
             }
             TaskSendRecord task{command.actionId, command.ownerBotId, rows.number(0), rows.number(11), rows.number(10),
                                 static_cast<int>(rows.number(12)), command.attachmentCount > 0};
-            pending.push_back({rows.number(0), std::move(command), std::move(task), rows.number(15) != 0});
+            pending.push_back({rows.number(0), std::move(command), std::move(task), rows.number(15) != 0, rows.number(16) != 0});
         }
     }
-    for (const auto& [message, command, task, stopping] : pending) {
+    for (const auto& [message, command, task, stopping, wakeOnEnd] : pending) {
         if (shutdown.stop_requested()) return;
         Delivery delivery;
         try {
@@ -232,6 +232,7 @@ WHERE s.interrupt_at<=?1 OR (s.interrupt_at IS NULL AND s.retry_at<=?1) ORDER BY
         SessionSendReceipt receipt{command.ownerBotId, target, {}, std::move(outcome), static_cast<int>(row.number(0)), command.actionId,
                                    launch};
         receipt.launched = launch;
+        receipt.wakeOnEnd = wakeOnEnd;
         receipts.persist(message, receipt, launch && !stopping ? std::nullopt : std::optional<Seconds>(now));
         transaction.commit();
     }
@@ -412,6 +413,11 @@ std::optional<CallOutcome> SessionMessageStorage::prepareSessionSend(SessionSend
         saveSessionSendStep(send, toolFailure(failure.what()));
         transaction.commit();
         return advance;
+    } catch (const Conflict& failure) {
+        // Invalid launch settings, such as a worktree without baseRef, go back to the Bot to correct.
+        saveSessionSendStep(send, toolFailure(failure.what()));
+        transaction.commit();
+        return advance;
     }
     transaction.commit();
     return std::nullopt;
@@ -521,11 +527,11 @@ ON CONFLICT(bot_id,environment_id,thread_id) DO NOTHING
     database.exec("UPDATE conversation_steps SET effect=? WHERE message_id=? AND step=? AND result IS NULL", {effect, id, send.step});
     database.exec(
         R"SQL(
-INSERT INTO session_message_sends(action,message_id,environment,thread,gateway_environment,instruction,step,tool,project)
-VALUES(?,?,?,?,?,?,?,?,?)
+INSERT INTO session_message_sends(action,message_id,environment,thread,gateway_environment,instruction,step,tool,project,wake_on_end)
+VALUES(?,?,?,?,?,?,?,?,?,?)
 )SQL",
         {send.command.actionId, id, target.environmentId, target.threadId, target.gatewayEnvironmentId, send.command.instruction,
-         send.step, commandToolName(send.command.tool), send.command.projectId});
+         send.step, commandToolName(send.command.tool), send.command.projectId, send.wakeOnEnd ? 1 : 0});
     transaction.commit();
     return std::nullopt;
 }
