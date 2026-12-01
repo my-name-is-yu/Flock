@@ -187,6 +187,10 @@ WHERE s.interrupt_at<=?1 OR (s.interrupt_at IS NULL AND s.retry_at<=?1) ORDER BY
             command.attachmentCount = rows.number(7);
             command.projectId = rows.string(9);
             command.config = rows.json(13).value("config", Json::object());
+            // T3 lists a child launched from a Session only with its origin, so reconciliation needs it to find the Run.
+            if (const auto routing = rows.json(13); command.tool == CommandTool::delegate && routing.contains("sessionOrigin"))
+                command.sessionOrigin = decodeSessionOrigin(routing.at("sessionOrigin"),
+                                                            {"messages", std::to_string(rows.number(0)), "routing.sessionOrigin"});
             if (const auto answer = rows.string(14); !answer.empty()) {
                 const auto saved = Json::parse(answer);
                 command.target.runId = saved.value("runId", "");
@@ -410,6 +414,10 @@ std::optional<CallOutcome> SessionMessageStorage::prepareSessionSend(SessionSend
     auto row = database.query("SELECT effect FROM conversation_steps WHERE message_id=? AND step=? AND result IS NULL", {id, send.step});
     if (!row.next()) return stop;
     if (!row.string(0).empty()) {
+        // A launch interrupted by a restart may have reached T3: Flock asks T3 until it knows, then watches its Run.
+        database.exec("UPDATE session_message_sends SET retry_at=? WHERE action=? AND tool='delegate' AND interrupt_at IS NULL "
+                      "AND retry_at IS NULL",
+                      {policyApprovals.now(), field(row.json(0), "requestId")});
         receipts.saveResult(message.bot, id, send.step,
                             {{"ok", false},
                              {"delivery", "unknown"},
@@ -641,8 +649,11 @@ void SessionMessageStorage::wakeSessionMessages(T3& t3, std::stop_token shutdown
                 return false;
             const auto message = conversationMessages.load(wait.message);
             // A Session the Bot launched is its own work, like a task's Run, even when no person's Session access covers it.
-            const bool access = wait.launched ? !permissions.forbidden(wait.bot, Action::environment_launch, wait.target.environmentId)
-                                              : sessionReadStorage.connectedSessionAccess(message, wait.target);
+            const bool access =
+                wait.launched ? !permissions.forbidden(wait.bot, Action::environment_launch, wait.target.environmentId) &&
+                                    t3EnvironmentConnected(database, wait.target.gatewayEnvironmentId.empty() ? wait.target.environmentId
+                                                                                                             : wait.target.gatewayEnvironmentId)
+                              : sessionReadStorage.connectedSessionAccess(message, wait.target);
             return !sessionParticipations.stopped(wait.bot, wait.target, wait.message) &&
                    (message.principalSource != conversation::PrincipalSource::session || sessionParticipations.activeOrigin(message)) &&
                    access;

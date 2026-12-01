@@ -728,11 +728,13 @@ SELECT 1 FROM session_launches l JOIN messages m ON m.id=l.message_id
 JOIN t3_connected_environments c ON c.environment_id=coalesce(nullif(l.gateway_environment_id,''),l.environment_id)
 WHERE l.bot_id=? AND l.environment_id=? AND l.thread_id=?
   AND coalesce(json_extract(m.routing,'$.sessionOrigin.environmentId'),'')=?
-  AND coalesce(json_extract(m.routing,'$.sessionOrigin.threadId'),'')=? LIMIT 1
+  AND coalesce(json_extract(m.routing,'$.sessionOrigin.threadId'),'')=?
+  AND (?='' OR EXISTS (SELECT 1 FROM channel_messages c WHERE c.message_id=l.message_id AND c.scope_key=? AND c.person_id=?)) LIMIT 1
 )SQL",
                                      {message.bot, target.environmentId, target.threadId,
                                       origin == message.routing.end() ? "" : field(*origin, "environmentId"),
-                                      origin == message.routing.end() ? "" : field(*origin, "threadId")})
+                                      origin == message.routing.end() ? "" : field(*origin, "threadId"), message.channelScope,
+                                      message.channelScope, message.admittedActor.id})
                               .next();
     if (launched && origin == message.routing.end()) return true;
     if (origin != message.routing.end()) {
