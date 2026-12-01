@@ -1642,6 +1642,41 @@ void linkedStartSessionContinuesThroughItsGateway() {
           "the follow-up to a launched linked Session lost its gateway: " + followed.dump());
 }
 
+void sessionOriginContinuesLinkedLaunch() {
+    Fixture f;
+    const auto token = T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    const auto connection = T3Connections(*f.store).authenticate(token);
+    f.t3.sessions[{"desktop", "origin"}] = {.title = "Plan Session", .projectId = "project"};
+    f.t3.linksByGateway["desktop"].links = {{{"cloud", "desktop"}, "Cloud", T3EnvironmentLink::Status::reachable}};
+    f.t3.projectsByEnvironment["cloud"] = {{"cloud-project", "Cloud fixture", {}}};
+    std::string environment;
+    f.script("Start on the cloud Mac", {[&](const ModelInput& input) {
+                                            for (const auto& choice : input.task.at("environments"))
+                                                if (choice.value("linked", false)) environment = choice.at("name");
+                                            return Decision{"start_session", {{"text", "Build it"}, {"environment", environment}}, {}};
+                                        },
+                                        [](const ModelInput&) { return Decision{"reply", {{"text", "Started."}}, {}}; }});
+    SessionParticipation(*f.store, f.t3).ask(*connection, {"alpha", "Start on the cloud Mac", "origin", "linked-origin-start"},
+                                             [&](auto, auto) { return f.routing(); });
+    f.runtime->runConversations();
+    check(f.t3.sent.size() == 1 && f.t3.sent.back().gatewayEnvironmentId == "desktop", "the Session-origin launch missed its gateway");
+    f.t3.sessions[{"cloud", "session-1"}] = {.title = "Build", .projectId = "cloud-project"};
+    Json followed;
+    f.script("Continue on the cloud Mac",
+             {[](const ModelInput&) {
+                  return Decision{"message_session", {{"environmentId", "cloud"}, {"threadId", "session-1"}, {"text", "Run the tests"}}, {}};
+              },
+              [&](const ModelInput& input) {
+                  followed = input.event.at("turn").at(0).at("result");
+                  return Decision{"reply", {{"text", "Sent."}}, {}};
+              }});
+    SessionParticipation(*f.store, f.t3).ask(*connection, {"alpha", "Continue on the cloud Mac", "origin", "linked-origin-follow"},
+                                             [&](auto, auto) { return f.routing(); });
+    f.runtime->runConversations();
+    check(followed.value("ok", false) && f.t3.sent.size() == 2 && f.t3.sent.back().gatewayEnvironmentId == "desktop",
+          "the origin could not continue its linked child: " + followed.dump());
+}
+
 void usageReportSeparatesRequestsAndMarksMissingUsage() {
     Fixture f;
     f.script("First request", {say("First.")});
@@ -2438,6 +2473,7 @@ int main() {
         {"scheduledStartSessionCarriesContextAndWakes", [] { scheduledStartSessionCarriesContextAndWakes(); }},
         {"lostStartSessionIsRecovered", [] { lostStartSessionIsRecovered(); }},
         {"linkedStartSessionContinuesThroughItsGateway", [] { linkedStartSessionContinuesThroughItsGateway(); }},
+        {"sessionOriginContinuesLinkedLaunch", [] { sessionOriginContinuesLinkedLaunch(); }},
         {"invalidStartSessionSettingsReturnToTheBot", [] { invalidStartSessionSettingsReturnToTheBot(); }},
         {"lostQuietStartSessionKeepsItsWakePreference", [] { lostQuietStartSessionKeepsItsWakePreference(); }},
         {"usageReportSeparatesRequestsAndMarksMissingUsage", [] { usageReportSeparatesRequestsAndMarksMissingUsage(); }},

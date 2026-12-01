@@ -722,9 +722,8 @@ bool SessionReadStorage::connectedSessionAccess(const conversation::Message& mes
     if (!policy.allows(message.bot, Action::environment_inspect, target.environmentId)) return false;
     // A Session this Bot launched with start_session from the same origin, or from none, is the Bot's own work.
     const auto origin = message.routing.find("sessionOrigin");
-    const bool launched = database
-                              .query(R"SQL(
-SELECT 1 FROM session_launches l JOIN messages m ON m.id=l.message_id
+    auto launch = database.query(R"SQL(
+SELECT coalesce(nullif(l.gateway_environment_id,''),l.environment_id) FROM session_launches l JOIN messages m ON m.id=l.message_id
 JOIN t3_connected_environments c ON c.environment_id=coalesce(nullif(l.gateway_environment_id,''),l.environment_id)
 WHERE l.bot_id=? AND l.environment_id=? AND l.thread_id=?
   AND coalesce(json_extract(m.routing,'$.sessionOrigin.environmentId'),'')=?
@@ -734,14 +733,17 @@ WHERE l.bot_id=? AND l.environment_id=? AND l.thread_id=?
                                      {message.bot, target.environmentId, target.threadId,
                                       origin == message.routing.end() ? "" : field(*origin, "environmentId"),
                                       origin == message.routing.end() ? "" : field(*origin, "threadId"), message.channelScope,
-                                      message.channelScope, message.admittedActor.id})
-                              .next();
+                                      message.channelScope, message.admittedActor.id});
+    const bool launched = launch.next();
+    const auto connectionEnvironment = launched ? launch.string(0)
+                                       : target.gatewayEnvironmentId.empty() ? target.environmentId
+                                                                             : target.gatewayEnvironmentId;
     if (launched && origin == message.routing.end()) return true;
     if (origin != message.routing.end()) {
         const SessionTarget parent{origin->at("environmentId"), origin->at("threadId")};
         const auto authorized = [&] {
             const auto actor = conversationMessages.actor(message);
-            return sessionParticipations.activeOrigin(message.bot, actor.id, parent, target.environmentId, message.id) &&
+            return sessionParticipations.activeOrigin(message.bot, actor.id, parent, connectionEnvironment, message.id) &&
                    policy.allows(actor, Action::bot_decide, message.bot);
         };
         if (target == parent || launched) return authorized();
@@ -755,7 +757,6 @@ WHERE t.bot_id=? AND r.environment_id=? AND r.thread_id=?
                 .next())
             return authorized();
     }
-    const auto connectionEnvironment = target.gatewayEnvironmentId.empty() ? target.environmentId : target.gatewayEnvironmentId;
     return connectedSessionEnvironments(message).contains(connectionEnvironment);
 }
 
