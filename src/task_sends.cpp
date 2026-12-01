@@ -154,7 +154,7 @@ struct TaskSends::Send {
     std::optional<WorkSession> selectedSession;
     TaskDestinations linked;
 
-    bool starts() const { return decision.tool == "start_session"; }
+    bool starts() const { return decision.tool == "start_session" || decision.tool == "start_task"; }
     bool answers() const { return decision.tool == "answer_session_question"; }
 };
 

@@ -98,7 +98,8 @@ CallOutcome TurnRunner::executeConversationStep(const Message& message, int step
     if (offered || effectType == "object") {
         if (tool == "message_session" || tool == "fix_pull_request")
             return sessionMessageStorage.sendSessionMessage(message, step, decision, key, ctx);
-        if (tool == "start_session" || tool == "send_to_task" || tool == "answer_session_question")
+        // start_task is the old name of start_session; a step saved under it before an upgrade still resumes.
+        if (tool == "start_session" || tool == "start_task" || tool == "send_to_task" || tool == "answer_session_question")
             return taskSends.send(message, step, decision, key, ctx);
     }
 
