@@ -507,7 +507,7 @@ void externalTools(Fixture& f) {
 
 void webFetchCanPrecedeTaskStart(Fixture& f) {
     const auto fetch = call("web_fetch", {{"url", "https://example.com/evidence"}});
-    const auto start = call("start_task", {{"request", "Check the example.com API client"}});
+    const auto start = call("start_session", {{"request", "Check the example.com API client"}});
     const auto taskCount = TaskList(*f.store).tasks("alpha").size();
     std::string instructions;
     f.model.inspectRequest = [&](const Json& request) { instructions = request.at("instructions"); };

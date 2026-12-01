@@ -154,7 +154,7 @@ struct Fixture {
         require(bot.result.is_object() && bot.result.value("ok", false), tool + " failed: " + bot.result.dump());
         return bot.result;
     }
-    Id start(std::string request) { return call("start_task", {{"request", std::move(request)}}).at("taskId"); }
+    Id start(std::string request) { return call("start_session", {{"request", std::move(request)}}).at("taskId"); }
     void cancel(Id task) { call("cancel_task", {{"taskId", task}, {"reason", "Not needed"}}); }
     void ticks(int count) {
         for (int i = 0; i < count; ++i) runtime->tick();
@@ -167,13 +167,13 @@ void taskLaunchHonorsNeverAndProtectedText() {
     SecretRequests secretRequests{*f.store};
     const Person owner{"owner", true};
     policyRules.changeNeverRule(owner, Action::environment_launch, "env", true);
-    f.turn("Start the notes", "start_task", {{"request", "Collect the release notes"}});
+    f.turn("Start the notes", "start_session", {{"request", "Collect the release notes"}});
     require(f.bot.result.at("ok") == false && f.t3.commands.empty() && TaskList(*f.store).tasks("bot").empty(),
             "denied task launch reached T3 or saved a task");
     policyRules.changeNeverRule(owner, Action::environment_launch, "env", false);
     const std::string secret = "credential-registered-before-launch";
     secretRequests.submitSecret(owner, "bot", secretRequests.requestSecret("bot", {"release-credential"}), secret);
-    f.turn("Start the notes", "start_task", {{"request", "Collect the release notes " + secret}});
+    f.turn("Start the notes", "start_session", {{"request", "Collect the release notes " + secret}});
     require(f.bot.result.at("ok") == false && f.t3.commands.empty(), "protected text reached a Session prompt");
     const auto task = f.start("Collect the release notes");
     require(f.t3.commands.size() == 1 && f.t3.commands[0].instruction.find("Collect the release notes") != std::string::npos &&
@@ -297,7 +297,7 @@ void freshSessionIncludesTheReferencedResult() {
     require(report != history.end() && Tasks(*f.store).task(sourceTask).state == TaskState::completed,
             "fixture did not save the source report or close its task");
     const Id task =
-        f.call("start_task",
+        f.call("start_session",
                {{"request", "Implement the chosen option"}, {"doneWhen", "Tests pass"}, {"sourceResultMessageId", report->at("id")}})
             .at("taskId");
     require(f.t3.commands.size() == 2 && f.t3.commands.back().instruction.find("Option B must preserve the retry window") != std::string::npos,
@@ -317,7 +317,7 @@ void taskRequestKeepsEmbeddedNul() {
     Fixture f;
     std::string request(1, '\0');
     request += "Compare the bytes after the marker";
-    const Id id = f.call("start_task", {{"request", request}, {"doneWhen", request}}).at("taskId");
+    const Id id = f.call("start_session", {{"request", request}, {"doneWhen", request}}).at("taskId");
     const auto task = taskJson(Tasks(*f.store).task(id));
     require(task["request"] == request && task["doneWhen"] == request, "task request changed when it was saved");
     require(f.t3.commands.size() == 1 &&
@@ -481,9 +481,9 @@ void compactConversationAcrossRestart() {
 
 void wakeHistoryStaysOnItsTask() {
     Fixture f;
-    const Id first = f.turn("Please compare option A", "start_task", {{"request", "Compare option A"}});
+    const Id first = f.turn("Please compare option A", "start_session", {{"request", "Compare option A"}});
     const Id taskA = f.bot.result.at("taskId");
-    f.turn("Please compare option B", "start_task", {{"request", "Compare option B"}});
+    f.turn("Please compare option B", "start_session", {{"request", "Compare option B"}});
     require(first > 0 && f.t3.commands.size() == 2, "fixture did not start both tasks");
     f.t3.finish("run-2", "Report B says no");
     f.ticks(3);

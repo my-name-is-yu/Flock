@@ -221,7 +221,7 @@ void retryAcrossConnections() {
     execution.model.conversation = [&](const ModelInput& input) {
         check(input.event.at("text") == "Write a release note", "Restart lost the pending message");
         ++calls;
-        if (turn(input).empty()) return Decision{"start_task", {{"request", "Write a release note"}}, "Start it"};
+        if (turn(input).empty()) return Decision{"start_session", {{"request", "Write a release note"}}, "Start it"};
         return say("I queued your request.");
     };
     execution.runtime.runConversations();
@@ -327,7 +327,7 @@ void savedDecisionIsAppliedWithoutAnotherModelCall() {
     const auto message = receive(store, "saved-decision", "Write a release note");
     const auto id = std::to_string(message);
     fixture.sql("INSERT INTO conversation_steps(message_id,step,decision) VALUES(" + id +
-                ",1,'[{\"tool\":\"start_task\",\"args\":{\"request\":\"Write a release note\"}}]')");
+                ",1,'[{\"tool\":\"start_session\",\"args\":{\"request\":\"Write a release note\"}}]')");
     RuntimeFixture execution(store);
     unsigned calls = 0;
     execution.model.conversation = [&](const ModelInput& input) {
@@ -390,7 +390,7 @@ void protectedArgumentKeyCannotReachTaskIntake() {
     execution.model.conversation = [&](const ModelInput& input) -> Decision {
         observed = turn(input);
         if (!observed.empty()) return say("The blocked content was " + marker);
-        return {"start_task", {{"request", "Prepare release notes"}, {marker, "Extra"}}, "Candidate"};
+        return {"start_session", {{"request", "Prepare release notes"}, {marker, "Extra"}}, "Candidate"};
     };
     const auto message = receive(store, "protected-key", "Prepare release notes.");
     execution.runtime.runConversations();
@@ -501,7 +501,7 @@ void transientFailureResumesAfterTheLastFinishedStep() {
         execution.model.conversation = [&](const ModelInput& input) -> Decision {
             ++calls[turn(input).size()];
             if (input.event.at("text") == "Hello beta") return say("Hello.");
-            if (turn(input).empty()) return {"start_task", {{"request", "Write a release note"}}, "Start it"};
+            if (turn(input).empty()) return {"start_session", {{"request", "Write a release note"}}, "Start it"};
             throw ModelError("The connection dropped", true);
         };
         message = receive(store, "transient", "Write a release note");
@@ -607,7 +607,7 @@ void invalidModelOutputEndsTheTurn() {
     RuntimeFixture execution(store);
     const auto message = receive(store, "invalid", "Write a release note");
     execution.model.conversation = [&](const ModelInput& input) -> Decision {
-        if (turn(input).empty()) return {"start_task", {{"request", "Write a release note"}}, "Start the requested task"};
+        if (turn(input).empty()) return {"start_session", {{"request", "Write a release note"}}, "Start the requested task"};
         throw ModelError("Unexpected batch", false, {{"output_tokens", 42}}, ModelErrorCode::invalid_tool_count);
     };
     execution.runtime.runConversations();
@@ -622,7 +622,7 @@ void shutdownLeavesAnUnsentRunReadyForRestart() {
     Fixture fixture;
     Store store(fixture.database());
     const auto start = [](const ModelInput& input) -> Decision {
-        if (turn(input).empty()) return {"start_task", {{"request", "Wait for T3"}}, "Start the work"};
+        if (turn(input).empty()) return {"start_session", {{"request", "Wait for T3"}}, "Start the work"};
         return say("Started.");
     };
     {
@@ -676,7 +676,7 @@ void modelFailureReportsWhatWasAlreadyDone() {
     Store store(fixture.database());
     RuntimeFixture execution(store);
     execution.model.conversation = [&](const ModelInput& input) -> Decision {
-        if (turn(input).empty()) return {"start_task", {{"request", "Write a release note"}}, "Start it"};
+        if (turn(input).empty()) return {"start_session", {{"request", "Write a release note"}}, "Start it"};
         throw ModelError("The response was malformed", false);
     };
     const auto message = receive(store, "failure", "Write a release note and a changelog");
@@ -714,7 +714,7 @@ void toolErrorsReturnToTheModel() {
     const auto before = taskJson(Tasks(store).task(mine));
     const auto foreignBefore = taskJson(Tasks(store).task(foreign));
     const std::vector<Decision> steps{
-        {"start_task", {{"request", "Run it"}, {"environment", "mars"}}, "Unknown environment"},
+        {"start_session", {{"request", "Run it"}, {"environment", "mars"}}, "Unknown environment"},
         {"send_to_task", {{"taskId", mine}}, "Missing fields"},
         {"send_to_task", {{"taskId", foreign}, {"instruction", "Hi"}}, "Another Bot's task"},
         {"send_to_task", {{"taskId", 999999}, {"instruction", "Hi"}}, "Missing task"},

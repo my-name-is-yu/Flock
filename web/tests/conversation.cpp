@@ -133,7 +133,7 @@ struct FixedModel : Model {
         }
         const auto text = event.at("text").get<std::string>();
         if (text.starts_with("start: ")) {
-            if (steps.empty()) return {"start_task", {{"request", text.substr(7)}}, "Start the requested work"};
+            if (steps.empty()) return {"start_session", {{"request", text.substr(7)}}, "Start the requested work"};
             return reply("始めました。");
         }
         if (text == "2案目を詳しく" || text == "2案目を要約して" || text == compoundExplanation) {
@@ -169,7 +169,7 @@ struct FixedModel : Model {
         }
         if (text == "backup-env") {
             if (steps.empty())
-                return {"start_task", {{"request", "Prepare the notes"}, {"environment", "backup-env"}}, "Use the chosen destination"};
+                return {"start_session", {{"request", "Prepare the notes"}, {"environment", "backup-env"}}, "Use the chosen destination"};
             return reply("backup で準備を始めました。");
         }
         check(questionTask != 0 && (text == "すべて" || text == "利用者向けのみ"), "Unexpected message in HTTP fixture: " + text);
@@ -348,7 +348,7 @@ void conversationSummaries(const std::filesystem::path& path) {
                         {{"endMessageId", boundary}, {"summary", "Preserve the release notes " + credential}},
                         "Summarize earlier work"};
             if (input.event.at("turn").empty() && input.event.at("text") == "Release")
-                return {"start_task", {{"request", "Prepare a release " + credential}}, "Prepare the release"};
+                return {"start_session", {{"request", "Prepare a release " + credential}}, "Prepare the release"};
             return {"reply", {{"text", "Recorded"}}, "Acknowledge the request"};
         }
     } model;
@@ -378,7 +378,7 @@ void conversationSummaries(const std::filesystem::path& path) {
           "summary removed the original message from the HTTP audit history");
     const auto reply = conversationReply(audit, release);
     check(reply.at("status") == "working" &&
-              reply.at("actions") == Json::array({{{"tool", "start_task"}, {"taskId", tasks.front().at("id")}, {"effect", "started"}}}),
+              reply.at("actions") == Json::array({{{"tool", "start_session"}, {"taskId", tasks.front().at("id")}, {"effect", "started"}}}),
           "Task start was missing from the conversation reply");
 }
 
@@ -557,7 +557,7 @@ void suggestionsAndEnvironmentsInView(const std::filesystem::path& path) {
     tick(runtime, 4);
     const auto resolved = browser.get("/api/view?bot=release");
     const auto tasks = TaskList(store).tasks("release");
-    check(tasks.size() == 1 && conversationReply(resolved, receipt.at("messageId")).at("actions").at(0).at("tool") == "start_task",
+    check(tasks.size() == 1 && conversationReply(resolved, receipt.at("messageId")).at("actions").at(0).at("tool") == "start_session",
           "the chosen destination did not create a Task");
     const auto& task = tasks.front();
     check(task.sessions.size() == 1 && task.sessions.back().projectId == "backup-release" &&
@@ -576,7 +576,7 @@ void parallelVerificationInView(const std::filesystem::path& path) {
                 return {{{"complete_task", {{"taskId", task.at("taskId")}, {"report", "One check failed."}}, "Report the checks"}}};
             }
             if (event.at("turn").empty())
-                return {{{"start_task",
+                return {{{"start_session",
                           {{"request", "Verify the release"}, {"doneWhen", "Run the checks"}, {"environments", {"local-env", "mini-env"}}},
                           "Use the two requested environments"}}};
             return {{{"reply", {{"text", "I started the checks."}}, "Acknowledge the request"}}};
@@ -1167,7 +1167,7 @@ void botStartedTaskKeepsItsBotOrigin(const std::filesystem::path& path, std::str
             return {"no_reply", Json::object(), {}};
         }
         if (!input.event.at("turn").empty()) return {"reply", {{"text", "Done."}}, "Tell the person"};
-        if (input.event.contains("botMessage")) return {"start_task", {{"request", "Check the release"}}, "Do the work"};
+        if (input.event.contains("botMessage")) return {"start_session", {{"request", "Check the release"}}, "Do the work"};
         return {"message_bot", {{"botId", "reviewer"}, {"text", "Check the release"}}, "Ask Reviewer"};
     };
     Store store(path);
@@ -1488,11 +1488,11 @@ Json chatGPTConversationTool(const Json& task, const Json& event) {
               "the Verifier Bot was missing from the conversation context");
         return chatGPTToolCall("message_bot", {{"botId", "verifier"}, {"text", "What are the release criteria?"}});
     }
-    if (text == blockers || text == notes) return chatGPTToolCall("start_task", {{"request", text}});
+    if (text == blockers || text == notes) return chatGPTToolCall("start_session", {{"request", text}});
     if (text == checksums) {
         check(std::ranges::any_of(task.at("environments"), [](const Json& env) { return env.at("name") == "backup-env"; }),
               "the backup destination was missing from the production request");
-        return chatGPTToolCall("start_task", {{"request", text}, {"environment", "backup-env"}});
+        return chatGPTToolCall("start_session", {{"request", text}, {"environment", "backup-env"}});
     }
     if (text == whyBlocked || text == renewal) {
         const auto& tasks = task.at("tasks");
@@ -1628,7 +1628,7 @@ void chatGPTConversation(const std::filesystem::path& home) {
     const auto request = send("blockers", blockers);
     check(TaskList(store).tasks().empty(), "composer created a Task before the Bot's turn");
     advance(5);
-    check(conversationReply(view(), request).at("actions").at(0).at("tool") == "start_task" && TaskList(store).tasks().size() == 1,
+    check(conversationReply(view(), request).at("actions").at(0).at("tool") == "start_session" && TaskList(store).tasks().size() == 1,
           "ordinary composer request did not create exactly one Task");
     const auto releaseTask = linkedTask(request);
     check(Tasks(store).task(releaseTask).running() && t3.launches == 1, "the Task did not start one Run");
@@ -1966,7 +1966,7 @@ struct AuthorityModel final : Model {
                                std::string::npos;
         const auto first = input.event.at("turn").empty();
         if (request == "Demoted during model call") demoteDuringCall();
-        const auto call = first ? Decision{"start_task", {{"request", request}}, "Start requested work"}
+        const auto call = first ? Decision{"start_session", {{"request", request}}, "Start requested work"}
                                 : Decision{"reply", {{"text", "Authorized conversation reply"}}, "Reply to the user"};
         return {{call}};
     }
@@ -2100,7 +2100,7 @@ void demoUsesSeparateTasksForImplementationAndVerification(const std::filesystem
     const auto conversation = "/api/conversation?bot=release";
     const auto reply = conversationReply(browser.get(conversation), receipt.at("messageId"));
     const auto& actions = reply.at("actions");
-    check(actions.size() == 2 && actions[0].at("tool") == "start_task" && actions[1].at("tool") == "start_task",
+    check(actions.size() == 2 && actions[0].at("tool") == "start_session" && actions[1].at("tool") == "start_session",
           "The Demo did not start two ordinary tasks in one conversation");
     // Every turn of a conversation surface offers the same tools, so the definitions sent stay the same.
     check(model.definitions == 45, "The default Web conversation provider catalog changed: " + std::to_string(model.definitions));

@@ -69,7 +69,7 @@ public:
     ProjectCatalog readProjectCatalog(T3&, std::string_view bot, const TaskRoute&, bool requireConnection);
     std::set<std::string> registeredT3Environments(std::string_view bot);
     TaskRoute taskRoute(std::string_view bot, const Json& routing, std::string_view name, const TaskDestinations* linked = nullptr);
-    // Where start_task sends its work: one target, or one per selected environment.
+    // Where start_session sends its work: one target, or one per selected environment.
     StartDestinations startDestinations(const conversation::Message&, const Json& args, const WorkSession* selectedSession,
                                         const TaskDestinations& linked);
     // Where send_to_task starts a new Session: the named destination, or the current Session's project.

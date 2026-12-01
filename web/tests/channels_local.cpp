@@ -63,7 +63,7 @@ void channelEndpoints(const std::filesystem::path& database) {
                 review = turn.at(0).at("result");
             }
             if (turn.empty()) {
-                if (input.event.at("text") == "Prepare session") return {"start_task", {{"request", "Prepare"}}, {}};
+                if (input.event.at("text") == "Prepare session") return {"start_session", {{"request", "Prepare"}}, {}};
                 if (input.event["channel"]["channelKind"] == "slack")
                     return {"publish_artifact", {{"title", "Show preview"}, {"html", "<p>Preview</p>"}}, {}};
             }

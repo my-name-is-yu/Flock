@@ -36,7 +36,7 @@ public:
     ModelTurn decide(const ModelInput& input) override {
         steps = input.event.at("turn");
         if (input.event.at("turn").empty())
-            return {{{"start_task", {{"request", "Verify the fixture"}, {"doneWhen", "T3 reports the evidence"}}, "Run the verifier"}}};
+            return {{{"start_session", {{"request", "Verify the fixture"}, {"doneWhen", "T3 reports the evidence"}}, "Run the verifier"}}};
         return {{{"reply", {{"text", "Started the verifier."}}, "Tell the person"}}};
     }
 };

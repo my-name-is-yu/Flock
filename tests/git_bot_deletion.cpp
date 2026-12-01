@@ -53,7 +53,7 @@ public:
     }
 
     Id startTask(Store& store, Runtime& runtime, std::string_view bot, std::string_view message) {
-        return runTool(store, runtime, bot, message, {"start_task", {{"request", "Ship the change"}}, {}}).at("taskId").get<Id>();
+        return runTool(store, runtime, bot, message, {"start_session", {{"request", "Ship the change"}}, {}}).at("taskId").get<Id>();
     }
 
     Id prTask = 0;
