@@ -81,6 +81,7 @@ VALUES
     ('index', 'sqlite_autoindex_session_asks_2', 'session_asks', NULL),
     ('index', 'sqlite_autoindex_session_invitations_1', 'session_invitations', NULL),
     ('index', 'sqlite_autoindex_session_invitations_2', 'session_invitations', NULL),
+    ('index', 'sqlite_autoindex_session_launches_1', 'session_launches', NULL),
     ('index', 'sqlite_autoindex_session_message_sends_1', 'session_message_sends', NULL),
     ('index', 'sqlite_autoindex_session_message_waits_1', 'session_message_waits', NULL),
     ('index', 'sqlite_autoindex_session_participations_1', 'session_participations', NULL),
@@ -278,6 +279,10 @@ VALUES
  message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
  PRIMARY KEY(source_message_id,step),
  FOREIGN KEY(source_message_id,step) REFERENCES conversation_steps(message_id,step))'),
+    ('table', 'session_launches', 'session_launches', 'CREATE TABLE session_launches(
+ bot_id TEXT NOT NULL, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, gateway_environment_id TEXT NOT NULL,
+ message_id INTEGER NOT NULL REFERENCES messages(id),
+ PRIMARY KEY(bot_id,environment_id,thread_id))'),
     ('table', 'session_message_sends', 'session_message_sends', 'CREATE TABLE session_message_sends(
   action TEXT PRIMARY KEY,
   message_id INTEGER NOT NULL REFERENCES messages(id),

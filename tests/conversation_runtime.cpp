@@ -1598,6 +1598,38 @@ void invalidStartSessionSettingsReturnToTheBot() {
     check(result.value("ok", true) == false && f.t3.sent.empty(), "invalid launch settings did not come back as a tool failure: " + result.dump());
 }
 
+void linkedStartSessionContinuesThroughItsGateway() {
+    Fixture f;
+    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
+    f.t3.linksByGateway["desktop"].links.push_back({{"cloud", "desktop"}, "Cloud", T3EnvironmentLink::Status::reachable});
+    f.t3.projectsByEnvironment["cloud"] = {{"cloud-project", "Release", {}}};
+    std::string environment;
+    f.script("Start on the cloud Mac", {[&](const ModelInput& input) {
+                                            for (const auto& choice : input.task.at("environments"))
+                                                if (choice.value("linked", false)) environment = choice.at("name");
+                                            return Decision{"start_session", {{"text", "Build it"}, {"environment", environment}}, {}};
+                                        },
+                                        [](const ModelInput&) { return Decision{"reply", {{"text", "Started."}}, {}}; }});
+    f.receive("linked-session", "Start on the cloud Mac");
+    check(!environment.empty() && f.t3.sent.size() == 1 && f.t3.sent.back().environmentId == "cloud" &&
+              f.t3.sent.back().gatewayEnvironmentId == "desktop",
+          "the launch did not go through the linked gateway");
+    f.t3.sessions[{"cloud", "session-1"}] = {"Build", "Release", "cloud-project", "completed", "2026-11-25T00:00:00Z",
+                                             "2026-11-25T00:00:00Z", {}, false};
+    Json followed;
+    f.script("Continue on the cloud Mac",
+             {[](const ModelInput&) {
+                  return Decision{"message_session", {{"environmentId", "cloud"}, {"threadId", "session-1"}, {"text", "Run the tests"}}, {}};
+              },
+              [&](const ModelInput& input) {
+                  followed = input.event.at("turn").at(0).at("result");
+                  return Decision{"reply", {{"text", "Sent."}}, {}};
+              }});
+    f.receive("linked-follow", "Continue on the cloud Mac");
+    check(f.t3.sent.size() == 2 && f.t3.sent.back().gatewayEnvironmentId == "desktop",
+          "the follow-up to a launched linked Session lost its gateway: " + followed.dump());
+}
+
 void usageReportSeparatesRequestsAndMarksMissingUsage() {
     Fixture f;
     f.script("First request", {say("First.")});
@@ -2393,6 +2425,7 @@ int main() {
         {"startSessionLaunchesAndWakesWithoutTask", [] { startSessionLaunchesAndWakesWithoutTask(); }},
         {"scheduledStartSessionCarriesContextAndWakes", [] { scheduledStartSessionCarriesContextAndWakes(); }},
         {"lostStartSessionIsRecovered", [] { lostStartSessionIsRecovered(); }},
+        {"linkedStartSessionContinuesThroughItsGateway", [] { linkedStartSessionContinuesThroughItsGateway(); }},
         {"invalidStartSessionSettingsReturnToTheBot", [] { invalidStartSessionSettingsReturnToTheBot(); }},
         {"lostQuietStartSessionKeepsItsWakePreference", [] { lostQuietStartSessionKeepsItsWakePreference(); }},
         {"usageReportSeparatesRequestsAndMarksMissingUsage", [] { usageReportSeparatesRequestsAndMarksMissingUsage(); }},

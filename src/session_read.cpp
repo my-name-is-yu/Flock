@@ -391,8 +391,11 @@ private:
             return store_.database
                 .query(R"SQL(
 SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id JOIN channel_tasks c ON c.task_id=t.id
-JOIN channel_messages m ON m.message_id=c.message_id AND m.person_id=?
-WHERE t.bot_id=? AND c.scope_key=? AND r.environment_id=? AND r.thread_id=?
+JOIN channel_messages m ON m.message_id=c.message_id AND m.person_id=?1
+WHERE t.bot_id=?2 AND c.scope_key=?3 AND r.environment_id=?4 AND r.thread_id=?5
+UNION ALL
+SELECT 1 FROM session_launches l JOIN channel_messages m ON m.message_id=l.message_id AND m.person_id=?1
+WHERE l.bot_id=?2 AND m.scope_key=?3 AND l.environment_id=?4 AND l.thread_id=?5
 )SQL",
                        {message_.admittedActor.id, bot_, channelScope_, target.environmentId, target.threadId})
                 .next();
@@ -711,8 +714,8 @@ bool SessionReadStorage::connectedSessionAccess(const conversation::Message& mes
     const auto origin = message.routing.find("sessionOrigin");
     const bool launched = database
                               .query(R"SQL(
-SELECT 1 FROM session_message_waits w JOIN messages m ON m.id=w.message_id
-WHERE w.bot=? AND w.environment=? AND w.thread=? AND w.launched=1
+SELECT 1 FROM session_launches l JOIN messages m ON m.id=l.message_id
+WHERE l.bot_id=? AND l.environment_id=? AND l.thread_id=?
   AND coalesce(json_extract(m.routing,'$.sessionOrigin.environmentId'),'')=?
   AND coalesce(json_extract(m.routing,'$.sessionOrigin.threadId'),'')=? LIMIT 1
 )SQL",

@@ -88,6 +88,10 @@ SELECT ?,?,?,person_id,'active' FROM t3_connector WHERE singleton=1
 ON CONFLICT(bot_id,environment_id,thread_id) DO NOTHING
 )SQL",
                   {receipt.bot, target.environmentId, target.threadId});
+    if (receipt.launched)
+        database.exec("INSERT OR IGNORE INTO session_launches(bot_id,environment_id,thread_id,gateway_environment_id,message_id) "
+                      "VALUES(?,?,?,?,?)",
+                      {receipt.bot, target.environmentId, target.threadId, target.gatewayEnvironmentId, message});
     database.exec("INSERT OR IGNORE INTO session_message_waits(message_id,bot,environment,thread,run,title,notified,gateway_environment,"
                   "delivery,link,interrupt_at,wake_on_end,launched) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   {message, receipt.bot, target.environmentId, target.threadId, outcome.run.runId, receipt.title,
@@ -363,6 +367,13 @@ void SessionMessageStorage::addressSessionSend(SessionSend& send) {
     } else {
         command.environmentId = conversation_storage::text(decision.args, "environmentId", 256, true);
         command.target.threadId = conversation_storage::text(decision.args, "threadId", 256, true);
+        // A Session the Bot launched through a linked gateway is reached through that gateway again.
+        if (auto launch = database.query("SELECT gateway_environment_id FROM session_launches WHERE bot_id=? AND environment_id=? AND thread_id=?",
+                                         {message.bot, command.environmentId, command.target.threadId});
+            launch.next()) {
+            command.gatewayEnvironmentId = launch.string(0);
+            command.target.gatewayEnvironmentId = command.gatewayEnvironmentId;
+        }
         command.instruction = conversation_storage::text(decision.args, "text", limits::messages::maxBodyBytes, true);
         if (const auto wake = decision.args.find("wakeOnFinish"); wake != decision.args.end()) {
             if (!wake->is_boolean()) throw ToolError("wakeOnFinish must be true or false");
