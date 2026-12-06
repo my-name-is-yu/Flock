@@ -223,6 +223,12 @@ def node_tool(tool: str, package: str) -> list[str]:
     return [path] if path else [require("npx", "install Node.js 20+"), "--yes", "-p", package, tool]
 
 
+def grew(path: str) -> bool:
+    if not git("ls-tree", BASE, "--", path).strip():
+        return True
+    return (ROOT / path).read_text(encoding="utf-8").count("\n") > git("show", f"{BASE}:{path}").count("\n")
+
+
 def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
     files = [f for f in changed if f.endswith(JS) and f.startswith("web/assets/")]
     if not files:
@@ -235,6 +241,8 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
         path = os.path.relpath(report["filePath"], ROOT)
         for m in report["messages"]:
             line, rule = m.get("line", 1), f"{m.get('ruleId')}]"
+            if rule == "max-lines]" and not grew(path):
+                continue  # an old long file may stay long while it does not grow
             function = rule in FUNCTION_RULES
             last = max(m.get("endLine", line), block_end(path, line) if function else line)
             if touches_function(path, changed[path], line, last) if function else touches(changed[path], line, last):
@@ -287,31 +295,24 @@ def base_findings(path: str, build: Path) -> list[Finding]:
                            cwd=ROOT, input=content, capture_output=True, text=True)
         return [Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]")
                 for report in json.loads(r.stdout or "[]") for m in report["messages"]]
-    copy = target.with_name(f".lint-base-{target.name}")
-    # The copy compiles exactly as the file in the tree does.
-    entries = [e for e in json.loads((build / "compile_commands.json").read_text()) if Path(e["file"]).resolve() == target]
-    if not entries:
-        return []
-    entry = {**entries[0], "file": str(copy)}
-    for key in ("command", "arguments"):
-        if key in entry:
-            entry[key] = json.loads(json.dumps(entry[key]).replace(json.dumps(str(target))[1:-1], json.dumps(str(copy))[1:-1]))
-    with tempfile.TemporaryDirectory() as database:
-        (Path(database) / "compile_commands.json").write_text(json.dumps([entry]))
-        copy.write_text(content, encoding="utf-8")
-        try:
-            checks = "-*,readability-function-cognitive-complexity,readability-function-size"
-            r = subprocess.run([require("clang-tidy", ""), "-p", database, "--quiet", f"--checks={checks}", str(copy)],
-                               capture_output=True, text=True)
-        finally:
-            copy.unlink()
+    # Lint the base content in place of the file through a virtual file system overlay; a header is linted through a
+    # source file that includes it.
+    unit = str(target) if path.endswith(".cpp") else translation_units({path: set()}, build)[0]
+    with tempfile.TemporaryDirectory() as scratch:
+        base_file, overlay = Path(scratch) / target.name, Path(scratch) / "overlay.yaml"
+        base_file.write_text(content, encoding="utf-8")
+        roots = [{"type": "file", "name": str(target), "external-contents": str(base_file)}]
+        overlay.write_text(json.dumps({"version": 0, "use-external-names": False, "roots": roots}))
+        checks = "-*,readability-function-cognitive-complexity,readability-function-size"
+        r = subprocess.run([require("clang-tidy", ""), "-p", str(build), "--quiet", f"--checks={checks}", f"--vfsoverlay={overlay}",
+                            f"--header-filter={re.escape(str(target))}", unit], capture_output=True, text=True)
     found, group = [], []
     for line in r.stdout.splitlines() + ["/end:0:0: warning: end"]:
         m = DIAGNOSTIC.match(line)
         if not m:
             continue
         if m.group(3) != "note" and group:
-            if group[0][0] == str(copy):
+            if group[0][0] == str(target):
                 message = group[0][2].replace(",-warnings-as-errors", "")
                 found.append(Finding(path, group[0][1], message, " ".join(note for *_, note in group[1:])))
             group = []
@@ -321,7 +322,7 @@ def base_findings(path: str, build: Path) -> list[Finding]:
 
 def not_worse_than_base(findings: list[Finding], build: Path) -> list[Finding]:
     """Drops function-rule findings on functions that broke the same rule at the base at least as badly."""
-    function = [f for f in findings if any(rule in f.message for rule in FUNCTION_RULES) and not f.path.endswith(".hpp")]
+    function = [f for f in findings if any(rule in f.message for rule in FUNCTION_RULES)]
     paths = {f.path for f in function if git("ls-tree", BASE, "--", f.path).strip()}
     if not paths:
         return findings
