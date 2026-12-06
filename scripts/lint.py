@@ -125,7 +125,8 @@ def scan_block(text: list[str], line: int) -> tuple[int, int]:
         if c in "\"'`":
             end = c
         elif c == "{":
-            initializer = initializer or (depth == 0 and bool(re.search(r"[:,]\s*[\w:<>]+\s*$", source[max(0, i - 80):i])))
+            # A member initializer (": n{") or a default argument ("= {}") at the top level is not the body.
+            initializer = initializer or (depth == 0 and bool(re.search(r"[:,]\s*[\w:<>]+\s*$|[=(,]\s*$", source[max(0, i - 80):i])))
             depth += 1
             before = re.search(r"([)\];{}]|\b(?:else|do|try|const|mutable|noexcept|override|final))\s*$", source[max(0, i - 40):i])
             body = depth == 1 and not initializer  # the function's own body
@@ -139,7 +140,7 @@ def scan_block(text: list[str], line: int) -> tuple[int, int]:
                 return line, 0  # the reported line was not followed by its own block
             if depth == 0 and initializer:
                 initializer = deepest = 0
-            elif depth == 0 and number > line:
+            elif depth == 0:
                 return number, deepest
         i += 1
     return line, 0
@@ -377,7 +378,7 @@ def js_metrics(path: str, base: bool) -> dict[str, dict[str, int]]:
         # The measure follows the function's name: "complexity of N" or "(N)".
         rule, number = re.search(r"\[([\w-]+)\]$", f.message), re.search(r"(?:complexity of |\()(\d+)", f.message.split("'")[-1])
         if rule and number and f.line <= len(source) and f"{rule.group(1)}]" in FUNCTION_RULES:
-            measures = metrics.setdefault(source[f.line - 1].strip(), {})
+            measures = metrics.setdefault(function_key(source, f.line), {})
             measures[rule.group(1)] = max(measures.get(rule.group(1), 0), int(number.group(1)))
             if rule.group(1) == "max-lines-per-function":
                 measures["depth"] = scan_block(source, f.line)[1]
@@ -389,6 +390,12 @@ ZERO_THRESHOLDS = json.dumps({
     "CheckOptions": {f"readability-function-{k}": 0 for k in (
         "cognitive-complexity.Threshold", "size.LineThreshold", "size.StatementThreshold", "size.BranchThreshold",
         "size.ParameterThreshold", "size.NestingThreshold", "size.VariableThreshold")}})
+
+
+def function_key(source: list[str], line: int) -> str:
+    """Names a function by the stripped line it starts on and how many identical lines come before it."""
+    text = source[line - 1].strip() if line <= len(source) else ""
+    return f"{text}#{sum(earlier.strip() == text for earlier in source[:line - 1])}"
 
 
 def function_metrics(path: str, build: Path, base: bool) -> dict[str, dict[str, int]]:
@@ -413,7 +420,7 @@ def function_metrics(path: str, build: Path, base: bool) -> dict[str, dict[str, 
         if m.group(3) != "note" and group:
             if group[0][0] == str(target) and group[0][1] <= len(lines):
                 finding = Finding(path, group[0][1], group[0][2], " ".join(note for *_, note in group[1:]))
-                metrics.setdefault(lines[group[0][1] - 1].strip(), {}).update(measure(finding, lines))
+                metrics.setdefault(function_key(lines, group[0][1]), {}).update(measure(finding, lines))
             group = []
         group.append((m.group(1), int(m.group(2)), m.group(4)))
     return metrics
@@ -445,7 +452,7 @@ def not_worse_than_base(findings: list[Finding], build: Path) -> list[Finding]:
                         sum(re.sub(r"\d+", "N", b.message) == rule for b in before):
                     continue
             else:
-                key = now[f.line - 1].strip() if f.line <= len(now) else ""
+                key = function_key(now, f.line)
                 metrics_before, metrics_after = after if f.path.endswith(JS) else (before, after)
                 was, current = metrics_before.get(key), metrics_after.get(key, measure(f, now))
                 if was is not None and all(v <= was.get(k, 0) for k, v in current.items()):
