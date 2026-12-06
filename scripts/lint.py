@@ -92,6 +92,7 @@ def scan_block(text: list[str], line: int) -> tuple[int, int]:
     source = "\n".join(text[line - 1:]) + "\n"
     depth = deepest = 0
     blocks: list[bool] = []  # per open brace: whether it opens a statement block
+    initializer = False  # the open top-level brace initializes a constructor's member, before its body
     number, i, end = line, 0, None  # end: what closes the comment or literal being skipped
     while i < len(source):
         c = source[i]
@@ -118,9 +119,11 @@ def scan_block(text: list[str], line: int) -> tuple[int, int]:
         if c in "\"'`":
             end = c
         elif c == "{":
+            initializer = initializer or (depth == 0 and bool(re.search(r"[:,]\s*[\w:<>]+\s*$", source[max(0, i - 80):i])))
             depth += 1
             before = re.search(r"([)\];{}]|\b(?:else|do|try|const|mutable|noexcept|override|final))\s*$", source[max(0, i - 40):i])
-            blocks.append(bool(before) and (before.group(1) != "{" or not blocks or blocks[-1]))
+            body = depth == 1 and not initializer  # the function's own body
+            blocks.append(body or bool(before) and (before.group(1) != "{" or not blocks or blocks[-1]))
             deepest = max(deepest, blocks.count(True))
         elif c == "}":
             depth -= 1
@@ -128,7 +131,9 @@ def scan_block(text: list[str], line: int) -> tuple[int, int]:
                 blocks.pop()
             if depth < 0:
                 return line, 0  # the reported line was not followed by its own block
-            if depth == 0 and number > line:
+            if depth == 0 and initializer:
+                initializer = deepest = 0
+            elif depth == 0 and number > line:
                 return number, deepest
         i += 1
     return line, 0
@@ -180,16 +185,22 @@ def translation_units(changed: dict[str, set[int] | None], build: Path) -> list[
     sources = {str(Path(e["file"]).resolve()) for e in json.loads(db.read_text())}
     units = {str(ROOT / f) for f in changed if f.endswith(".cpp") and str(ROOT / f) in sources}
     files = [ROOT / f for f in git("ls-files").splitlines() if f.endswith(CXX)]
-    includes = {f: set(re.findall(r'#include "(?:.*/)?([^"/]+)"', f.read_text(errors="ignore"))) for f in files}
+    roots = [ROOT / d for d in ("include", "src", "app", "t3", "web", "tests", "")]
+
+    def resolve(source: Path, name: str) -> set[Path]:
+        return {p.resolve() for p in [source.parent / name, *(r / name for r in roots)] if p.is_file()}
+
+    includes = {f: set().union(*(resolve(f, n) for n in re.findall(r'#include "([^"]+)"', f.read_text(errors="ignore"))))
+                for f in files}
     for header in (f for f in changed if f.endswith(".hpp")):
         # Follow includes through other headers until a compiled source includes the header.
-        names, seen, user = [Path(header).name], set(), None
-        while names and not user:
-            name = names.pop(0)
-            seen.add(name)
-            users = sorted(f for f, included in includes.items() if name in included)
+        pending, seen, user = [(ROOT / header).resolve()], set(), None
+        while pending and not user:
+            target = pending.pop(0)
+            seen.add(target)
+            users = sorted(f for f, included in includes.items() if target in included)
             user = next((str(f) for f in users if str(f) in sources), None)
-            names += [f.name for f in users if f.suffix == ".hpp" and f.name not in seen]
+            pending += [f.resolve() for f in users if f.suffix == ".hpp" and f.resolve() not in seen]
         if not user:
             sys.exit(f"lint: no compiled source includes {header}; clang-tidy cannot check it")
         units.add(user)

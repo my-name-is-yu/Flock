@@ -23,7 +23,7 @@ Checks: >
   cppcoreguidelines-pro-type-member-init,
   hicpp-multiway-paths-covered
 WarningsAsErrors: '*'
-HeaderFilterRegex: '/(src|include|app|t3|web)/'
+HeaderFilterRegex: '/(src|include|app|t3|web|tests)/'
 CheckOptions:
   readability-function-cognitive-complexity.Threshold: 15
   readability-function-cognitive-complexity.IgnoreMacros: true
