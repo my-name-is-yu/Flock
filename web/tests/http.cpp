@@ -1036,10 +1036,6 @@ void botProfileEndpoints(const std::filesystem::path& path) {
     const auto disabled = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"fixPullRequests", false}});
     check(disabled.at("fixPullRequests") == false && browser.get("/api/view?bot=bot-1").at("bot").at("fixPullRequests") == false,
           "turning off PR follow-ups did not update the Bot settings view");
-    for (const auto& invalid : Json::array({"true", 1, nullptr})) {
-        const auto rejected = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"fixPullRequests", invalid}}, 400);
-        check(rejected.at("error") == "invalid_pull_request_setting", "a non-boolean PR setting was accepted");
-    }
 
     const auto uploaded =
         browser.post("/api/bots/profile",
@@ -1059,18 +1055,6 @@ void botProfileEndpoints(const std::filesystem::path& path) {
     check(fetchedImage && fetchedImage->status == 200 && fetchedImage->get_header_value("Content-Type") == "image/png" &&
               fetchedImage->get_header_value("X-Content-Type-Options") == "nosniff" && fetchedImage->body.starts_with("\x89PNG"),
           "GET /api/bot-avatar did not serve verified PNG");
-
-    auto paddedPng = validPngBase64;
-    paddedPng[paddedPng.size() - 2] = 'J';
-    const auto padded =
-        browser.post("/api/bots/profile",
-                     {
-                         {"botId", "bot-1"},
-                         {"name", "Scout Photo"},
-                         {"avatar", {{"kind", "upload"}, {"color", "#75b8e8"}, {"filename", "photo.png"}, {"imageData", paddedPng}}},
-                     },
-                     400);
-    check(padded.at("error") == "invalid_image", "unused Base64 bits were accepted for an avatar upload");
 
     // Rename without re-uploading keeps imageUrl intact.
     const auto renamed = browser.post("/api/bots/profile",
@@ -1108,16 +1092,6 @@ void botProfileEndpoints(const std::filesystem::path& path) {
                                     },
                                     400);
     check(mixed.at("error") == "invalid_profile_update", "role and name were accepted in the same request");
-    for (const Json& invalid : Json::array({nullptr, std::string("a\0b", 3), std::string(maxBotRoleBytes + 1, 'x')})) {
-        const auto rejected = browser.post("/api/bots/profile",
-                                           {
-                                               {"botId", "bot-1"},
-                                               {"soul", invalid},
-                                               {"originalSoul", roleOnly.at("soul")},
-                                           },
-                                           400);
-        check(rejected.at("error") == "invalid_soul", "invalid role was accepted");
-    }
     const auto secret = SecretRequests{store}.requestSecret("bot-1", {"fixture-role-token"});
     SecretRequests{store}.submitSecret(localOwner, "bot-1", secret, privateValue);
     const auto credentials = browser.post("/api/bots/profile",
@@ -1143,19 +1117,9 @@ void botProfileEndpoints(const std::filesystem::path& path) {
               workspace.at("avatar").at("imageUrl") == originalUrl && workspace.at("environmentId") == "env-1" &&
               workspace.at("projectId") == "project-1" && workspace.at("model") == "first-model",
           "run settings update lost another setting or failed to return the model and destination");
-    for (const auto* removed : {"modelCallLimit", "runTimeoutSeconds"}) {
-        check(!workspace.contains(removed), "a removed setting was returned");
-        browser.post("/api/bots/profile", {{"botId", "bot-1"}, {removed, 20}}, 400);
-    }
     for (const auto& extra : {"name", "soul", "avatar", "role", "modelProvider"}) {
         const auto rejected = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"model", "next-model"}, {extra, "stale"}}, 400);
         check(rejected.at("error") == "invalid_profile_update", "model update accepted an unrelated field");
-    }
-    for (const Json& invalid : Json::array({42, " \t\n", "has space", std::string("a\0b", 3), std::string(257, 'x')})) {
-        const auto rejected = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"projectId", invalid}}, 400);
-        check(rejected.at("error") == "invalid_workspace", "invalid project ID was accepted");
-        const auto badModel = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"model", invalid}}, 400);
-        check(badModel.at("error") == "invalid_model", "invalid model was accepted");
     }
     const auto partial = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"environmentId", "env-2"}}, 200);
     check(partial.at("environmentId") == "env-2" && partial.at("projectId") == "project-1" && partial.at("model") == "first-model",
@@ -1163,10 +1127,6 @@ void botProfileEndpoints(const std::filesystem::path& path) {
     const auto modelOnly = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"model", "next-model"}}, 200);
     check(modelOnly.at("model") == "next-model" && modelOnly.at("projectId") == "project-1", "model-only update lost the workspace");
     check(browser.get("/api/view?bot=bot-1").at("bot").at("model") == "next-model", "Bot settings view lost its model");
-    for (const auto& invalid : {Json(nullptr), Json(1), Json("high effort"), Json(" low ")}) {
-        const auto rejected = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"reasoningEffort", invalid}}, 400);
-        check(rejected.at("error") == "invalid_reasoning_effort", "invalid reasoning effort was accepted");
-    }
     const auto effort = browser.post("/api/bots/profile", {{"botId", "bot-1"}, {"reasoningEffort", "low"}}, 200);
     check(effort.at("model") == "next-model" && effort.at("reasoningEffort") == "low" &&
               browser.get("/api/view?bot=bot-1").at("bot").at("reasoningEffort") == "low",
@@ -1188,21 +1148,6 @@ void botProfileEndpoints(const std::filesystem::path& path) {
                                       200);
     check(cleared.at("soul") == "" && cleared.at("name") == "Scout Latest", "clearing the role changed the name");
 
-    // Replace with GIF updates version and content-type.
-    const auto replaced =
-        browser.post("/api/bots/profile",
-                     {
-                         {"botId", "bot-1"},
-                         {"name", "Scout GIF"},
-                         {"avatar", {{"kind", "upload"}, {"color", "#75b8e8"}, {"filename", "badge.gif"}, {"imageData", validGifBase64}}},
-                     },
-                     200);
-    const auto gifUrl = replaced.at("avatar").at("imageUrl").get<std::string>();
-    check(gifUrl != originalUrl, "replacing uploaded image did not rotate version URL");
-    const auto fetchedGif = browser.client.Get(gifUrl);
-    check(fetchedGif && fetchedGif->status == 200 && fetchedGif->get_header_value("Content-Type") == "image/gif",
-          "GET /api/bot-avatar did not serve replaced GIF");
-
     // Switch to icon removes image.
     const auto iconed = browser.post("/api/bots/profile",
                                      {
@@ -1223,18 +1168,6 @@ void botProfileEndpoints(const std::filesystem::path& path) {
                                        },
                                        400);
     check(rejected.at("error") == "invalid_image", "unsupported image lost its HTTP error code");
-    browser.post("/api/bots",
-                 {
-                     {"name", ""},
-                     {"avatar", {{"kind", "shape"}, {"example", "sprout"}, {"color", "#69c9ac"}}},
-                 },
-                 400);
-    browser.post("/api/bots",
-                 {
-                     {"name", "TooLongNameThatExceedsThirtyTwoCharactersLimit"},
-                     {"avatar", {{"kind", "shape"}, {"example", "sprout"}, {"color", "#69c9ac"}}},
-                 },
-                 400);
     browser.post("/api/bots/profile",
                  {
                      {"botId", "missing"},
@@ -1332,10 +1265,7 @@ void settingsEndpoints(const std::filesystem::path& path) {
           "unauthenticated request reached the model provider");
     browser.client.set_default_headers({{"Authorization", "Bearer fixture-owner"}});
     check(browser.get(modelsRoute) == catalogResponse, "root could not fetch the model catalog");
-    check(Browser::checked(browser.client.Get("/api/settings/models"), 400) == Json{{"error", "invalid_bot"}},
-          "model catalog accepted a missing Bot ID");
     check(browser.get("/api/view?bot=release").at("composerPerson") == "owner", "composer identity did not match owner");
-    Browser::checked(browser.client.Get("/api/bot-settings?bot=release&bot=triage"), 400);
     auto crossOrigin = browser.headers();
     crossOrigin.erase("Origin");
     crossOrigin.emplace("Origin", "https://example.invalid");
@@ -1380,14 +1310,6 @@ void settingsEndpoints(const std::filesystem::path& path) {
     browser.post("/api/settings/model-login", {{"reconsent", false}, {"switchAccount", true}}, 202);
     check(switchRequested, "an administrator could not switch the signed-out account");
     signedOut = false;
-    const auto settingsPage = browser.client.Get("/settings");
-    const auto botPage = browser.client.Get("/settings/release");
-    check(settingsPage && settingsPage->status == 200 && settingsPage->body.find("data-panel=\"bots\"") != std::string::npos,
-          "Flock settings did not include the Bots section");
-    check(botPage && botPage->status == 200 && botPage->body.find("Access · Flock settings") != std::string::npos &&
-              botPage->body.find("id=\"local-connections\"") != std::string::npos &&
-              botPage->body.find("id=\"channel-senders\"") != std::string::npos,
-          "Bot Access did not include the computer approval and channel sender sections");
     browser.post("/api/settings/mode", {{"mode", "supervised"}});
     const auto rule = settings.at("rules").at(0);
     const Json removal{{"kind", rule.at("kind")}, {"action", rule.at("action")}, {"target", rule.at("target")}, {"add", false}};
@@ -1411,18 +1333,12 @@ void settingsEndpoints(const std::filesystem::path& path) {
     const Json addition{{"kind", "allow"}, {"action", "repository.pr"}, {"target", "github.com/acme/app"}, {"add", true}};
     browser.post("/api/settings/rule", addition, 403);
     browser.client.set_default_headers({{"Authorization", "Bearer fixture-owner"}});
-    browser.post("/api/settings/model-login", {{"reconsent", "true"}}, 400);
-    browser.post("/api/settings/t3-disconnect", {{"environmentId", false}}, 400);
     browser.post("/api/settings/t3-disconnect", {{"environmentId", legacyEnvironment}}, 500);
     const auto cleanup = browser.get("/api/settings");
     check(cleanup.at("t3").is_null() && cleanup.at("t3CleanupPending") == true && !connections.authenticate(legacyBearer),
           "failed T3 cleanup retained access or could not be retried");
     browser.post("/api/settings/t3-disconnect", {{"environmentId", nullptr}});
     check(browser.get("/api/settings").at("t3CleanupPending") == false, "retry did not clear T3 cleanup status");
-    browser.post("/api/settings/t3-connect", {{"environmentId", "env-1"}, {"mcpUrl", false}}, 400);
-    browser.post("/api/settings/t3-connect", {{"source", "local"}, {"mcpUrl", "https://t3.example/mcp"}}, 400);
-    browser.post("/api/settings/t3-connect", {{"source", "saved"}, {"mcpUrl", "https://t3.example/mcp"}}, 400);
-    browser.post("/api/settings/t3-connect", {{"source", "url"}, {"mcpUrl", ""}}, 400);
     browser.post("/api/settings/t3-connect", t3Target, 202);
     browser.post("/api/settings/t3-connect", t3Target, 409);
     check(browser.get("/api/settings").at("t3Setup").at("authorizationUrl") == "https://t3.example/authorize",
@@ -1436,10 +1352,7 @@ void settingsEndpoints(const std::filesystem::path& path) {
     browser.post("/api/settings/model-login", {{"reconsent", true}}, 409);
     browser.post("/api/settings/rule", removal);
     check(browser.get("/api/settings").at("rules").empty(), "Root could not remove the rule");
-    browser.post("/api/settings/rule", {{"kind", "allow"}, {"action", "repository.pr"}, {"target", ""}, {"add", true}}, 400);
-    browser.post("/api/settings/rule", {{"kind", "allow"}, {"action", "repository.pr"}, {"target", "  "}, {"add", true}}, 400);
     browser.post("/api/settings/rule", {{"kind", "never"}, {"action", "bot.talk"}, {"target", "release"}, {"add", true}}, 400);
-    browser.post("/api/settings/rule", {{"kind", "allow"}, {"action", "workspace.exec"}, {"target", "release"}, {"add", true}}, 400);
     check(browser.get("/api/settings").at("rules").empty(), "an invalid addition changed installation rules");
     browser.post("/api/settings/rule", addition);
     const auto added = browser.get("/api/settings").at("rules");

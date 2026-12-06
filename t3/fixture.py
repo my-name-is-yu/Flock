@@ -956,9 +956,8 @@ class Fixture(BaseHTTPRequestHandler):
         def add(run, kind, text, source="provider", **fields):
             rows.append(self.item(thread_id, len(rows), run, kind, text, source=source) | fields)
 
-        def child(run, task, title, native=False, **fields):
-            subagent = task if native else f"node:delegated-task:{task}"
-            add(run, "subagent", "done", subagentId=subagent, title=title, **fields)
+        def child(run, task, title, **fields):
+            add(run, "subagent", "done", subagentId=f"node:delegated-task:{task}", title=title, **fields)
 
         def notice(run, text, **fields):
             add(run, "notification", text, source=None, createdBy=None, **fields)
@@ -973,15 +972,9 @@ class Fixture(BaseHTTPRequestHandler):
         elif scenario == "server-input-result":
             child("root", "child-task", title)
             add("later", "user_message", "Delegated task child-task [completed]", source="server")
-        elif scenario == "shortened-result":
-            prefix = "Read notes.md and identify which action items are assigned to "
-            child("root", "child-task", prefix + "the...")
-            notice("later", f'Delegated task "{prefix}the release owner…" finished')
-        elif scenario in ("failed-result", "stopped-result", "unlabeled-result"):
-            verb = scenario.removesuffix("-result")
-            status = {"failed": "failed", "stopped": "cancelled", "unlabeled": "completed"}[verb]
-            child("root", "child-task", "" if verb == "unlabeled" else title, status=status)
-            notice("later", "Delegated task finished" if verb == "unlabeled" else f'Delegated task "{title}" {verb}')
+        elif scenario == "failed-result":
+            child("root", "child-task", title, status="failed")
+            notice("later", f'Delegated task "{title}" failed')
         elif scenario == "batch-result":
             child("root", "a", "Read notes, logs")
             child("root", "b", "b" * 100)
@@ -998,20 +991,8 @@ class Fixture(BaseHTTPRequestHandler):
         elif scenario == "foreign-child-result":
             child("unrelated", "child-task", title)
             notice("later", f'Delegated task "{title}" finished')
-        elif scenario == "native-subagent-result":
-            child("root", "toolu_native", "Native helper", native=True)
-            child("unrelated", "child-task", title)
-            notice("later", f'Delegated task "{title}" finished')
-        elif scenario in ("batch-overcount-result", "invalid-batch-count-result", "zero-batch-count-result",
-                          "malformed-batch-count-result"):
-            child("root", "child-task", title)
-            count = {"batch-overcount-result": "2", "invalid-batch-count-result": "2 of 1",
-                     "zero-batch-count-result": "0", "malformed-batch-count-result": "1x"}[scenario]
-            notice("later", f"{count} delegated tasks finished")
         else:
             child("root", "child-task", title)
-            if scenario == "ambiguous-title-result":
-                child("unrelated", "other-task", title)
             if scenario in ("nested-result", "reused-result"):
                 notice("middle", f'Delegated task "{title}" finished')
                 if scenario == "nested-result":

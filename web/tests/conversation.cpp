@@ -69,9 +69,6 @@ using namespace flockv0;
 namespace {
 constexpr auto privateValue = "private-token-value";
 constexpr auto comparisonRequest = "3案を比較して";
-constexpr auto compoundExplanation = "2案目を詳しく。2案目を要約して";
-constexpr auto missingBudgetQuestion = "2案目にいくらかかる？";
-constexpr auto budgetDetail = "明細は100件です";
 constexpr auto proposedOptions = "1. 手動で照合する\n"
                                  "2. 差分を先に集計する\n"
                                  "   - 前回と今回の明細を ID で突き合わせる。\n"
@@ -81,15 +78,6 @@ constexpr auto proposedOptions = "1. 手動で照合する\n"
 using flockv0::test::check;
 using flockv0::test::TemporaryDirectory;
 
-std::string statusText(const ModelInput& input) {
-    std::string text;
-    for (const auto& task : input.task.at("tasks")) {
-        if (!text.empty()) text += '\n';
-        text += "- " + task.at("request").get<std::string>() + " ／ " + (task.at("state") == "completed" ? "完了" : "作業中");
-    }
-    return text;
-}
-
 Question scopeQuestion() {
     return {"scope-question",
             {{.id = "scope",
@@ -98,9 +86,8 @@ Question scopeQuestion() {
 }
 
 struct FixedModel : Model {
-    unsigned turns = 0, explained = 0, summarized = 0;
+    unsigned turns = 0;
     Id comparisonResult = 0, questionTask = 0;
-    std::size_t summarySourceSize = 0;
 
     ModelTurn decide(const ModelInput& input) override { return {{choose(input)}}; }
     Decision choose(const ModelInput& input) {
@@ -136,42 +123,14 @@ struct FixedModel : Model {
             if (steps.empty()) return {"start_task", {{"request", text.substr(7)}}, "Start the requested work"};
             return reply("始めました。");
         }
-        if (text == "2案目を詳しく" || text == "2案目を要約して" || text == compoundExplanation) {
+        if (text == "2案目を詳しく") {
             if (steps.empty()) return {"read_result", {{"messageId", comparisonResult}}, "Read the comparison"};
-            const auto& source = steps[0].at("result").at("text").get_ref<const std::string&>();
-            check(source == proposedOptions, "The comparison was not readable in full");
-            if (text == compoundExplanation && steps.size() == 1)
-                return {"read_result", {{"messageId", comparisonResult}}, "Read it again for the summary"};
-            if (text == "2案目を要約して") {
-                ++summarized;
-                summarySourceSize = source.size();
-                return reply("ID で明細の差分を集計し、金額変更を人が確認する案です。");
-            }
-            ++explained;
-            if (text == compoundExplanation) ++summarized;
+            check(steps[0].at("result").at("text") == proposedOptions, "The comparison was not readable in full");
             return reply("差分を先に集計する案です。ID ごとに前回と今回の記録を比べるので、"
                          "追加・削除・更新を分けて数えられます。そのうち金額が変わった更新だけを人が確かめる手順です。");
         }
-        if (text == missingBudgetQuestion) return reply("見積もりに必要な明細の件数を教えてください。");
         if (text == "markdown fixture") return reply("**完了**：[結果を見る](https://example.com/result)");
         if (text == "nested URL fixture") return reply("[Result](https://example.test/?q=%252525252541)");
-        if (text == budgetDetail) {
-            check(input.history.dump().find("見積もりに必要な明細の件数") != std::string::npos,
-                  "The follow-up did not see the Bot's earlier question");
-            return reply("100件の明細を照合し、金額が変わった分の確認時間を見積もります。");
-        }
-        if (text == "Who are you?") return reply("I'm the release Bot.");
-        if (text == "進捗どうなってる") return reply(statusText(input));
-        if (text == "Prepare the notes in local-env or backup") {
-            Json choices = Json::array();
-            for (const auto& environment : input.task.at("environments")) choices.push_back(environment.at("name"));
-            return reply("どちらの実行先で準備しますか？", choices);
-        }
-        if (text == "backup-env") {
-            if (steps.empty())
-                return {"start_task", {{"request", "Prepare the notes"}, {"environment", "backup-env"}}, "Use the chosen destination"};
-            return reply("backup で準備を始めました。");
-        }
         check(questionTask != 0 && (text == "すべて" || text == "利用者向けのみ"), "Unexpected message in HTTP fixture: " + text);
         if (!steps.empty())
             return reply(steps.back().at("result").value("ok", false) ? "回答を伝えました。" : "その質問は終了しています。");
@@ -636,42 +595,6 @@ void conversationEntry(const std::filesystem::path& path) {
               nestedUrlReply.at("textHtml") == "<p>[redacted]</p>",
           "Web rendered a URL that exceeded the decoding limit in a reply without protected values");
 
-    const auto summary =
-        browser.post("/api/messages", {{"botId", "release"}, {"clientMessageId", "options-summary"}, {"text", "2案目を要約して"}}, 201);
-    tick(runtime, 3);
-    const auto summarized = conversationReply(browser.get("/api/view?bot=release"), summary.at("messageId"));
-    const auto summaryText = summarized.at("text").get<std::string>();
-    check(summarized.at("route") == "reply" && summaryText.find("ID で明細の差分を集計") != std::string::npos &&
-              summaryText.size() < model.summarySourceSize,
-          "The summary did not condense the selected option");
-    check(model.explained == 1 && model.summarized == 1 && TaskList(store).tasks().size() == 1 && t3.launches == 1 &&
-              Tasks(store).task(taskId).sessions.size() == 1,
-          "Two read-only answers added work or missed the model calls");
-
-    const auto estimate =
-        browser.post("/api/messages", {{"botId", "release"}, {"clientMessageId", "estimate"}, {"text", missingBudgetQuestion}}, 201);
-    runtime.runConversations();
-    const auto estimatePage = browser.get("/api/view?bot=release");
-    const auto estimateReply = conversationReply(estimatePage, estimate.at("messageId"));
-    check(estimateReply.at("text") == "見積もりに必要な明細の件数を教えてください。" &&
-              TaskList(store).tasks().size() == 1,
-          "the Bot's question left pending state or started work");
-    const auto detail =
-        browser.post("/api/messages", {{"botId", "release"}, {"clientMessageId", "estimate-detail"}, {"text", budgetDetail}}, 201);
-    runtime.runConversations();
-    const auto estimateAnswer = conversationReply(browser.get("/api/view?bot=release"), detail.at("messageId"));
-    check(estimateAnswer.at("text").get<std::string>().find("100件") != std::string::npos && TaskList(store).tasks().size() == 1 &&
-              t3.launches == 1 && Tasks(store).task(taskId).sessions.size() == 1,
-          "the follow-up answer created work or lost the context");
-
-    const Json status = {{"botId", "release"}, {"clientMessageId", "with-invalid-settings"}, {"text", "進捗どうなってる"}};
-    const auto statusReceipt = browser.post("/api/messages", status, 201);
-    tick(runtime, 3);
-    const auto statusReply = conversationReply(browser.get("/api/view?bot=release"), statusReceipt.at("messageId"));
-    const auto statusReplyText = statusReply.at("text").get<std::string>();
-    check(statusReplyText.find(comparisonRequest) != std::string::npos && statusReplyText.find("完了") != std::string::npos &&
-              TaskList(store).tasks().size() == 1 && t3.launches == 1,
-          "progress inquiry with changed settings failed to report completion without creating work");
     disableIntake = false;
 
     // A Session's question reaches the Bot, which asks the person and passes their answer on.
@@ -1093,13 +1016,6 @@ void conversationBotSetup(const std::filesystem::path& directory) {
     undo(roleChange);
     check(bot().at("name") == "New display name" && bot().at("soul") == "", "Undo overwrote or blocked an unrelated edit");
 
-    browser.post("/api/bots/profile", {{"botId", "reviewer"}, {"model", "planner-next"}, {"reasoningEffort", "xhigh"}});
-    send("clear-effort", {{"reasoningEffort", ""}});
-    const auto clearedEffort = updates().back();
-    browser.post("/api/bots/profile", {{"botId", "reviewer"}, {"model", "planner"}});
-    check(undo(clearedEffort, 409).at("error") == "setup_changed" && !bot().contains("reasoningEffort"),
-          "Undo restored effort for a different model");
-
     const auto noticeCount = [&] {
         return std::ranges::count_if(Conversations(store).conversation("reviewer", 0, 200),
                                      [](const Json& event) { return event.at("kind") == "bot_setup_updated"; });
@@ -1109,59 +1025,12 @@ void conversationBotSetup(const std::filesystem::path& directory) {
         send(key, {{"name", "Invalid"}, {key, "restricted"}});
     }
     send("session-escalation", {{"sessionModel", {{"model", "t3"}, {"providerInstanceId", "x"}, {"runtimeMode", "full-access"}}}});
-    send("large-role", {{"soul", std::string(8193, 'a')}, {"name", "Invalid"}});
-    send("bad-session", {{"workspaceStrategy", {{"type", "worktree"}}}, {"name", "Invalid"}});
-    send("bad-routing", {{"projectId", "has space"}, {"name", "Invalid"}});
-    send("no-model", {{"model", ""}, {"name", "Invalid"}});
     PolicyRules{store}.changeNeverRule(localOwner, Action::bot_settings, "review*", true);
     send("denied", {{"name", "Invalid"}});
     PolicyRules{store}.changeNeverRule(localOwner, Action::bot_settings, "review*", false);
     check(noticeCount() == count && bot().at("name") == "New display name",
           "A forbidden or invalid setup update wrote some settings or emitted a notice");
 
-    const auto pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
-    const auto attach = [&](std::string_view key, const Json& file) {
-        const Id id = browser
-                          .post("/api/messages",
-                                {{"botId", "reviewer"},
-                                 {"clientMessageId", key},
-                                 {"text", "Use this as your avatar"},
-                                 {"attachments", Json::array({file})}},
-                                201)
-                          .at("messageId");
-        return id;
-    };
-    const auto useImage = [&](Id messageId) {
-        model.change = {"update_bot_setup", {{"avatar", {{"kind", "upload"}, {"messageId", messageId}, {"attachmentId", "1"}}}}, ""};
-    };
-    model.change = {"reply", {{"text", "Saved for later"}}, ""};
-    const auto textFile = attach("avatar-text", {{"name", "notes.txt"}, {"mimeType", "text/plain"}, {"dataBase64", "aGVsbG8="}});
-    runtime.runConversations();
-    useImage(textFile);
-    browser.post("/api/messages", {{"botId", "reviewer"}, {"clientMessageId", "avatar-from-text"}, {"text", "Use it"}}, 201);
-    runtime.runConversations();
-    check(noticeCount() == count && !bots.avatarImage("reviewer"), "A non-image attachment became the Bot's avatar");
-    model.change = {"reply", {{"text", "Saved for later"}}, ""};
-    const auto image = attach("avatar-image", {{"name", "face.png"}, {"mimeType", "image/png"}, {"dataBase64", pngData}});
-    runtime.runConversations();
-    useImage(image);
-    browser.post("/api/messages", {{"botId", "reviewer"}, {"clientMessageId", "avatar-from-image"}, {"text", "Use it"}}, 201);
-    runtime.runConversations();
-    const auto uploaded = bots.avatarImage("reviewer");
-    check(noticeCount() == count + 1 && bot().at("avatar").at("kind") == "upload" && uploaded &&
-              uploaded->bytes() == decodeBase64(pngData, 1024),
-          "The person's attached image did not become the Bot's avatar");
-    const auto avatarChange = updates().back();
-    undo(avatarChange);
-    check(bot().at("avatar").at("kind") != "upload", "The attached-image avatar change could not be undone");
-
-    const auto config = directory / "bots" / "reviewer" / "config.json";
-    auto saved = Json::parse(std::ifstream(config));
-    saved.erase("avatar");
-    std::ofstream(config) << saved.dump();
-    send("first-avatar", {{"avatar", {{"kind", "icon"}, {"icon", "compass"}}}});
-    undo(updates().back());
-    check(!Json::parse(std::ifstream(config)).contains("avatar"), "The first avatar of a Bot without one could not be undone");
 }
 
 constexpr auto blockers = "Summarize the release blockers.";

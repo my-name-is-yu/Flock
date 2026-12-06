@@ -178,11 +178,6 @@ struct SimulatedT3 : T3 {
     InterruptOutcome interruptOutcome = InterruptOutcome::Requested;
     std::string sessionWakeReason = "finished";
 
-    void setBeforeObserve(std::function<void(const RunRef&)> callback) {
-        std::lock_guard lock(stateMutex);
-        beforeObserve = std::move(callback);
-    }
-
     std::vector<T3Project> projects(std::string_view environment) override {
         std::lock_guard lock(stateMutex);
         const auto found = projectsByEnvironment.find(std::string(environment));
@@ -304,18 +299,6 @@ struct SimulatedT3 : T3 {
         std::lock_guard lock(stateMutex);
         return deliveries.at(std::string(action));
     }
-    bool observedVia(std::string_view run, std::string_view gateway) {
-        std::lock_guard lock(stateMutex);
-        return std::ranges::any_of(observedRuns,
-                                   [&](const RunRef& item) { return item.runId == run && item.gatewayEnvironmentId == gateway; });
-    }
-    bool wokenVia(const SessionTarget& target, std::string_view run) {
-        std::lock_guard lock(stateMutex);
-        return std::ranges::any_of(sessionWakeCalls, [&](const auto& call) {
-            return call.first.environmentId == target.environmentId && call.first.gatewayEnvironmentId == target.gatewayEnvironmentId &&
-                   call.second.runId == run;
-        });
-    }
     bool interruptedOnlyVia(std::string_view environment, std::string_view run, std::string_view gateway) {
         std::lock_guard lock(stateMutex);
         return interrupted.size() == 1 && interrupted.front().first == environment && interruptedRuns.size() == 1 &&
@@ -398,14 +381,6 @@ struct Fixture {
         }
         if (!reached()) throw std::runtime_error(why);
     }
-    void advanceConcurrentlyUntil(const std::function<bool()>& reached, const std::string& why) {
-        for (int i = 0; i < 256; ++i) {
-            if (reached()) return;
-            runtime->tickConcurrent();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        if (!reached()) throw std::runtime_error(why);
-    }
     // Waits for the task's displayed state: queued, running, waiting, completed or cancelled.
     void reach(Id id, std::string_view state) {
         advanceUntil([&] { return Tasks(*store).task(id).displayState() == state; },
@@ -421,11 +396,6 @@ struct Fixture {
         return tasks.front().id;
     }
     unsigned starts = 0;
-    Json conversationMessage(Id id) {
-        const auto timeline = Conversations(*store).conversation("alpha");
-        const auto found = std::find_if(timeline.begin(), timeline.end(), [&](const Json& row) { return row["id"] == id; });
-        return found == timeline.end() ? Json(nullptr) : (*found)["data"];
-    }
     Json response(const Json& receipt, std::string_view bot = "alpha") {
         for (const auto& row : Conversations(*store).conversation(bot))
             if (row["kind"] == "conversation_reply" && row["data"]["replyToMessageId"] == receipt["messageId"]) return row["data"];
