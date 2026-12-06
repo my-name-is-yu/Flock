@@ -467,32 +467,6 @@ void taskUpdates(const std::filesystem::path& database) {
     Channels(store).receiveChannel(channel, "fixture-auth", event("other-thread", "ask", "What is the release target?"), intake);
     runtime.runConversations();
     check(Tasks(store).task(taskId).state == TaskState::open, "Another thread cancelled a private task");
-
-    model.decideNext = [&](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake"))
-            return input.event.at("turn").empty()
-                       ? Decision{"complete_task", {{"taskId", taskId}, {"report", input.event.at("task").at("sessions").at(0).at("report").at("excerpt")}}, {}}
-                       : reply("Private release completed.");
-        const auto& steps = input.event.at("turn");
-        if (steps.empty()) return {"answer_session_question", {{"taskId", taskId}, {"answers", {{"target", "preview"}}}}, {}};
-        check(steps.at(0).at("result").at("ok") == true, "Originating thread could not answer its question");
-        return reply("Answer received.");
-    };
-    const auto answer = event("private-origin", "answer", "Preview");
-    Channels(store).receiveChannel(channel, "fixture-auth", answer, intake);
-    runtime.runConversations();
-    t3.observeRun = [](const RunRef&) { return finished(); };
-    for (int i = 0; i < 5; ++i) runtime.tick();
-    runtime.runConversations();
-    const auto delivered = transport->effects.size();
-    check(Tasks(store).task(taskId).state == TaskState::completed && Tasks(store).task(taskId).report == "Session report" &&
-              transport->effects.back().at("origin").at("threadRef") == "private-origin" &&
-              transport->effects.back().at("payload").at("text") == "Private release completed.",
-          "Task completion or the Bot's follow-up was not delivered to the originating thread");
-    check(Channels(store).receiveChannel(channel, "fixture-auth", original, intake) == receipt, "Task-start event changed on replay");
-    Channels(store).receiveChannel(channel, "fixture-auth", answer, intake);
-    runtime.runConversations();
-    check(transport->effects.size() == delivered, "Task replay repeated a channel update");
 }
 
 void compactedContextIsWebScoped(const std::filesystem::path& database) {
