@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CXX = (".cpp", ".hpp")
 JS = (".js", ".mjs")
-CODE_DIRS = ("src/", "include/", "app/", "t3/", "web/")
+CODE_DIRS = ("src/", "include/", "app/", "t3/", "web/", "tests/")
 MAX_FILE_LINES = 400
 ALL = None  # marker: every line counts as changed
 # Where lines were only deleted, per file: the new-side lines around each deletion. They touch the function they are in.
@@ -85,33 +85,57 @@ def changed_lines(base: str, all_lines: bool) -> dict[str, set[int] | None]:
     return result
 
 
-def block_end(path: str, line: int) -> int:
-    """The line closing the first {...} block that opens at or after `line`: the body of a reported function."""
-    text = (ROOT / path).read_text(encoding="utf-8").splitlines()
-    depth, quote = 0, None
-    for number in range(line, len(text) + 1):
-        source, i = text[number - 1], 0
-        while i < len(source):
-            c = source[i]
-            if quote:
-                quote = None if c == quote else quote
-                i += 2 if c == "\\" else 1
-                continue
-            if source.startswith("//", i):
-                break
-            if c in "\"'`":
-                quote = c
-            elif c == "{":
-                depth += 1
-            elif c == "}":
-                depth -= 1
-                if depth < 0:
-                    return line  # the reported line was not followed by its own block
-                if depth == 0 and number > line:
-                    return number
+def scan_block(text: list[str], line: int) -> tuple[int, int]:
+    """The line closing the first {...} block that opens at or after `line`, and the deepest nesting of statement blocks
+    inside it (braces that open an initializer list do not count): the body of a reported function. Skips comments,
+    strings, template literals and C++ raw strings."""
+    source = "\n".join(text[line - 1:]) + "\n"
+    depth = deepest = 0
+    blocks: list[bool] = []  # per open brace: whether it opens a statement block
+    number, i, end = line, 0, None  # end: what closes the comment or literal being skipped
+    while i < len(source):
+        c = source[i]
+        if c == "\n":
+            number += 1
+            if end in ("\n", '"', "'"):
+                end = None  # a line comment ends, and a broken ordinary string literal does not run on
             i += 1
-        quote = quote if quote == "`" else None
-    return line
+            continue
+        if end:
+            if source.startswith(end, i):
+                i, end = i + len(end), None
+            else:
+                i += 2 if c == "\\" and end in "\"'`" else 1
+            continue
+        raw = re.match(r'R"([^(\s]{0,16})\(', source[i:i + 20]) if c == "R" and not (source[i - 1:i].isalnum() or source[i - 1:i] == "_") else None
+        if raw:
+            i, end = i + raw.end(), f'){raw.group(1)}"'
+            continue
+        two = source[i:i + 2]
+        if two in ("//", "/*"):
+            i, end = i + 2, "\n" if two == "//" else "*/"
+            continue
+        if c in "\"'`":
+            end = c
+        elif c == "{":
+            depth += 1
+            before = re.search(r"([)\];{}]|\b(?:else|do|try|const|mutable|noexcept|override|final))\s*$", source[max(0, i - 40):i])
+            blocks.append(bool(before) and (before.group(1) != "{" or not blocks or blocks[-1]))
+            deepest = max(deepest, blocks.count(True))
+        elif c == "}":
+            depth -= 1
+            if blocks:
+                blocks.pop()
+            if depth < 0:
+                return line, 0  # the reported line was not followed by its own block
+            if depth == 0 and number > line:
+                return number, deepest
+        i += 1
+    return line, 0
+
+
+def block_end(path: str, line: int) -> int:
+    return scan_block((ROOT / path).read_text(encoding="utf-8").splitlines(), line)[0]
 
 
 def touches(lines: set[int] | None, first: int, last: int) -> bool:
@@ -270,13 +294,16 @@ def typescript(changed: dict[str, set[int] | None]) -> list[Finding]:
 BASE = "origin/main"
 
 
-def measure(finding: Finding) -> dict[str, int]:
-    """A function rule's measurements, such as {'complexity': 47, 'lines': 120}; for ESLint, the message's numbers."""
+def measure(finding: Finding, source: list[str]) -> dict[str, int]:
+    """A function rule's measurements, such as {'complexity': 47, 'lines': 120}; for ESLint, the message's numbers.
+    clang-tidy names only the nesting level that crosses the threshold, so the deepest nesting is counted here."""
     if finding.path.endswith(JS):
         return {str(i): int(n) for i, n in enumerate(re.findall(r"\d+", finding.message))}
     text = f"{finding.message} {finding.detail}"
     found = {m.group(2): int(m.group(1)) for m in re.finditer(r"(\d+) (lines|statements|branches|parameters|variables)", text)}
-    found |= {"nesting": int(m.group(1)) for m in re.finditer(r"nesting level (\d+)", text)}
+    if re.search(r"nesting level \d+ starts here", text):
+        found["nesting"] = scan_block(source, finding.line)[1]
+        found["nested blocks"] = text.count("nesting level")
     found |= {"complexity": int(m.group(1)) for m in re.finditer(r"complexity of (\d+)", text)}
     return found
 
@@ -336,8 +363,8 @@ def not_worse_than_base(findings: list[Finding], build: Path) -> list[Finding]:
             now = (ROOT / f.path).read_text(encoding="utf-8").splitlines()
             before = git("show", f"{BASE}:{f.path}").splitlines()
             match = next((b for b in base[f.path] if identity(b, before) == identity(f, now)), None)
-            was = measure(match) if match else {}
-            if match and all(k in was and v <= was[k] for k, v in measure(f).items()):
+            was = measure(match, before) if match else {}
+            if match and all(k in was and v <= was[k] for k, v in measure(f, now).items()):
                 continue
         kept.append(f)
     return kept
