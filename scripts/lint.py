@@ -251,6 +251,8 @@ def typescript(changed: dict[str, set[int] | None]) -> list[Finding]:
         m = re.match(r"^(.+?)\((\d+),\d+\): error (.*)$", line)
         if m:
             found.append(Finding(m.group(1), int(m.group(2)), m.group(3)))
+    if r.returncode != 0 and not found:
+        sys.exit(f"lint: tsc failed\n{r.stdout}{r.stderr}")
     return found
 
 
