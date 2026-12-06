@@ -43,3 +43,4 @@ for test_name in flock_protected_input flock_supervised_policy; do
     ctest --test-dir "$build_dir" --build-config Debug --output-on-failure \
         --no-tests=error --parallel "$jobs" -R "^${test_name}$"
 done
+python3 "$source_dir/scripts/lint.py" --build "$build_dir"

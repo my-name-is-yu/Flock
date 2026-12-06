@@ -1,0 +1,33 @@
+# Rules for code written by people and agents alike. scripts/lint.py runs them on changed lines only,
+# so existing code meets them as it is rewritten. Keep functions small and flat: decode input into a
+# typed std::variant once, then std::visit it instead of comparing strings or nesting branches.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  performance-*,
+  -performance-enum-size,
+  readability-function-cognitive-complexity,
+  readability-function-size,
+  readability-else-after-return,
+  readability-simplify-boolean-expr,
+  readability-redundant-*,
+  readability-container-size-empty,
+  readability-inconsistent-declaration-parameter-name,
+  misc-unused-*,
+  misc-include-cleaner,
+  modernize-use-nullptr,
+  modernize-use-using,
+  modernize-loop-convert,
+  modernize-use-override,
+  cppcoreguidelines-pro-type-member-init,
+  hicpp-multiway-paths-covered
+WarningsAsErrors: '*'
+HeaderFilterRegex: '/(src|include|app|t3|web|tests)/'
+CheckOptions:
+  readability-function-cognitive-complexity.Threshold: 15
+  readability-function-cognitive-complexity.IgnoreMacros: true
+  readability-function-size.LineThreshold: 60
+  readability-function-size.ParameterThreshold: 5
+  readability-function-size.NestingThreshold: 3
+  misc-include-cleaner.IgnoreHeaders: 'nlohmann/.*;sqlite3\.h;curl/.*;openssl/.*;httplib\.h;cmark\.h'

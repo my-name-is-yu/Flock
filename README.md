@@ -16,7 +16,9 @@ cmake --build --preset release -j
 
 Install with `cmake --install build/release`. Run `./scripts/verify.sh` for the
 minimal common gate: build `flock` and the `flock_protected_input` and
-`flock_supervised_policy` test targets, then run both tests. It requires
+`flock_supervised_policy` test targets, run both tests, then lint the lines your
+branch changes with `scripts/lint.py` (clang-tidy 18+ and Node.js 20+; see
+AGENTS.md for the rules). It requires
 Python 3.10+. Run direct tests for the
 changed area; the common gate is not the full test suite. The opt-in
 `./scripts/verify-live.sh` requires configured T3/ChatGPT credentials and test

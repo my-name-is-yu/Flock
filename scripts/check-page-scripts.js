@@ -128,7 +128,7 @@ function statements(src) {
 const fs = require('fs');
 const path = require('path');
 const browser = new Set(`AbortController AbortSignal Array Blob Boolean CSS ClipboardItem CustomEvent Date DOMParser Element Error Event
-  EventSource File FileReader FormData Headers HTMLElement Image IntersectionObserver Intl JSON Map Math MutationObserver NaN Node
+  EventSource File FileReader FormData Headers HTMLAnchorElement HTMLElement Image IntersectionObserver Intl JSON Map Math MutationObserver NaN Node
   Notification Number Object Option Promise Proxy RangeError Reflect RegExp ResizeObserver Set String Symbol TextDecoder TextEncoder
   TypeError URL URLSearchParams Uint8Array WeakMap WeakSet atob btoa cancelAnimationFrame clearInterval clearTimeout console
   createImageBitmap crypto decodeURIComponent document encodeURIComponent fetch getComputedStyle globalThis history isNaN
