@@ -287,12 +287,16 @@ VALUES(?,?,?,?,?,?,?,?,?,?)
 }
 
 void TaskRecords::saveSession(Id task, const TaskSession& session) {
+    // A Session that stops without a report still moves its request's history, so record when it stops.
+    const auto status = taskSessionStatusName(session.status);
+    if (!session.active() && database.query("SELECT 1 FROM task_sessions WHERE id=? AND status<>?", {session.id, status}).next())
+        database.writeJournal(task, JournalKind::session_stopped, {{"sessionId", session.id}, {"status", status}});
     database.exec(R"SQL(
 UPDATE task_sessions SET name=?,environment_id=?,gateway_environment_id=?,project_id=?,thread_id=?,run_id=?,link=?,status=?,data=?
 WHERE id=? AND task_id=?
 )SQL",
                   {session.name, session.environmentId, session.gatewayEnvironmentId, session.projectId, session.threadId, session.runId,
-                   session.link, taskSessionStatusName(session.status), sessionData(session), session.id, task});
+                   session.link, status, sessionData(session), session.id, task});
 }
 
 void TaskRecords::recordRun(Id task, const TaskSession& session) {

@@ -76,14 +76,14 @@ std::vector<TaskData> TaskHistory::finishedTasks(std::string_view bot, Id before
 
 std::pair<Id, std::vector<TaskData>> TaskHistory::finishedTaskChangesSince(std::string_view bot, std::optional<Id> after) const {
     std::lock_guard lock(database_.mutex);
-    auto newest = database_.query("SELECT coalesce(max(id),0) FROM journal WHERE kind IN ('report','completed','cancelled','peer_completed')");
+    auto newest = database_.query("SELECT coalesce(max(id),0) FROM journal WHERE kind IN ('report','completed','cancelled','peer_completed','session_stopped')");
     newest.next();
     const auto through = newest.number(0);
     std::vector<TaskData> tasks;
     if (after && *after < through)
         tasks = loadTasks(records_, database_.query(R"SQL(
 SELECT DISTINCT j.task_id FROM journal j CROSS JOIN tasks t ON t.id=j.task_id
-WHERE j.kind IN ('report','completed','cancelled','peer_completed') AND j.id>? AND j.id<=? AND t.bot_id=?
+WHERE j.kind IN ('report','completed','cancelled','peer_completed','session_stopped') AND j.id>? AND j.id<=? AND t.bot_id=?
   AND NOT ()SQL" FLOCK_ACTIVE_WORK R"SQL()
 )SQL",
                                                     {*after, through, bot}));

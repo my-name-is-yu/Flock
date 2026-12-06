@@ -644,15 +644,17 @@ VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?)
 }
 
 TaskData TaskSends::openTask(Send& send) {
-    // An external MCP request opens its task before the Bot's turn; every Session the Bot starts in that turn, or in the turn
-    // for the client's answer to a clarifying question, joins it.
+    // An external MCP request opens its task before the Bot's turn; every Session the Bot starts in that turn, in the turn
+    // for the client's answer to a clarifying question, or in a wake turn about it, joins it.
     auto pending = database.query(R"SQL(
 SELECT id FROM tasks t WHERE bot_id=?1 AND state='open'
 AND ((source_message_id=?2 AND (NOT EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id)
                                 OR EXISTS (SELECT 1 FROM external_mcp_receipts r WHERE r.task_id=t.id)))
   OR EXISTS (SELECT 1 FROM messages m JOIN external_mcp_receipts r ON r.task_id=t.id
   WHERE m.id=?2 AND substr(m.client_message_id,1,length('external-mcp/'||r.connection_id||'/answer/'))='external-mcp/'||r.connection_id||'/answer/'
-    AND substr(m.text,1,length('(Reply about task '||t.id||' from'))='(Reply about task '||t.id||' from'))
+    AND substr(m.text,1,length('(Reply about task '||t.id||' from'))='(Reply about task '||t.id||' from')
+  OR EXISTS (SELECT 1 FROM messages m JOIN external_mcp_receipts r ON r.task_id=t.id
+  WHERE m.id=?2 AND json_extract(m.routing,'$.sessionWake.taskId')=t.id))
 ORDER BY id LIMIT 1
 )SQL",
                                   {send.message.bot, send.message.id});

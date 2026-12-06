@@ -37,6 +37,7 @@ enum class JournalKind {
     policy_denied,
     session_participation_stop,
     resource_used,
+    session_stopped,
 };
 
 struct JournalKeys {

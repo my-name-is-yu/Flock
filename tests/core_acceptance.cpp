@@ -486,9 +486,11 @@ void botCancelStopsTheRun() {
         }
         return {"interrupt_session", test::sessionIn(input, f.taskId), "Stop"};
     };
+    const auto before = TaskHistory(*f.store).finishedTaskChangesSince("alpha", 0).first;
     f.say("stop", "Stop it");
     f.pump(2);
     check(result.value("ok", false) && f.t3.interrupts == 1, "interrupt_session did not stop the Run: " + result.dump());
+    check(TaskHistory(*f.store).finishedTaskChangesSince("alpha", before).second.front().id == f.taskId, "The stopped request stayed out of Done");
 }
 
 void pauseDuringPreflightPreventsSend() {
