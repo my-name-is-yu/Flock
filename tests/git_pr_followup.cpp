@@ -89,7 +89,7 @@ private:
         if (!event.contains("gitEvent")) {
             const auto text = event.at("text").get<std::string>();
             if (text == initialAsk || text.starts_with("start: ")) {
-                if (steps.empty()) return {"start_task", {{"request", text == initialAsk ? text : text.substr(7)}}, {}};
+                if (steps.empty()) return {"start_session", {{"request", text == initialAsk ? text : text.substr(7)}}, {}};
                 if (text == initialAsk) createdTask = steps.back().at("result").at("taskId");
             }
             return {"reply", {{"text", "Received your request."}}, {}};

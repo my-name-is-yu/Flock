@@ -15,7 +15,7 @@
 #include <vector>
 
 namespace flockv0::test {
-// Saves a task the way a Bot turn's start_task does, for tests that need one without running a turn.
+// Saves a task the way a Bot turn's start_session does, for tests that need one without running a turn.
 inline Id saveTask(Store& store, TaskData task, std::vector<TaskSession> sessions = {}) {
     auto& impl = StoreAccess::get(store);
     std::lock_guard lock(impl.database.mutex);

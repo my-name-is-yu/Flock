@@ -398,7 +398,7 @@ void taskUpdates(const std::filesystem::path& database) {
                   "Missing preview origin wasn't reported as unsupported");
             return reply("Preview unavailable.");
         }
-        if (input.event.at("turn").empty()) return {"start_task", {{"request", "A private release task"}}, {}};
+        if (input.event.at("turn").empty()) return {"start_session", {{"request", "A private release task"}}, {}};
         return reply("Task started.");
     };
     Channels(store).receiveChannel(channel, "fixture-auth", publish, intake);
@@ -566,7 +566,7 @@ void sessionEvidence(const std::filesystem::path& database) {
     const auto channel = ChannelKind::slack;
     Runtime runtime(store, model, t3, [](auto) { return std::string{}; });
     model.decideNext = [](const ModelInput& input) -> Decision {
-        if (input.event.at("turn").empty()) return {"start_task", {{"request", "Private task"}}, {}};
+        if (input.event.at("turn").empty()) return {"start_session", {{"request", "Private task"}}, {}};
         return reply("Started");
     };
     Channels(store).receiveChannel(channel, "fixture-auth", event("private-origin", "start", "Start work"), intake);

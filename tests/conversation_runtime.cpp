@@ -86,7 +86,7 @@ Step start(Json args = Json::object()) {
     return [args](const ModelInput& input) {
         auto request = args;
         if (!request.contains("request")) request["request"] = input.event.at("text");
-        return Decision{"start_task", request, "Scripted request"};
+        return Decision{"start_session", request, "Scripted request"};
     };
 }
 Step send(Id id, Json extra = Json::object()) {
@@ -387,7 +387,7 @@ struct Fixture {
                      "state " + std::string(state) + " was not reached for task " + std::to_string(id) + ": " + task(id).dump());
     }
     std::string runOf(Id id) { return Tasks(*store).task(id).sessions.back().runId; }
-    // Starts a task the way a person does: a message the Bot answers with start_task.
+    // Starts a task the way a person does: a message the Bot answers with start_session.
     Id startTask(std::string request = "計測", Json args = Json::object()) {
         script(request, {start(std::move(args))});
         receive("start-" + std::to_string(++starts), request);
@@ -1119,7 +1119,7 @@ void usageReportSeparatesRequestsAndMarksMissingUsage() {
 void turnsKeepOneToolCatalog() {
     Fixture f;
     f.script("Start the report",
-             {[](const ModelInput&) { return Decision{"start_task", {{"request", "Write the report"}}, "Start it"}; }, say("Started.")});
+             {[](const ModelInput&) { return Decision{"start_session", {{"request", "Write the report"}}, "Start it"}; }, say("Started.")});
     f.receive("stable-catalog-start", "Start the report");
     const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
     f.reach(id, "running");
@@ -1362,7 +1362,7 @@ void existingSessionStartsNormalWork() {
                   [request](const ModelInput& input) {
                       const auto& sessions = input.event.at("turn").back().at("result").at("sessions");
                       check(sessions.size() == 1, "the chosen Session was not discoverable");
-                      return Decision{"start_task",
+                      return Decision{"start_session",
                                       {{"request", request}, {"sessionRef", sessions.front().at("sessionRef")}},
                                       "Start work in the chosen Session"};
                   }});

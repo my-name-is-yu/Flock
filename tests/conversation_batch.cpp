@@ -327,7 +327,7 @@ void prematureReplyIsNotRun() {
 void changingActionsShareOneResponse() {
     Fixture f;
     f.receive(
-        {call("start_task", {{"request", "Start the first task"}}), search, call("start_task", {{"request", "Start the second task"}})});
+        {call("start_session", {{"request", "Start the first task"}}), search, call("start_session", {{"request", "Start the second task"}})});
     f.runtime->runConversations();
     f.checkFinished(2);
     const auto& reviewed = f.model.turns.at(1);
@@ -339,7 +339,7 @@ void changingActionsShareOneResponse() {
 
 void replyEndsTheTurnAfterItsActions() {
     Fixture f;
-    f.receive({call("reply", {{"text", "Reviewed the results."}}), call("start_task", {{"request", "Start a task"}})});
+    f.receive({call("reply", {{"text", "Reviewed the results."}}), call("start_session", {{"request", "Start a task"}})});
     f.runtime->runConversations();
     f.checkFinished(1);
     check(f.query("SELECT count(*) FROM tasks") == "1", "The action before the reply did not run");
@@ -347,7 +347,7 @@ void replyEndsTheTurnAfterItsActions() {
 
 void failedActionSkipsLaterOnes() {
     Fixture f;
-    f.receive({call("cancel_task", {{"taskId", 4096}, {"generation", 0}}), call("start_task", {{"request", "Start a task"}}),
+    f.receive({call("cancel_task", {{"taskId", 4096}, {"generation", 0}}), call("start_session", {{"request", "Start a task"}}),
                call("reply", {{"text", "Premature reply"}})});
     f.runtime->runConversations();
     f.checkFinished(2);
@@ -403,7 +403,7 @@ void restartWithPartialResults() {
                                           "),'" + decisions.dump() + "','" + slots.dump() +
                                           "');"
                                           "INSERT INTO conversation_steps(message_id,step,decision) VALUES(" +
-                                          id + ",2,'[{\"tool\":\"start_task\",\"args\":{\"request\":\"Later action\"}}]');");
+                                          id + ",2,'[{\"tool\":\"start_session\",\"args\":{\"request\":\"Later action\"}}]');");
     f.restart();
     f.runtime->runConversations();
     f.checkFinished(2);

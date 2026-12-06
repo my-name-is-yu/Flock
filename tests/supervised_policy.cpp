@@ -78,7 +78,7 @@ struct FixtureModel : Model {
         if (in.event.contains("task") && in.event.at("task").contains("denied"))
             return {{{"reply", {{"text", "Not done: " + in.event.at("task").at("denied").get<std::string>()}}, "Tell the person"}}};
         if (in.event.contains("automation")) {
-            if (steps.empty()) return {{{"start_task", {{"request", in.event.at("text")}}, {}}}};
+            if (steps.empty()) return {{{"start_session", {{"request", in.event.at("text")}}, {}}}};
             // The Bot tells the person when Flock refused its work.
             const auto& result = steps.back().at("result");
             if (result.value("ok", true) == false)
@@ -176,7 +176,7 @@ void reopenStartTask(const std::filesystem::path& path) {
         Memory(store).memory(requester, "release", "write_memory",
                              {{"baseVersion", 0}, {"summary", "Update memory"}, {"content", "Use the old signing process."}});
         FixtureModel model;
-        model.action = {"start_task", {{"request", "Build the release"}}, "Start"};
+        model.action = {"start_session", {{"request", "Build the release"}}, "Start"};
         Adapter adapter;
         Runtime runtime(store, model, adapter, [](auto) { return std::string{}; });
         ConversationIntake(store).receive(requester, intake, "build", "Build the release");
@@ -191,7 +191,7 @@ void reopenStartTask(const std::filesystem::path& path) {
     Memory(reopened).memory(requester, "release", "write_memory",
                             {{"baseVersion", 1}, {"summary", "Update memory"}, {"content", "Use the current signing process."}});
     FixtureModel model;
-    model.action = {"start_task", {{"request", "Build the release"}}, "Start"};
+    model.action = {"start_session", {{"request", "Build the release"}}, "Start"};
     Adapter adapter;
     Runtime runtime(reopened, model, adapter, [](auto) { return std::string{}; });
     Inbox(reopened).decideInbox(requester, target(items.at(0)), "allow_once");

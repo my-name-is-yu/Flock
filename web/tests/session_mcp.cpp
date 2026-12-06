@@ -699,7 +699,7 @@ void sessionInvitations() {
                 ++invitations;
                 events[bot] = event;
                 if (inviteOnly) return reply();
-                for (const auto* tool : {"flock_session_events", "message_session", "start_task", "invite_bot"})
+                for (const auto* tool : {"flock_session_events", "message_session", "start_session", "invite_bot"})
                     check(std::ranges::find(input.tools, tool) != input.tools.end(), "The invited Bot lost an ordinary Session tool");
                 if (bot == "Triage Bot")
                     return {{{"message_session",
@@ -1267,7 +1267,7 @@ void stopChildSessions(std::string_view fixtureUrl, const std::filesystem::path&
             if (input.event.at("text") == "Confirm reactivation")
                 return {{{"reply", {{"text", "Back in the Session."}}, "Confirm reactivation"}}};
             const auto& steps = input.event.at("turn");
-            if (steps.empty()) return {{{"start_task", {{"request", input.event.at("text")}}, "Start a child task"}}};
+            if (steps.empty()) return {{{"start_session", {{"request", input.event.at("text")}}, "Start a child task"}}};
             task = steps.back().at("result").at("taskId");
             return {{{"reply", {{"text", "Task started."}}, "End the turn"}}};
         }

@@ -43,7 +43,7 @@ void classification() {
             "mcp_discover", "mcp_read_resource", "skill_list", "skill_read", "inspect_attachment", "git_find_repos"});
     expect(gated_read, {"flock_session_events", "read_channel_attachment", "read_memory", "memory_history", "git_repo_info",
                         "git_pr_status", "git_commit_status", "git_read_ci_logs"});
-    expect(exclusive, {"start_task",
+    expect(exclusive, {"start_session",
                        "send_to_task",
                        "change_task",
                        "answer_task_question",
@@ -168,7 +168,7 @@ void stepsProperty() {
     test::forAll("tool batch steps respect conflicts", 3000, [](test::Gen& gen) {
         static const std::vector<std::string> tools = {
             "workspace_write_file", "workspace_read_file", "workspace_search", "mcp_call_tool", "mcp_read_resource", "mcp_discover",
-            "find_tasks",           "read_memory",         "web_search",       "reply",         "start_task",        "write_memory"};
+            "find_tasks",           "read_memory",         "web_search",       "reply",         "start_session",        "write_memory"};
         static const std::vector<std::string> paths = {"a.txt",    "A.TXT",    "./a.txt", "dir/a.txt", "dir//a.txt", "Dir/./A.txt", "b",
                                                        "../a.txt", "/abs.txt", "dir/",    "",          "é.txt",      "É.TXT"};
         std::vector<ModelCall> calls;

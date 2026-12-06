@@ -150,7 +150,7 @@ struct Script final : Model {
             args["environments"] = nativeLinked || linkedOnly ? Json::array({nativeChoice}) : Json::array({"env-local", "env-mini"});
             if (!commit.empty()) args["commit"] = commit;
         }
-        return {{{"start_task", std::move(args), "Run the release verification"}}};
+        return {{{"start_session", std::move(args), "Run the release verification"}}};
     }
 };
 
@@ -399,7 +399,7 @@ void single(const Endpoint& local, const Endpoint& mini, const std::filesystem::
     fixture.advanceUntil([](const TaskData& task) { return task.state == TaskState::completed; },
                          "the restarted Bot did not complete the single Run");
     check(fixture.local.effects("t3_thread_launch").size() == 1 && fixture.mini.effects("t3_thread_launch").empty(),
-          "start_task without destinations must use only the default environment");
+          "start_session without destinations must use only the default environment");
 }
 
 void sendToOneDestination(const Endpoint& local, const Endpoint& mini, const std::filesystem::path& directory) {

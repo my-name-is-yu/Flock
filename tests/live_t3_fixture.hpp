@@ -42,7 +42,7 @@ public:
         ++calls;
         if (!input.event.value("turn", Json::array()).empty()) return {{{"reply", {{"text", "Done."}}, "Live fixture"}}, {}};
         if (!input.event.contains("sessionWake"))
-            return {{{"start_task", {{"request", input.event.at("text")}}, "Live fixture"}}, {}};
+            return {{{"start_session", {{"request", input.event.at("text")}}, "Live fixture"}}, {}};
         const auto& task = input.event.at("task");
         for (const auto& session : task.at("sessions"))
             if (session.contains("question")) {

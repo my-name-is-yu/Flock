@@ -81,7 +81,7 @@ public:
             return event.at("turn").empty()
                        ? Decision{"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", "Checked"}}, "The work finished"}
                        : Decision{"no_reply", Json::object(), "Closed"};
-        if (event.at("turn").empty()) return {"start_task", {{"request", event.at("text")}}, "Start the requested work"};
+        if (event.at("turn").empty()) return {"start_session", {{"request", event.at("text")}}, "Start the requested work"};
         return {"no_reply", Json::object(), "Started"};
     }
 };
@@ -232,7 +232,7 @@ void responseContract() {
         {{"kind", "conversation_turn"}, {"text", "Check the release"}, {"turn", Json::array()}},
         Json::array({{{"text", "Older turn"}}}),
         {"New SOUL", "Current MEMORY"},
-        {"reply", "start_task", "complete_task", "cancel_task"},
+        {"reply", "start_session", "complete_task", "cancel_task"},
         {{"modelProvider", "chatgpt"}, {"model", "fixture-slug"}, {"secret", "must-stay-local"}},
     };
     const auto request = responseRequest(input);
@@ -281,7 +281,7 @@ void responseContract() {
               "conversation instructions changed with the event or the offered tools");
     }
 
-    input.tools = {"start_task",
+    input.tools = {"start_session",
                    "send_to_task",
                    "answer_session_question",
                    "cancel_task",
@@ -320,7 +320,7 @@ void responseContract() {
             {{{"type", "function_call"}, {"name", tool}, {"namespace", "flock"}, {"status", "completed"}, {"arguments", args.dump()}}});
     };
     const auto rejected = [](const Json& output, const Json& request) { return responseDecision(output, request).rejections.contains(0); };
-    check(rejected(modelCall("start_task", {{"request", "Start work"}, {"reason", "Extra"}}), turn),
+    check(rejected(modelCall("start_session", {{"request", "Start work"}, {"reason", "Extra"}}), turn),
           "Conversation routing accepted an undeclared rationale");
     const Json searchArgs{{"query", "staging"}, {"project", "Release"}, {"fromTime", "2026-11-21T00:00:00Z"}, {"limit", 2}};
     const Json eventArgs{{"sessionRef", "opaque-session"}, {"operation", "get_attachment"}, {"attachmentRef", "opaque-attachment"}};
@@ -339,7 +339,7 @@ void responseContract() {
     check(mixed.calls.size() == 2 && mixed.calls[0].tool == "flock_session_search" &&
               mixed.calls[1].tool == "check_environment_readiness" && mixed.rejections.empty(),
           "Mixed Session and readiness reads were not decoded in order");
-    mixedCalls.push_back(modelCall("start_task", {{"request", "Start work"}}).front());
+    mixedCalls.push_back(modelCall("start_session", {{"request", "Start work"}}).front());
     mixedCalls.push_back(modelCall("reply", {{"unexpected", "Sensitive data"}}).front());
     const auto partial = responseDecision(mixedCalls, batchRequest);
     check(partial.calls.size() == 4 && partial.rejections.size() == 2 && partial.rejections.contains(2) && partial.rejections.contains(3) &&

@@ -153,7 +153,7 @@ Json invoke(Store& store, Runtime& runtime, Script& model, std::string id, std::
 }
 
 Id startTask(Store& store, Runtime& runtime, Script& model, std::string key) {
-    return invoke(store, runtime, model, std::move(key), "start_task", {{"request", "Ship the tested change"}}).at("taskId").get<Id>();
+    return invoke(store, runtime, model, std::move(key), "start_session", {{"request", "Ship the tested change"}}).at("taskId").get<Id>();
 }
 
 bool recordedMutationReason(const Json& history, std::string_view tool) {

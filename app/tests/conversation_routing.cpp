@@ -101,7 +101,7 @@ void parallelDestinations() {
     Store store(temp.path / "state.db");
     T3Connections(store).connect("mini-env", localOwner.id, 48123);
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    model.action = {"start_task",
+    model.action = {"start_session",
                     {{"request", "Verify the release"},
                      {"environments", {{{"environment", "mini-env"}, {"projectId", "mini-project"}}, "env-canonical"}},
                      {"commit", std::string(40, 'A')}},

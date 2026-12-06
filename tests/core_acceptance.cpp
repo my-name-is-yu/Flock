@@ -250,7 +250,7 @@ struct Fixture {
         runtime->runConversations();
         return receipt;
     }
-    // Starts a task with start_task in the turn of one message, and returns the start result.
+    // Starts a task with start_session in the turn of one message, and returns the start result.
     Json start(Json args = Json::object(), std::string_view text = "Check the release") {
         Json result;
         auto previous = model.script;
@@ -261,7 +261,7 @@ struct Fixture {
                 return {"reply", {{"text", "Started."}}, "Tell the person"};
             }
             args["request"] = input.event.at("text");
-            return {"start_task", args, "Start the work"};
+            return {"start_session", args, "Start the work"};
         };
         say("start-" + std::to_string(++starts), text);
         model.script = previous;
@@ -537,7 +537,7 @@ void supervisedLaunchWaitsForApproval() {
                 result = turn.back().at("result");
                 return {"reply", {{"text", "Done."}}, "Tell the person"};
             }
-            return {"start_task", {{"request", "Build the release"}}, "Start"};
+            return {"start_session", {{"request", "Build the release"}}, "Start"};
         };
         f.say("supervised", "Build the release");
         const auto items = Inbox(*f.store).inbox(localOwner);
