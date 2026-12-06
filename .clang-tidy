@@ -6,6 +6,7 @@ Checks: >
   bugprone-*,
   -bugprone-easily-swappable-parameters,
   performance-*,
+  -performance-enum-size,
   readability-function-cognitive-complexity,
   readability-function-size,
   readability-else-after-return,
