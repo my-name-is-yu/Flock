@@ -29,9 +29,12 @@ JS = (".js", ".mjs")
 CODE_DIRS = ("src/", "include/", "app/", "t3/", "web/")
 MAX_FILE_LINES = 400
 ALL = None  # marker: every line counts as changed
+# Where lines were only deleted, per file: the new-side lines around each deletion. They touch the function they are in.
+DELETIONS: dict[str, set[int]] = {}
 # Rules about a whole function: a change anywhere in its body brings it under the rule.
-FUNCTION_RULES = ("readability-function-", "complexity]", "max-lines-per-function]", "max-params]", "max-depth]",
-                  "max-nested-callbacks]", "consistent-return]")
+# max-depth is not one: ESLint reports it on the nested statement, with that statement's range.
+FUNCTION_RULES = ("readability-function-", "complexity]", "max-lines-per-function]", "max-params]", "max-nested-callbacks]",
+                  "consistent-return]")
 
 # Repository rules, checked on added lines. Each names the shape to use instead.
 LINE_RULES = [
@@ -73,6 +76,8 @@ def changed_lines(base: str, all_lines: bool) -> dict[str, set[int] | None]:
         for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", git("diff", "-U0", base, "--", f), re.M):
             start, count = int(m.group(1)), int(m.group(2) or "1")
             lines.update(range(start, start + count))
+            if count == 0:
+                DELETIONS.setdefault(f, set()).update((start, start + 1))
         result[f] = lines
     return result
 
@@ -97,6 +102,8 @@ def block_end(path: str, line: int) -> int:
                 depth += 1
             elif c == "}":
                 depth -= 1
+                if depth < 0:
+                    return line  # the reported line was not followed by its own block
                 if depth == 0 and number > line:
                     return number
             i += 1
@@ -106,6 +113,10 @@ def block_end(path: str, line: int) -> int:
 
 def touches(lines: set[int] | None, first: int, last: int) -> bool:
     return lines is ALL or any(first <= n <= last for n in lines)
+
+
+def touches_function(path: str, lines: set[int] | None, first: int, last: int) -> bool:
+    return touches(lines, first, last) or touches(DELETIONS.get(path, set()), first, last)
 
 
 def line_rules(changed: dict[str, set[int] | None]) -> list[Finding]:
@@ -141,11 +152,20 @@ def translation_units(changed: dict[str, set[int] | None], build: Path) -> list[
         sys.exit(f"lint: {db} not found; configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON (the dev preset does) or pass --build")
     sources = {str(Path(e["file"]).resolve()) for e in json.loads(db.read_text())}
     units = {str(ROOT / f) for f in changed if f.endswith(".cpp") and str(ROOT / f) in sources}
+    files = [ROOT / f for f in git("ls-files").splitlines() if f.endswith(CXX)]
+    includes = {f: set(re.findall(r'#include "(?:.*/)?([^"/]+)"', f.read_text(errors="ignore"))) for f in files}
     for header in (f for f in changed if f.endswith(".hpp")):
-        include = re.compile(rf'#include "(.*/)?{re.escape(Path(header).name)}"')
-        user = next((s for s in sorted(sources) if s.startswith(str(ROOT)) and include.search(Path(s).read_text(errors="ignore"))), None)
-        if user:
-            units.add(user)
+        # Follow includes through other headers until a compiled source includes the header.
+        names, seen, user = [Path(header).name], set(), None
+        while names and not user:
+            name = names.pop(0)
+            seen.add(name)
+            users = sorted(f for f, included in includes.items() if name in included)
+            user = next((str(f) for f in users if str(f) in sources), None)
+            names += [f.name for f in users if f.suffix == ".hpp" and f.name not in seen]
+        if not user:
+            sys.exit(f"lint: no compiled source includes {header}; clang-tidy cannot check it")
+        units.add(user)
     return sorted(units)
 
 
@@ -160,6 +180,9 @@ def clang_tidy(changed: dict[str, set[int] | None], build: Path) -> list[Finding
 
     def run(unit: str) -> str:
         r = subprocess.run([tidy, "-p", str(build), "--quiet", unit], capture_output=True, text=True)
+        # Findings also fail the run; a failure without any finding means clang-tidy did not analyze the file.
+        if r.returncode != 0 and not any(DIAGNOSTIC.match(line) for line in r.stdout.splitlines()):
+            sys.exit(f"lint: clang-tidy failed on {unit}\n{r.stderr}")
         return r.stdout
 
     found: set[Finding] = set()
@@ -186,7 +209,9 @@ def keep_group(group: list[tuple[str, int, str]], changed: dict[str, set[int] | 
     numbers = [n for p, n, _ in group if p == path]
     if any(rule in message for rule in FUNCTION_RULES):
         numbers.append(block_end(relative, line))
-    return [Finding(relative, line, message.replace(",-warnings-as-errors", ""))] if touches(changed[relative], min(numbers), max(numbers)) else []
+    touched = touches_function if any(rule in message for rule in FUNCTION_RULES) else lambda _, *rest: touches(*rest)
+    keep = touched(relative, changed[relative], min(numbers), max(numbers))
+    return [Finding(relative, line, message.replace(",-warnings-as-errors", ""))] if keep else []
 
 
 def node_tool(tool: str, package: str) -> list[str]:
@@ -206,8 +231,9 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
         path = os.path.relpath(report["filePath"], ROOT)
         for m in report["messages"]:
             line, rule = m.get("line", 1), f"{m.get('ruleId')}]"
-            last = max(m.get("endLine", line), block_end(path, line) if rule in FUNCTION_RULES else line)
-            if touches(changed[path], line, last):
+            function = rule in FUNCTION_RULES
+            last = max(m.get("endLine", line), block_end(path, line) if function else line)
+            if touches_function(path, changed[path], line, last) if function else touches(changed[path], line, last):
                 found.append(Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]"))
     return found
 
