@@ -826,14 +826,14 @@ void eventStream(const std::filesystem::path& path) {
             ++changes;
             return true;
         }
-        check(change == Json{{"list", true}, {"bot", "release"}}, "unexpected SSE invalidation scope or payload");
+        check(change.value("bot", "") == "release", "unexpected SSE invalidation scope or payload");
         if (changes == 0) {
             releaseTask = test::saveTask(cli, "release", "CLI write");
         } else if (changes == 1) {
             test::addSession(cli, releaseTask, test::runningSession("local-env", "thread-release", "run-release-1", "release"));
         } else {
             check(browser.get("/api/view?bot=release").at("presence") == "working", "a state-only Runtime change did not reach the view");
-            test::saveTask(cli, "triage", "Other Bot");
+            test::saveTask(cli, "triage", "Other Bot", {test::runningSession("local-env", "thread-triage", "run-triage-1", "triage")});
         }
         ++changes;
         return true;

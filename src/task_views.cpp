@@ -48,10 +48,13 @@ std::vector<TaskData> TaskList::tasks(std::string_view bot, Id before, unsigned 
                                                {bot, bot, before, before, std::clamp(limit, 1u, 200u)}));
 }
 
-// Work is active until no Session of it is running; the Bot, not a task state, decides when work is done.
-#define FLOCK_ACTIVE_WORK                                                                                                   \
-    "t.state='open' AND (NOT EXISTS(SELECT 1 FROM task_sessions s WHERE s.task_id=t.id) OR EXISTS(SELECT 1 FROM task_sessions s" \
+// Work is active until no Session of it is running; the Bot, not a task state, decides when work is done. A request with no
+// Session yet is active while the Bot's turn for it runs.
+#define FLOCK_ACTIVE_WORK                                                                                                    \
+    "t.state='open' AND (NOT EXISTS(SELECT 1 FROM task_sessions s WHERE s.task_id=t.id) AND EXISTS(SELECT 1 FROM "           \
+    "conversation_turns c WHERE c.message_id=t.source_message_id AND c.status<>'done') OR EXISTS(SELECT 1 FROM task_sessions s" \
     " WHERE s.task_id=t.id AND s.status IN ('sending','running','question','unknown')))"
+#define FLOCK_HISTORY_KINDS "('report','completed','cancelled','peer_completed','session_stopped','conversation_reply')"
 std::vector<TaskData> TaskList::activeTasks(std::string_view bot) const {
     std::lock_guard lock(database_.mutex);
     return loadTasks(records_, database_.query("SELECT id FROM tasks t WHERE bot_id=? AND " FLOCK_ACTIVE_WORK " ORDER BY id DESC", {bot}));
@@ -76,14 +79,14 @@ std::vector<TaskData> TaskHistory::finishedTasks(std::string_view bot, Id before
 
 std::pair<Id, std::vector<TaskData>> TaskHistory::finishedTaskChangesSince(std::string_view bot, std::optional<Id> after) const {
     std::lock_guard lock(database_.mutex);
-    auto newest = database_.query("SELECT coalesce(max(id),0) FROM journal WHERE kind IN ('report','completed','cancelled','peer_completed','session_stopped')");
+    auto newest = database_.query("SELECT coalesce(max(id),0) FROM journal WHERE kind IN " FLOCK_HISTORY_KINDS);
     newest.next();
     const auto through = newest.number(0);
     std::vector<TaskData> tasks;
     if (after && *after < through)
         tasks = loadTasks(records_, database_.query(R"SQL(
-SELECT DISTINCT j.task_id FROM journal j CROSS JOIN tasks t ON t.id=j.task_id
-WHERE j.kind IN ('report','completed','cancelled','peer_completed','session_stopped') AND j.id>? AND j.id<=? AND t.bot_id=?
+SELECT DISTINCT t.id FROM journal j CROSS JOIN tasks t ON t.id=j.task_id OR t.source_message_id=j.reply_to_message_id
+WHERE j.kind IN )SQL" FLOCK_HISTORY_KINDS R"SQL( AND j.id>? AND j.id<=? AND t.bot_id=?
   AND NOT ()SQL" FLOCK_ACTIVE_WORK R"SQL()
 )SQL",
                                                     {*after, through, bot}));
