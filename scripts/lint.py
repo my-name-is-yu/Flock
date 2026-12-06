@@ -123,7 +123,9 @@ def scan_block(text: list[str], line: int) -> tuple[int, int]:
             if regex:
                 i += regex.end()
                 continue
-        if c in "\"'`":
+        if c == "'" and re.match(r"[0-9A-Fa-f]'[0-9A-Fa-f]", source[i - 1:i + 2]) and re.search(r"\b0?[xXbB]?[0-9A-Fa-f']+$", source[:i]):
+            pass  # a C++ digit separator, as in 1'000
+        elif c in "\"'`":
             end = c
         elif c == "{":
             # A member initializer (": n{") or a default argument ("= {}") at the top level is not the body.
