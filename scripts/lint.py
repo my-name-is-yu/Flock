@@ -374,26 +374,29 @@ ZERO_JS_LIMITS = ["complexity: [error, 0]", "max-params: [error, 0]", "max-neste
 
 
 def js_metrics(path: str, base: bool) -> dict[str, dict[str, int]]:
-    """Every function's measures in one Web script, keyed by the stripped line ESLint reports them on, with all limits at zero.
-    Nesting depth is counted over the function's body, since ESLint reports max-depth on the nested statement."""
-    rules = ZERO_JS_LIMITS
-    if base:
-        findings, source = base_findings(path, rules), git("show", f"{BASE}:{path}").splitlines()
-    else:
-        overrides = [arg for rule in rules for arg in ("--rule", rule)]
-        r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", *overrides, path], cwd=ROOT, capture_output=True, text=True)
-        findings = [Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]")
-                    for report in json.loads(r.stdout or "[]") for m in report["messages"]]
-        source = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    """Every function's measures in one Web script, keyed by the line it starts on, with all limits at zero. ESLint reports
+    max-depth on each nested statement; the deepest one counts for the innermost function around it."""
+    overrides = [arg for rule in ZERO_JS_LIMITS + ["max-depth: [error, 0]"] for arg in ("--rule", rule)]
+    source = git("show", f"{BASE}:{path}") if base else (ROOT / path).read_text(encoding="utf-8")
+    r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", *overrides, "--stdin", "--stdin-filename", path],
+                       cwd=ROOT, input=source, capture_output=True, text=True)
+    messages = [m for report in json.loads(r.stdout or "[]") for m in report["messages"]]
+    lines = source.splitlines()
+    functions = [(m["line"], m.get("endLine", m["line"])) for m in messages if m.get("ruleId") == "max-lines-per-function"]
     metrics: dict[str, dict[str, int]] = {}
-    for f in findings:
+    for m in messages:
+        rule, line = m.get("ruleId") or "", m.get("line", 1)
         # The measure follows the function's name: "complexity of N" or "(N)".
-        rule, number = re.search(r"\[([\w-]+)\]$", f.message), re.search(r"(?:complexity of |\()(\d+)", f.message.split("'")[-1])
-        if rule and number and f.line <= len(source) and f"{rule.group(1)}]" in FUNCTION_RULES:
-            measures = metrics.setdefault(function_key(source, f.line), {})
-            measures[rule.group(1)] = max(measures.get(rule.group(1), 0), int(number.group(1)))
-            if rule.group(1) == "max-lines-per-function":
-                measures["depth"] = scan_block(source, f.line)[1]
+        number = re.search(r"(?:complexity of |\()(\d+)", m["message"].split("'")[-1])
+        if not number or line > len(lines) or f"{rule}]" not in FUNCTION_RULES:
+            continue
+        if rule == "max-depth":
+            around = [f for f in functions if f[0] <= line <= f[1]]
+            if not around:
+                continue
+            line = min(around, key=lambda f: f[1] - f[0])[0]
+        measures = metrics.setdefault(function_key(lines, line), {})
+        measures[rule] = max(measures.get(rule, 0), int(number.group(1)))
     return metrics
 
 
