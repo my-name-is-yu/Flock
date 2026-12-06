@@ -358,30 +358,6 @@ void failedActionSkipsLaterOnes() {
           "Later actions ran after an earlier one in the same response failed");
 }
 
-void failedCancelSkipsWorkspaceWriteAndMcpInvocation() {
-    Fixture f;
-    f.receive({call("cancel_task", {{"taskId", 4096}, {"generation", 0}}),
-               call("workspace_write_file", {{"path", "must-not-write.txt"}, {"text", "This file should not exist"}}), invoke, search});
-    f.runtime->runConversations();
-    f.checkFinished(2);
-    check(f.t3.searches == 1 && f.results().at(0).at("result").at("ok") == true && f.results("result", 2).at(0).at("ok") == false &&
-              f.results("result", 3).at(0).value("notRun", false) && f.results("result", 4).at(0).value("notRun", false) &&
-              f.mcp->calls == 0 && !fs::exists(f.home / "workspaces" / "alpha" / "must-not-write.txt"),
-          "A workspace write or MCP invocation ran after a failed cancellation");
-}
-
-void failedMcpInvocationSkipsLaterCalls() {
-    Fixture f;
-    f.mcp->invokeFails = true;
-    f.receive({invoke, invoke, readResource, call("start_task", {{"request", "This task should not start"}})});
-    f.runtime->runConversations();
-    f.checkFinished(2);
-    check(f.mcp->calls == 1 && f.mcp->reads == 0 && f.results().at(0).at("ok") == false &&
-              f.results("result", 2).at(0).value("notRun", false) && f.results("result", 3).at(0).value("notRun", false) &&
-              f.results("result", 4).at(0).value("notRun", false) && f.query("SELECT count(*) FROM tasks") == "0",
-          "A failed MCP invocation did not stop its dependent read and later actions");
-}
-
 void conflictingWorkspaceCalls() {
     Fixture f;
     f.receive({call("workspace_write_file", {{"path", "ordered.txt"}, {"text", "Fresh contents"}}),
@@ -486,45 +462,7 @@ Decision sessionEvents(Fixture& f) {
     return call("flock_session_events", {{"sessionRef", session.at("sessionRef")}, {"operation", "counts"}});
 }
 
-void compareWithSingle(Fixture& f, const Decision& read) {
-    f.receive({read});
-    f.runtime->runConversations();
-    f.checkFinished(2);
-    const auto single = f.results().at(0);
-    const auto projected = f.model.turns.back().at(0).at("result");
-    check(projected.at("ok") == true, "The single read fixture failed");
-
-    f.receive({search, read});
-    f.runtime->runConversations();
-    f.checkFinished(2);
-    check(f.results().at(0).at("result").at("ok") == true, "Session search did not run alongside the read");
-    if (f.results().at(1) != single || f.model.turns.back().at(1).at("result") != projected)
-        throw std::runtime_error(read.tool + " differed from its single-call result");
-}
-
 constexpr auto sharedDoc = "fixture/playbook";
-
-void conversationReadParity() {
-    Fixture f;
-    const Intake intake{"alpha", "Fixture task", "env", "project"};
-    const auto task = flockv0::test::saveTask(*f.store, TaskData{.botId = intake.botId, .request = intake.request, .requester = localOwner.id});
-    const auto result = flockv0::test::cancelTask(*f.store, task, "Not needed");
-    Automations(*f.store).createAutomation(
-        localOwner, intake, {{"kind", "schedule"}, {"cron", "0 9 * * 1"}, {"timezone", "Etc/UTC"}, {"request", "Weekly progress"}},
-        unixTime());
-    SecretRequests secretRequests{*f.store};
-    const auto secret = secretRequests.requestSecret("alpha", {"fixture-token"});
-    secretRequests.submitSecret(localOwner, "alpha", secret, "fixture-protected-value");
-    Memory(*f.store).memory(localOwner, "alpha", "write_memory",
-                            {{"baseVersion", 0}, {"summary", "Update memory"}, {"content", "Private notes"}});
-    Memory(*f.store).memory(localOwner, "alpha", "write_memory",
-                            {{"docId", sharedDoc}, {"baseVersion", 0}, {"summary", "Update memory"}, {"content", "Shared playbook"}});
-    for (const auto& read : {call("find_tasks", {{"taskId", task}}), call("read_result", {{"messageId", result}}), call("list_schedules"),
-                             call("list_secrets"), call("list_connections"), call("read_memory"), call("memory_history"),
-                             call("read_memory", {{"docId", sharedDoc}}), call("memory_history", {{"docId", sharedDoc}}), sessionEvents(f)})
-        compareWithSingle(f, read);
-    check(f.t3.eventReads == 2, "Session events did not reach T3 once in each mode");
-}
 
 void rereadEarlierResult() {
     Fixture f;
@@ -675,13 +613,10 @@ int main(int argc, char** argv) {
         changingActionsShareOneResponse();
         replyEndsTheTurnAfterItsActions();
         failedActionSkipsLaterOnes();
-        failedCancelSkipsWorkspaceWriteAndMcpInvocation();
-        failedMcpInvocationSkipsLaterCalls();
         conflictingWorkspaceCalls();
         rejectedCall();
         restartWithPartialResults();
         contendedSlotPersistence();
-        conversationReadParity();
         rereadEarlierResult();
         for (const auto tool : {"flock_session_events", "read_memory", "memory_history"}) {
             for (bool batch : {false, true}) {

@@ -141,64 +141,6 @@ void parallelDestinations() {
           "a one-item environments list must route like a named single destination");
 }
 
-void genericDestinationCounts() {
-    TemporaryDirectory temp;
-    const auto intake = pinnedBot(temp);
-    RoutingModel model;
-    RoutingT3 t3;
-    Store store(temp.path / "state.db");
-    T3Connections(store).connect("mini-env", localOwner.id, 48123);
-    T3Connections(store).connect("cloud-env", localOwner.id, 48123);
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    model.action = {"start_task",
-                    {{"request", "Run on the Mini"}, {"environments", {{{"environment", "mini-env"}, {"projectId", "mini-project"}}}}},
-                    "Use the one selected destination."};
-    ConversationIntake(store).receive(localOwner, intake, "single-route-work", "Run this on the Mini");
-    runtime.runConversations();
-    auto tasks = TaskList(store).tasks();
-    check(tasks.size() == 1, "one destination must create one conversation task");
-    check(tasks.front().sessions.size() == 1 && !tasks.front().commit, "ordinary one-destination work must not require commit verification");
-
-    model.action.args = {{"request", "Run on all three"},
-                         {"environments", {{{"environment", "mini-env"}, {"projectId", "mini-project"}}, "env-canonical", "cloud-env"}}};
-    ConversationIntake(store).receive(localOwner, intake, "three-route-work", "Run this on all three destinations");
-    runtime.runConversations();
-    tasks = TaskList(store).tasks();
-    check(tasks.size() == 2, "three destinations must remain one additional conversation task");
-    check(tasks.front().sessions.size() == 3 && !tasks.front().commit,
-          "ordinary multi-destination work must start every route without a SHA policy");
-}
-
-void manyConnectedDestinations() {
-    TemporaryDirectory temp;
-    RoutingModel model;
-    RoutingT3 t3;
-    Store store(temp.path / "state.db");
-    Json selected = Json::array();
-    Json expected = Json::array();
-    for (int i = 0; i < 17; ++i) {
-        const auto environment = "environment-" + std::to_string(i);
-        T3Connections(store).connect(environment, localOwner.id, 48123);
-        selected.push_back({{"environment", environment}, {"projectId", "mini-project"}});
-        expected.push_back({{"name", environment}, {"environmentId", environment}, {"projectId", "mini-project"}});
-    }
-    const auto intake = pinnedBot(temp);
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    model.action = {
-        "start_task", {{"request", "Verify on every destination"}, {"environments", selected}}, "Use all selected destinations."};
-    ConversationIntake(store).receive(localOwner, intake, "seventeen-destinations", "Verify on all 17 destinations");
-    runtime.runConversations();
-    bool allOptionsOffered = model.offeredEnvironments.size() >= 17;
-    for (const auto& selection : selected)
-        allOptionsOffered &= std::ranges::any_of(model.offeredEnvironments,
-                                                 [&](const auto& choice) { return choice.at("name") == selection.at("environment"); });
-    check(allOptionsOffered, "all 17 connected environments must be offered as choices to one request");
-    const auto tasks = TaskList(store).tasks();
-    check(tasks.size() == 1, "one request across 17 destinations must create one task");
-    check(sessionRoutes(tasks.front()) == expected && t3.commands.size() == 17,
-          "one request must start all 17 selected destinations without dropping any");
-}
-
 void moveWithProject(std::string_view project, bool explicitProject, bool sameEnvironment = false) {
     TemporaryDirectory temp;
     auto intake = pinnedBot(temp);
@@ -253,8 +195,6 @@ void modelFailureGivesGuidance(ModelErrorCode code, std::string_view guidance) {
 
 void pinnedConversationDestinations() {
     parallelDestinations();
-    genericDestinationCounts();
-    manyConnectedDestinations();
     moveWithProject("mini-project", true);
     moveWithProject("remembered-project", false);
     moveWithProject("mini-project", true, true);

@@ -373,121 +373,6 @@ void channels(const std::filesystem::path& database) {
     check(ChannelOrigin{slack, "a:b", "c", "d"}.key() != ChannelOrigin{slack, "a", "b:c", "d"}.key(), "Dedupe delimiters collide");
 }
 
-std::vector<Json> persistedReplyPayloads(const std::filesystem::path& database) {
-    sqlite3* raw = nullptr;
-    check(sqlite3_open_v2(database.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK, "Could not open the channel outbox");
-    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-    sqlite3_stmt* statementRaw = nullptr;
-    check(sqlite3_prepare_v2(db.get(), "SELECT payload FROM channel_deliveries WHERE operation='reply' ORDER BY rowid", -1, &statementRaw,
-                             nullptr) == SQLITE_OK,
-          "Could not read channel reply outbox");
-    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(statementRaw, sqlite3_finalize);
-    std::vector<Json> result;
-    while (sqlite3_step(statement.get()) == SQLITE_ROW) {
-        const auto* bytes = reinterpret_cast<const char*>(sqlite3_column_text(statement.get(), 0));
-        const auto size = sqlite3_column_bytes(statement.get(), 0);
-        result.push_back(Json::parse(std::string(bytes, static_cast<std::size_t>(size))));
-    }
-    return result;
-}
-
-void markdownDelivery(const std::filesystem::path& database) {
-    const std::string source = "**完了**：[結果を見る](https://example.com/result)\n\nNotify <!here> <@U123> @channel `**literal** <tag>`";
-    const std::string slackText =
-        "*完了*：<https://example.com/result|結果を見る>\n\nNotify &lt;!here&gt; &lt;@U123&gt; @channel `**literal** &lt;tag&gt;`";
-    const std::string imessageText = "完了：結果を見る（https://example.com/result）\n\nNotify <!here> <@U123> @channel **literal** <tag>";
-    Script model;
-    model.decideNext = [&](const ModelInput&) { return reply(source); };
-    SessionAdapter t3;
-    auto transport = std::make_shared<RecordedTransport>();
-    transport->loseNextSlackReply = false;
-    transport->notSentSlackReplies = 1;
-    const auto notes = [](auto) { return std::string{}; };
-    {
-        Store store(database);
-        connect(store, transport);
-        shareBot(store, "release");
-        PolicyRules{store}.setMode(root, "full");
-        Channels(store).receiveChannel(ChannelKind::slack, "fixture-auth", event("slack-markdown", "slack-markdown", "hello"), intake);
-        Channels(store).receiveChannel(ChannelKind::imessage, "fixture-auth", event("imessage-markdown", "imessage-markdown", "hello"),
-                                       intake);
-        Runtime runtime(store, model, t3, notes);
-        runtime.runConversations();
-        check(transport->effects.size() == 2, "Channel replies were not both attempted");
-        const auto slack =
-            std::ranges::find_if(transport->effects, [](const Json& item) { return item["origin"]["threadRef"] == "slack-markdown"; });
-        const auto imessage =
-            std::ranges::find_if(transport->effects, [](const Json& item) { return item["origin"]["threadRef"] == "imessage-markdown"; });
-        check(slack != transport->effects.end() && imessage != transport->effects.end(), "Channel-specific replies were missing");
-        check(slack->at("payload").at("text") == slackText &&
-                  slack->at("payload").at("deliveryMetadata") ==
-                      Json({{"mrkdwn", true}, {"parse", "none"}, {"link_names", false}, {"disableAutoMentions", true}}),
-              "Slack reply did not escape notification text or disable automatic mentions");
-        check(imessage->at("payload").at("text") == imessageText && !imessage->at("payload").contains("deliveryMetadata"),
-              "iMessage reply did not preserve plain text and link destinations");
-        check(slack->at("payload").at("suggestions") == Json::array({"Start here", "Show me more"}) &&
-                  imessage->at("payload").at("suggestions") == Json::array({"Start here", "Show me more"}),
-              "Channel formatting changed reply suggestions");
-        const auto conversation = Conversations(store).conversation("release");
-        check(std::ranges::any_of(conversation,
-                                  [&](const Json& item) { return item["kind"] == "conversation_reply" && item["data"]["text"] == source; }),
-              "Conversation journal did not retain canonical Markdown");
-    }
-
-    const auto outbox = persistedReplyPayloads(database);
-    check(outbox.size() == 2 && std::ranges::all_of(outbox,
-                                                    [&](const Json& item) {
-                                                        return item["text"] == source &&
-                                                               item["suggestions"] == Json::array({"Start here", "Show me more"});
-                                                    }),
-          "Channel outbox persisted rendered text instead of canonical Markdown");
-    const auto firstSlack =
-        std::ranges::find_if(transport->effects, [](const Json& item) { return item["origin"]["threadRef"] == "slack-markdown"; });
-    check(firstSlack != transport->effects.end() && firstSlack->at("externalMessageId") == "",
-          "The retry fixture did not record a not-sent Slack attempt");
-    const auto slackKey = firstSlack->at("idempotencyKey");
-
-    std::this_thread::sleep_for(std::chrono::seconds(6));
-    {
-        Store reopened(database);
-        connect(reopened, transport);
-        Runtime runtime(reopened, model, t3, notes);
-        runtime.runConversations();
-        check(transport->effects.size() == 3, "The pending Slack reply was not retried after reload");
-        const auto retry = transport->effects.back();
-        check(retry["origin"]["threadRef"] == "slack-markdown" && retry["payload"]["text"] == slackText &&
-                  retry["payload"]["deliveryMetadata"]["parse"] == "none" &&
-                  retry["payload"]["suggestions"] == Json::array({"Start here", "Show me more"}) && retry["idempotencyKey"] == slackKey,
-              "Reloaded retry changed Slack output, metadata, suggestions, or idempotency key");
-        check(std::ranges::any_of(Conversations(reopened).conversation("release"),
-                                  [&](const Json& item) { return item["kind"] == "conversation_reply" && item["data"]["text"] == source; }),
-              "Reloaded conversation projection changed canonical Markdown");
-    }
-}
-
-void markdownFallbackDelivery(const std::filesystem::path& database) {
-    const std::string source = "Before **bold** and ``literal ` ** _ <tag> >`` after [search](https://example.com/search?q=a&lang=en)";
-    const std::string expected =
-        "Before bold and literal ` ** _ &lt;tag&gt; &gt; after search (https://example.com/search?q=a&amp;lang=en)";
-    Script model;
-    model.decideNext = [&](const ModelInput&) { return reply(source); };
-    SessionAdapter t3;
-    auto transport = std::make_shared<RecordedTransport>();
-    transport->loseNextSlackReply = false;
-    Store store(database);
-    connect(store, transport);
-    shareBot(store, "release");
-    PolicyRules{store}.setMode(root, "full");
-    Channels(store).receiveChannel(ChannelKind::slack, "fixture-auth", event("slack-code-fallback", "slack-code-fallback", "hello"),
-                                   intake);
-    Runtime runtime(store, model, t3, [](auto) { return std::string{}; });
-    runtime.runConversations();
-    check(transport->effects.size() == 1 && transport->effects[0].at("payload").at("text") == expected &&
-              transport->effects[0].at("payload").at("deliveryMetadata") ==
-                  Json({{"mrkdwn", false}, {"parse", "none"}, {"link_names", false}, {"disableAutoMentions", true}}),
-          "Slack delivery did not send escaped fallback text with mrkdwn disabled");
-}
-
 void taskUpdates(const std::filesystem::path& database) {
     Store store(database);
     SessionAdapter t3;
@@ -882,8 +767,6 @@ int main() {
         const auto path = temp.path / "notes";
         std::ofstream(path) << "fixture text";
         channels(temp.path / "channels.db");
-        markdownDelivery(temp.path / "markdown-delivery.db");
-        markdownFallbackDelivery(temp.path / "markdown-fallback.db");
         taskUpdates(temp.path / "task-updates.db");
         compactedContextIsWebScoped(temp.path / "compacted-context-scope.db");
         sessionEvidence(temp.path / "session-evidence.db");

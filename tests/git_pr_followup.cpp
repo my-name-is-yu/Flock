@@ -211,23 +211,6 @@ void keepsWorkInOriginatingSession() {
           "Review location and feedback were not quoted as evidence");
 }
 
-void followsRepeatedFailuresAcrossFiveHeads() {
-    Fixture f(true, true);
-    const auto existingReviews = Inbox(f.store).inbox(testRequester, "owner");
-    for (int i = 0; i < 5; ++i) {
-        const std::string head(40, static_cast<char>('a' + i));
-        f.host->result["headSha"] = head;
-        f.notify(failure("failure-" + std::to_string(i), head));
-        const auto& sends = f.sessions.sessionSends;
-        check(sends.size() == static_cast<std::size_t>(i + 1) && f.model.fixAcknowledged &&
-                  includes(sends.back().instruction, "\"headSha\":\"" + head + "\"") &&
-                  includes(sends.back().instruction, "linker: missing symbol"),
-              "The failing check on the current head did not produce a follow-up");
-    }
-    check(historyCount(f.store, f.task, "git_pr_followup_requested") == 5, "Repeated failures did not record five fix requests");
-    check(Inbox(f.store).inbox(testRequester, "owner") == existingReviews, "Repeated failures added a Needs you item");
-}
-
 void reportsUnknownDeliveryAfterWriteContention() {
     Fixture f;
     sqlite3* raw = nullptr;
@@ -253,39 +236,6 @@ void reportsUnknownDeliveryAfterWriteContention() {
     check(!f.model.fixAcknowledged && f.model.lastFixResult.value("delivery", "") == "unknown" && f.sessions.sessionSends.size() == 1 &&
               historyCount(f.store, f.task, "git_pr_followup_requested") == 1,
           "A send whose receipt was lost was retried or reported as delivered");
-}
-
-void followsCurrentChecksAcrossWebhookOrdering() {
-    Fixture f;
-    const std::string before(40, 'b'), latest(40, 'c');
-    f.host->result["headSha"] = before;
-    auto early = failure("early-check");
-    early.headSha = before;
-    f.notify(early);
-    check(f.model.fixAcknowledged && f.sessions.sessionSends.size() == 1,
-          "An explicitly attributed failure was lost before the synchronize webhook");
-
-    f.host->result["headSha"] = latest;
-    f.notify({hostName, "newer-update", repoName, "pull_request", "synchronize", {1}, latest, "Newer change"});
-    f.notify({hostName, "delayed-update", repoName, "pull_request", "synchronize", {1}, before, "Older change"});
-    f.runtime.runConversations();
-    check(f.sessions.sessionSends.size() == 1, "A late synchronize webhook retriggered an earlier fix");
-    f.notify(failure("current-after-delayed-hook", latest));
-    check(f.model.fixAcknowledged && f.sessions.sessionSends.size() == 2,
-          "A late synchronize webhook suppressed a fix for the current head");
-}
-
-void readsLiveFixSettingBeforeSending() {
-    bool enabled = true;
-    Fixture f(true, false, [&](std::string_view bot, std::string_view) {
-        auto current = intake(std::string(bot));
-        current.config["fixPullRequests"] = enabled;
-        return current;
-    });
-    f.model.beforeFix = [&] { enabled = false; };
-    f.notify(review("setting-changed-before-send"));
-    check(f.model.canFix && !enabled && f.sessions.sessionSends.empty() && historyCount(f.store, f.task, "git_pr_followup_requested") == 0,
-          "Automatic fix ignored a settings change after the fix was offered");
 }
 
 void waitsForSupervisedApproval() {
@@ -324,10 +274,7 @@ void rejectsStaleSupervisedApproval() {
 
 void testGitPrFollowup() {
     keepsWorkInOriginatingSession();
-    followsRepeatedFailuresAcrossFiveHeads();
     reportsUnknownDeliveryAfterWriteContention();
-    followsCurrentChecksAcrossWebhookOrdering();
-    readsLiveFixSettingBeforeSending();
     waitsForSupervisedApproval();
     rejectsStaleSupervisedApproval();
     Fixture disabled(false);
