@@ -137,7 +137,7 @@ struct TaskSends::Send {
     std::optional<WorkSession> selectedSession;
     TaskDestinations linked;
 
-    bool starts() const { return decision.tool == "start_session" || decision.tool == "start_task"; }
+    bool starts() const { return decision.tool == "start_session"; }
     bool answers() const { return decision.tool == "answer_session_question"; }
 };
 
@@ -694,8 +694,7 @@ TaskData TaskSends::openTask(Send& send) {
 
 bool TaskSends::handles(const Message& message, const Decision& decision) {
     const auto& tool = decision.tool;
-    // start_task and send_to_task are no longer offered; they arrive only to recover sends saved before the upgrade.
-    if (tool == "start_session" || tool == "start_task" || tool == "send_to_task" || tool == "answer_session_question") return true;
+    if (tool == "start_session" || tool == "answer_session_question") return true;
     const auto& args = decision.args;
     if (tool != "message_session" || !args.is_object()) return false;
     std::lock_guard lock(database.mutex);

@@ -93,6 +93,7 @@ VALUES
     ('index', 'task_sessions_thread', 'task_sessions', 'CREATE INDEX task_sessions_thread ON task_sessions(environment_id,thread_id) WHERE thread_id<>'''''),
     ('index', 'tasks_bot', 'tasks', 'CREATE INDEX tasks_bot ON tasks(bot_id,id DESC)'),
     ('index', 'tasks_open', 'tasks', 'CREATE INDEX tasks_open ON tasks(bot_id,id DESC) WHERE state=''open'''),
+    ('index', 'tasks_source', 'tasks', 'CREATE INDEX tasks_source ON tasks(source_message_id) WHERE source_message_id IS NOT NULL'),
     ('index', 'unresolved_git_pr_target', 'git_pr_operations', 'CREATE UNIQUE INDEX unresolved_git_pr_target
  ON git_pr_operations(host,base_repo,base_ref,head_repo,head_ref) WHERE status IN (''pending'',''ambiguous'')'),
     ('table', 'automation_firings', 'automation_firings', 'CREATE TABLE automation_firings(

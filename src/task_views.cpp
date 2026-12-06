@@ -85,8 +85,10 @@ std::pair<Id, std::vector<TaskData>> TaskHistory::finishedTaskChangesSince(std::
     std::vector<TaskData> tasks;
     if (after && *after < through)
         tasks = loadTasks(records_, database_.query(R"SQL(
-SELECT DISTINCT t.id FROM journal j CROSS JOIN tasks t ON t.id=j.task_id OR t.source_message_id=j.reply_to_message_id
-WHERE j.kind IN )SQL" FLOCK_HISTORY_KINDS R"SQL( AND j.id>? AND j.id<=? AND t.bot_id=?
+SELECT t.id FROM tasks t WHERE t.bot_id=?3 AND t.id IN (
+  SELECT j.task_id FROM journal j WHERE j.kind IN )SQL" FLOCK_HISTORY_KINDS R"SQL( AND j.id>?1 AND j.id<=?2
+  UNION SELECT s.id FROM journal j JOIN tasks s ON s.source_message_id=j.reply_to_message_id
+  WHERE j.kind='conversation_reply' AND j.id>?1 AND j.id<=?2)
   AND NOT ()SQL" FLOCK_ACTIVE_WORK R"SQL()
 )SQL",
                                                     {*after, through, bot}));

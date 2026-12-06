@@ -242,13 +242,15 @@ WHERE t.id=? AND t.bot_id=? AND (?='' OR c.scope_key=?)
     throw ToolError("No task with taskId " + std::to_string(taskId));
 }
 
-// Several tasks can share one T3 Session; the row with an open question, else the active Run, is the one addressed.
+// Several tasks can share one T3 Session; the row with an open question, else the oldest active Run (the one executing,
+// not one queued behind it), is the one addressed.
 std::optional<std::pair<Id, Id>> ConversationTurns::findTaskSession(const Message& message, std::string_view environment,
                                                                     std::string_view thread) const {
     auto row = database.query(R"SQL(
 SELECT x.task_id,x.id FROM task_sessions x JOIN tasks t ON t.id=x.task_id LEFT JOIN channel_tasks c ON c.task_id=t.id
 WHERE t.bot_id=? AND x.environment_id=? AND x.thread_id=? AND x.thread_id<>'' AND (?='' OR c.scope_key=?)
-ORDER BY t.state='open' DESC, x.status='question' DESC, x.status IN ('sending','running','unknown') DESC, x.id DESC LIMIT 1
+ORDER BY t.state='open' DESC, x.status='question' DESC, x.status IN ('sending','running','unknown') DESC,
+  CASE WHEN x.status IN ('sending','running','unknown') THEN x.id END, x.id DESC LIMIT 1
 )SQL",
                               {message.bot, environment, thread, message.channelScope, message.channelScope});
     if (!row.next()) return std::nullopt;

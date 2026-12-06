@@ -9,7 +9,7 @@
 namespace flockv0 {
 namespace {
 constexpr Id applicationId = 0x464c4f43;
-constexpr Id schemaVersion = 36;
+constexpr Id schemaVersion = 37;
 
 void applySchema(sqlite3* db) {
     constexpr auto schema = R"SQL(
@@ -21,7 +21,7 @@ CREATE TABLE tasks(
   origin_environment_id TEXT, origin_thread_id TEXT, origin_gateway_environment_id TEXT, origin_title TEXT,
   created_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX tasks_bot ON tasks(bot_id,id DESC);
-CREATE INDEX tasks_open ON tasks(bot_id,id DESC) WHERE state='open';
+CREATE INDEX tasks_open ON tasks(bot_id,id DESC) WHERE state='open'; CREATE INDEX tasks_source ON tasks(source_message_id) WHERE source_message_id IS NOT NULL;
 CREATE TABLE task_sessions(
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
   name TEXT NOT NULL, environment_id TEXT NOT NULL, gateway_environment_id TEXT NOT NULL,
