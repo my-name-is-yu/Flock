@@ -169,7 +169,9 @@ function requestGroups(history, activeTasks, canStop = false) {
     const group = task.state === 'waiting' ? groups.waiting : groups.working;
     group.push(withStopAction(requestRow(task, task.sessions ?? [], live), task));
   }
-  const finished = [...history].sort((a, b) => b.id - a.id);
+  // A finished request that took new work is shown once, as active.
+  const active = new Set(activeTasks.map((task) => task.id));
+  const finished = history.filter((task) => !active.has(task.id)).sort((a, b) => b.id - a.id);
   for (const task of finished) {
     const renderDone = (request, session) => finishedSessionRow(request, { ...session, state: task.state });
     groups.done.push(requestRow(task, task.sessions, renderDone, finishedSessionRow));

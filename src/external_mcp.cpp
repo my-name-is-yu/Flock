@@ -49,7 +49,10 @@ void settleResult(Database& database, const Json& about, Json& data, const std::
     const auto latest = std::string("SELECT r.data FROM messages m JOIN journal r ON r.kind='conversation_reply' AND "
                                     "r.reply_to_message_id=m.id WHERE ") + messagesAbout + " ORDER BY m.id DESC, r.id DESC LIMIT 1";
     auto reply = database.query(latest.c_str(), about);
-    if (reply.next() && !field(reply.json(0), "text").empty()) data["result"] = {{"text", publicText(field(reply.json(0), "text"))}};
+    if (!reply.next() || field(reply.json(0), "text").empty()) return;
+    data["result"] = {{"text", publicText(field(reply.json(0), "text"))}};
+    // A request the Bot answered without starting a Session is complete once it has replied.
+    if (data["status"] == "queued") data["status"] = "completed";  // lint: decoder: the status set by the caller
 }
 constexpr std::string_view tokenPrefix = "flock-mcp-";
 constexpr std::string_view botUnavailable = "The Bot is unavailable to this connection";
@@ -204,6 +207,8 @@ Json ExternalMcp::status(const ExternalMcpConnection& connection, Id taskId) con
                      {owner.bot, *task.sourceMessageId, "external-mcp/" + connection.id + "/answer/",
                       "(Reply about task " + std::to_string(taskId) + " from the external MCP client.)", taskId},
                      data, publicText);
+    // A request ended before Sessions became the unit keeps its saved report.
+    if (!task.open() && !task.report.empty()) data["result"] = {{"text", publicText(task.report)}};
     Json run = session ? Json{{"environmentId", session->environmentId}, {"threadId", session->threadId}, {"link", session->link}}
                        : Json::object();
     const auto environment = field(run, "environmentId");

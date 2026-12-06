@@ -202,6 +202,16 @@ void pausedBotRefusesExternalMessages() {
     check(client.success(submitTool, ask).at("taskId") != receipt.at("taskId"), "Resume did not admit fresh external work");
 }
 
+// A request the Bot answers without starting a Session completes with that reply, and only its connection reads it.
+void expectDirectAnswerSettles(Runtime& runtime, Mcp& client, Mcp& other, const Json& taskId) {
+    other.denied(statusTool, {{"taskId", taskId}}, "The first connection read the other exchange");
+    runtime.tick();
+    runtime.tick();
+    const auto direct = client.success(statusTool, {{"taskId", taskId}});
+    check(direct.at("status") == "completed" && direct.at("result").is_object(),
+          "A request the Bot answered without a Session never settled: " + direct.dump());
+}
+
 void roundTrip() {
     TemporaryDirectory dir;
     const auto database = dir.path / "flock.sqlite3";
@@ -324,7 +334,7 @@ void roundTrip() {
     const auto independent = second.success(submitTool, ask);
     check(independent.at("taskId") != taskId && TaskList(store).tasks().size() == 2,
           "A request ID on a different connection did not create an independent exchange");
-    client.denied(statusTool, {{"taskId", independent.at("taskId")}}, "The first connection read the other exchange");
+    expectDirectAnswerSettles(runtime, second, client, independent.at("taskId"));
     ExternalMcp(store).disconnect(caller.connectionId);
     client.request("tools/list", Json::object(), 401);
 }
