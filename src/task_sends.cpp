@@ -631,7 +631,7 @@ VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?)
         taskRecords.saveSession(task.id, *session);
     } else {
         status = "unknown";
-        if (fresh || answer) session->status = TaskSessionStatus::unknown;
+        if (session->status != TaskSessionStatus::running) session->status = TaskSessionStatus::unknown;
         session->detail = detail.empty() ? "Could not confirm delivery to T3" : detail;
         taskRecords.saveSession(task.id, *session);
         // While the task is open, ask T3 again later whether the send arrived.
@@ -644,12 +644,13 @@ VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?)
 }
 
 TaskData TaskSends::openTask(Send& send) {
-    // An external MCP request opens its task before the Bot's turn; work the Bot starts in that turn, or in the turn for the
-    // client's answer to a clarifying question, joins it.
+    // An external MCP request opens its task before the Bot's turn; every Session the Bot starts in that turn, or in the turn
+    // for the client's answer to a clarifying question, joins it.
     auto pending = database.query(R"SQL(
-SELECT id FROM tasks t WHERE bot_id=?1 AND state='open' AND NOT EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id)
-AND (source_message_id=?2 OR EXISTS (
-  SELECT 1 FROM messages m JOIN external_mcp_receipts r ON r.task_id=t.id
+SELECT id FROM tasks t WHERE bot_id=?1 AND state='open'
+AND ((source_message_id=?2 AND (NOT EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id)
+                                OR EXISTS (SELECT 1 FROM external_mcp_receipts r WHERE r.task_id=t.id)))
+  OR EXISTS (SELECT 1 FROM messages m JOIN external_mcp_receipts r ON r.task_id=t.id
   WHERE m.id=?2 AND substr(m.client_message_id,1,length('external-mcp/'||r.connection_id||'/answer/'))='external-mcp/'||r.connection_id||'/answer/'
     AND substr(m.text,1,length('(Reply about task '||t.id||' from'))='(Reply about task '||t.id||' from'))
 ORDER BY id LIMIT 1
@@ -661,6 +662,7 @@ ORDER BY id LIMIT 1
         return task;
     }
     auto task = taskRecords.load(pending.number(0));
+    if (!task.sessions.empty()) return task;  // a later launch keeps the settings of the first
     task.commit = send.draft.commit;
     task.sessionModel = send.draft.sessionModel;
     task.attachments = send.draft.attachments;
@@ -675,9 +677,11 @@ bool TaskSends::handles(const Message& message, const Decision& decision) {
     if (tool != "message_session" || !args.is_object()) return false;
     std::lock_guard lock(database.mutex);
     Transaction transaction(database.db, Transaction::Mode::read);
-    const bool found = conversationTurns.findTaskSession(message, field(args, "environmentId"), field(args, "threadId")).has_value();
+    // A Session of an ended task takes the ordinary Session-message path.
+    const auto found = conversationTurns.findTaskSession(message, field(args, "environmentId"), field(args, "threadId"));
+    const bool open = found && database.query("SELECT 1 FROM tasks WHERE id=? AND state='open'", {found->first}).next();
     transaction.commit();
-    return found;
+    return open;
 }
 
 CallOutcome TaskSends::send(const Message& message, int step, const Decision& decision, std::string_view key,
