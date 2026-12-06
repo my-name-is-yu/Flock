@@ -9,9 +9,10 @@ incremental build or a binary to run after verification.
 `./scripts/verify.sh` ends with `scripts/lint.py`, which checks only the lines
 your branch changes; run it alone with `scripts/lint.py --build build/dev`
 after a dev build. It needs clang-tidy 18+ and Node.js 20+ (ESLint and
-TypeScript are fetched with npx when not installed). A change anywhere in a
-function brings the whole function under the size and complexity limits, so
-split a function you touch rather than adding a branch to it.
+TypeScript are fetched with npx when not installed). A new function must meet
+the size and complexity limits. A function that already breaks them may be
+changed only if it gets no bigger or more complex than at the base, so split
+it rather than adding a branch to it.
 
 - Decode outside input (model tool calls, HTTP bodies, T3 and database rows)
   once into a typed struct or a `std::variant`, then `std::visit` it with one

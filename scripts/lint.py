@@ -3,7 +3,8 @@
 
 Runs clang-tidy (.clang-tidy), ESLint (eslint.config.mjs), tsc on // @ts-check scripts (web/jsconfig.json),
 and the repository rules below. A finding counts when it lands on a changed line, or when it is about a
-function or block whose lines include one. Usage:
+function whose lines include one. A function that already broke a size or complexity limit at the base may
+be touched as long as it does not get bigger or more complex. Usage:
 
     scripts/lint.py [--base REF] [--build DIR] [--all]
 
@@ -20,7 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,6 +54,7 @@ class Finding:
     path: str
     line: int
     message: str
+    detail: str = field(default="", compare=False)  # notes that carry a function rule's measurements
 
     def __str__(self) -> str:
         return f"{self.path}:{self.line}: {self.message}"
@@ -211,7 +213,8 @@ def keep_group(group: list[tuple[str, int, str]], changed: dict[str, set[int] | 
         numbers.append(block_end(relative, line))
     touched = touches_function if any(rule in message for rule in FUNCTION_RULES) else lambda _, *rest: touches(*rest)
     keep = touched(relative, changed[relative], min(numbers), max(numbers))
-    return [Finding(relative, line, message.replace(",-warnings-as-errors", ""))] if keep else []
+    detail = " ".join(note for _, _, note in group[1:])
+    return [Finding(relative, line, message.replace(",-warnings-as-errors", ""), detail)] if keep else []
 
 
 def node_tool(tool: str, package: str) -> list[str]:
@@ -254,6 +257,76 @@ def typescript(changed: dict[str, set[int] | None]) -> list[Finding]:
 BASE = "origin/main"
 
 
+def measure(finding: Finding) -> dict[str, int]:
+    """A function rule's measurements, such as {'complexity': 47, 'lines': 120}; for ESLint, the message's numbers."""
+    if finding.path.endswith(JS):
+        return {str(i): int(n) for i, n in enumerate(re.findall(r"\d+", finding.message))}
+    text = f"{finding.message} {finding.detail}"
+    found = {m.group(2): int(m.group(1)) for m in re.finditer(r"(\d+) (lines|statements|branches|parameters|variables)", text)}
+    found |= {"nesting": int(m.group(1)) for m in re.finditer(r"nesting level (\d+)", text)}
+    found |= {"complexity": int(m.group(1)) for m in re.finditer(r"complexity of (\d+)", text)}
+    return found
+
+
+def identity(finding: Finding, source: list[str]) -> tuple[str, str]:
+    """What names one function's finding in both the base and the change: its rule and function, or its source line."""
+    rule = re.sub(r"\d+", "N", finding.message)
+    name = re.search(r"function '([^']+)'", finding.message)
+    return rule, name.group(1) if name else source[finding.line - 1].strip() if finding.line <= len(source) else ""
+
+
+def base_findings(path: str, build: Path) -> list[Finding]:
+    """Function-rule findings in the base version of one file, linted as if it were the file in the tree."""
+    content = git("show", f"{BASE}:{path}")
+    target = ROOT / path
+    if path.endswith(JS):
+        r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", "--stdin", "--stdin-filename", path],
+                           cwd=ROOT, input=content, capture_output=True, text=True)
+        return [Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]")
+                for report in json.loads(r.stdout or "[]") for m in report["messages"]]
+    copy = target.with_name(f".lint-base-{target.name}")
+    copy.write_text(content, encoding="utf-8")
+    try:
+        checks = "-*,readability-function-cognitive-complexity,readability-function-size"
+        r = subprocess.run([require("clang-tidy", ""), "-p", str(build), "--quiet", f"--checks={checks}", str(copy)],
+                           capture_output=True, text=True)
+    finally:
+        copy.unlink()
+    found, group = [], []
+    for line in r.stdout.splitlines() + ["/end:0:0: warning: end"]:
+        m = DIAGNOSTIC.match(line)
+        if not m:
+            continue
+        if m.group(3) != "note" and group:
+            if group[0][0] == str(copy):
+                message = group[0][2].replace(",-warnings-as-errors", "")
+                found.append(Finding(path, group[0][1], message, " ".join(note for *_, note in group[1:])))
+            group = []
+        group.append((m.group(1), int(m.group(2)), m.group(4)))
+    return found
+
+
+def not_worse_than_base(findings: list[Finding], build: Path) -> list[Finding]:
+    """Drops function-rule findings on functions that broke the same rule at the base at least as badly."""
+    function = [f for f in findings if any(rule in f.message for rule in FUNCTION_RULES) and not f.path.endswith(".hpp")]
+    paths = {f.path for f in function if git("ls-tree", BASE, "--", f.path).strip()}
+    if not paths:
+        return findings
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
+        base = dict(zip(paths, pool.map(lambda p: base_findings(p, build), paths)))
+    kept = []
+    for f in findings:
+        if f in function and f.path in base:
+            now = (ROOT / f.path).read_text(encoding="utf-8").splitlines()
+            before = git("show", f"{BASE}:{f.path}").splitlines()
+            match = next((b for b in base[f.path] if identity(b, before) == identity(f, now)), None)
+            was = measure(match) if match else {}
+            if match and all(k in was and v <= was[k] for k, v in measure(f).items()):
+                continue
+        kept.append(f)
+    return kept
+
+
 def merge_base() -> str:
     for ref in ("origin/main", "main"):
         r = subprocess.run(["git", "merge-base", "HEAD", ref], cwd=ROOT, capture_output=True, text=True)
@@ -272,6 +345,8 @@ def main() -> int:
     BASE = args.base or merge_base()
     changed = changed_lines(BASE, args.all)
     findings = line_rules(changed) + clang_tidy(changed, args.build.resolve()) + eslint(changed) + typescript(changed)
+    if not args.all:
+        findings = not_worse_than_base(findings, args.build.resolve())
     for f in findings:
         print(f)
     if args.all:
