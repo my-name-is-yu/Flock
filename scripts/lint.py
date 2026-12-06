@@ -273,10 +273,17 @@ def node_tool(tool: str, package: str) -> list[str]:
     return [path] if path else [require("npx", "install Node.js 20+"), "--yes", "-p", package, tool]
 
 
-def grew(path: str) -> bool:
+def counted_lines(message: str) -> int:
+    """The length ESLint's max-lines counted (without blank and comment lines), from its message."""
+    return int(re.search(r"\((\d+)\)", message).group(1))
+
+
+def grew(path: str, counted: int) -> bool:
+    """Whether a Web script over max-lines is longer than at the base, counted the way ESLint counts."""
     if not git("ls-tree", BASE, "--", path).strip():
         return True
-    return (ROOT / path).read_text(encoding="utf-8").count("\n") > git("show", f"{BASE}:{path}").count("\n")
+    before = [counted_lines(f.message) for f in base_findings(path) if f.message.endswith("[max-lines]")]
+    return counted > (before[0] if before else 0)
 
 
 def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
@@ -304,7 +311,7 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
         for m in report["messages"]:
             line, rule = m.get("line", 1), f"{m.get('ruleId')}]"
             if rule == "max-lines]":
-                if grew(path):  # reported near the end of the file, wherever the file grew
+                if grew(path, counted_lines(m["message"])):  # reported near the end of the file, wherever the file grew
                     found.append(Finding(path, line, f"{m['message']} [{m.get('ruleId')}]"))
                 continue  # an old long file may stay long while it does not grow
             if rule in FILE_COUNT_RULES:
