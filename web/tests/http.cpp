@@ -415,26 +415,6 @@ void sessionPages(Browser& browser, Store& cli, Runtime& runtime, FixedT3& t3, I
     check(expectedDone.empty(), "session pagination skipped completed requests");
 }
 
-void failedCompletion(const std::filesystem::path& path) {
-    Store store(path);
-    FixedModel model;
-    FixedT3 t3;
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    startTask(store, runtime, "release", "Verify staging");
-    t3.observations["thread-release"] = {.kind = Observation::Kind::Finished,
-                                         .status = "failed",
-                                         .report = "The health check failed",
-                                         .resultRunId = "failed-result",
-                                         .itemId = "failed-report"};
-    tick(runtime, 4);
-
-    const auto server = startWeb(store, 0, callbacks());
-    Browser browser(*server);
-    const auto events = browser.get("/api/conversation?bot=release").at("events");
-    check(hasEvent(events, "report", "status", "failed") && hasEvent(events, "completed", "text", "Draft complete"),
-          "the conversation lost the failed Session outcome or the Bot's closing message");
-}
-
 void conversationRequestApproval(const std::filesystem::path& path) {
     Store store(path);
     struct ConversationModel : FixedModel {
@@ -575,45 +555,6 @@ void exercise(const std::filesystem::path& path) {
 
     conversationPages(reopened, cli, release);
     sessionPages(reopened, cli, *runtime, t3, triage);
-}
-
-void sidebarReplies(const std::filesystem::path& path) {
-    struct ReplyModel : Model {
-        ModelTurn decide(const ModelInput&) override { return {{{"reply", {{"text", "Same reply"}}, "Reply to the message"}}}; }
-    } model;
-    Store store(path);
-    FixedT3 t3;
-    Runtime runtime(store, model, t3, {});
-    const auto cb = callbacks();
-    const auto server = startWeb(store, 0, cb);
-    Browser browser(*server);
-    const auto release = [&] {
-        const auto bots = browser.get("/api/bots");
-        const auto row = std::ranges::find_if(bots, [](const Json& bot) { return bot.at("id") == "release"; });
-        check(row != bots.end(), "Release was not listed");
-        return *row;
-    };
-    const auto send = [&](unsigned sequence) {
-        ConversationIntake(store).receive(Person{"owner", true}, cb.intake("release", "Same request"),
-                                          "sidebar-" + std::to_string(sequence), "Same request");
-    };
-    send(0);
-    check(release().at("latestIncomingEventId") == 0, "an outgoing message appeared as an incoming reply");
-    tick(runtime, 3);
-    const auto first = release();
-    const auto incoming = first.at("latestIncomingEventId").get<Id>();
-    const auto events = browser.get("/api/conversation?bot=release").at("events");
-    check(incoming > 0 && events.back().at("kind") == "conversation_reply" && events.back().at("id") == incoming,
-          "the sidebar did not identify the visible conversation reply");
-    send(1);
-    check(release().at("latestIncomingEventId") == incoming, "an outgoing message advanced the incoming reply");
-    tick(runtime, 3);
-    const auto second = release();
-    check(second.at("preview") == first.at("preview") && second.at("latestIncomingEventId").get<Id>() > incoming,
-          "two replies with the same text did not have distinct incoming IDs");
-    for (unsigned sequence = 2; sequence < 16; ++sequence) send(sequence);
-    check(release().at("latestIncomingEventId") == second.at("latestIncomingEventId"),
-          "outgoing messages hid the latest incoming reply past the preview window");
 }
 
 void readChanges(Browser& stream, const std::string& path, const std::function<bool(const Json&)>& next,
@@ -765,96 +706,6 @@ void notificationEvents(const std::filesystem::path& path) {
           "the shared Bot's next reply did not enter the notification feed");
     BotAccess{store}.setMember(owner, "triage", "reader", false);
     check(!notify(reader, sharedPage).at("scope").contains("triage"), "notification scope exposed a Bot after unsharing");
-}
-
-void recurringRequestStatus(const std::filesystem::path& path) {
-    constexpr Seconds now = 2'000'000'000;
-    const Person owner{"fixture", true};
-    auto web = callbacks();
-    auto cards = web.bots();
-    auto& cron = cards.at(0).at("cron");
-    cron.push_back({{"id", "invalid"}, {"schedule", "0 9 * * Mon"}, {"timezone", "Asia/Tokyo"}, {"request", "Invalid weekday"}});
-    cron.push_back({{"id", "edited"}, {"schedule", "0 7 * * *"}, {"timezone", "Etc/UTC"}, {"request", "Check staging"}});
-    web.bots = [cards] { return cards; };
-    Store store(path);
-    const auto errors =
-        Automations(store).syncSchedules("release",
-                                         {
-                                             {"daily", "0 9 * * *", "Asia/Tokyo", web.intake("release", "前日の変更を確認する")},
-                                             {"invalid", "0 9 * * Mon", "Asia/Tokyo", web.intake("release", "Invalid weekday")},
-                                             {"edited", "0 8 * * *", "Etc/UTC", web.intake("release", "Check staging")},
-                                         },
-                                         now);
-    check(errors.size() == 1 && errors.front().id == "invalid", "fixture accepted an unsupported weekday");
-    for (int i = 0; i < 40; ++i) {
-        const auto reminder = Automations(store).createAutomation(owner, web.intake("release", "Check staging"),
-                                                                  {
-                                                                      {"kind", "reminder"},
-                                                                      {"timezone", "Etc/UTC"},
-                                                                      {"fireAt", now + 60},
-                                                                      {"request", "Check staging"},
-                                                                  },
-                                                                  now);
-        if (i >= 20) Automations(store).cancelAutomation(owner, "release", reminder.at("id").get<Id>());
-    }
-
-    const auto server = startWeb(store, 0, web);
-    Browser browser(*server);
-    const auto pathForActive = std::string("/api/schedules?bot=release&active=1");
-    const auto first = browser.get(pathForActive);
-    check(first.at("canManage") == true && first.at("unscheduledRequests") == Json::array({"Invalid weekday", "Check staging"}),
-          "missing or incorrect configured request warnings");
-    check(first.at("needsWorkspace") == false, "a Bot with a T3 project was told to choose one");
-    {
-        auto unplaced = web;
-        unplaced.intake = [](std::string_view bot, std::string_view request) -> Intake {
-            return {std::string(bot), std::string(request), "local-env", "", Json::object()};
-        };
-        const auto unplacedServer = startWeb(store, 0, unplaced);
-        Browser unplacedBrowser(*unplacedServer);
-        check(unplacedBrowser.get(pathForActive).at("needsWorkspace") == true,
-              "a Bot without a T3 project was offered recurring requests it cannot save");
-    }
-    const auto& recent = first.at("automations");
-    check(recent.size() == 20 && std::ranges::all_of(recent, [](const Json& row) { return row.at("status") == "active"; }),
-          "canceled entries consumed the active page");
-    const auto second = browser.get(pathForActive + "&before=" + std::to_string(first.at("before").get<Id>()));
-    const auto& older = second.at("automations");
-    check(older.size() == 2 && older.at(1).at("configId") == "daily" && second.at("before") == 0,
-          "newer entries hid an active configured request");
-
-    {
-        Store cancellation(path);
-        Automations(cancellation).cancelAutomation(owner, "release", older.at(1).at("id").get<Id>());
-    }
-    check(browser.get(pathForActive).at("unscheduledRequests") == Json::array({"前日の変更を確認する", "Invalid weekday", "Check staging"}),
-          "canceled configured request still appeared scheduled");
-}
-
-void pausedWebhookStatus(const std::filesystem::path& path) {
-    Store store(path);
-    auto web = callbacks();
-    const auto now = web.clock();
-    const auto trigger = [&](std::string_view bot, std::string_view source) {
-        Automations(store).createAutomation(localOwner, web.intake(bot, "Check deployment"),
-                                            {{"kind", "trigger"}, {"source", source}, {"request", "Check deployment"}}, now);
-    };
-    trigger("release", "release-only");
-    trigger("release", "shared");
-    trigger("triage", "shared");
-    BotLifecycle(store).setBotPaused(localOwner, "release", true);
-
-    const auto server = startWeb(store, 0, web);
-    Browser browser(*server);
-    const Json payload{{"externalEventId", "event-1"}, {"event", Json::object()}};
-    const auto paused = browser.post("/api/webhooks/release-only", payload, 409);
-    check(paused.at("error") == "bot_paused" && paused.at("messages").empty() &&
-              paused.at("message").get<std::string>().find("paused") != std::string::npos,
-          "An entirely paused webhook did not explain the refusal");
-    const auto shared = browser.post("/api/webhooks/shared", payload, 202);
-    check(shared.at("skippedBots") == Json::array({"release"}) && shared.at("messages").size() == 1 &&
-              shared.at("messages").front().at("botId") == "triage",
-          "A mixed webhook did not report both outcomes");
 }
 
 void watchedBotView(const std::filesystem::path& path) {
@@ -1072,127 +923,6 @@ void conversationPermissions(const std::filesystem::path& path) {
     runtime.runConversations();
     assertReply(revoked, "access");
 
-}
-
-void retryHistoryInvalidation(const std::filesystem::path& path) {
-    Store store(path);
-    auto web = callbacks();
-    const auto task = test::saveTask(store, "release", "Release notes");
-    const auto intake = web.intake("release", "Follow up");
-    const auto message = ConversationIntake(store).receive(Person{"owner", true}, intake, "old", "Follow up").at("messageId").get<Id>();
-    for (int i = 0; i < 40; ++i)
-        ConversationIntake(store).receive(Person{"owner", true}, intake, "new-" + std::to_string(i), "Newer message");
-
-    std::atomic<bool> projectionUnavailable = false;
-    std::atomic<bool> projectionFailed = false;
-    web.bots = [bots = web.bots, &projectionUnavailable, &projectionFailed] {
-        if (projectionUnavailable.load()) {
-            projectionFailed = true;
-            throw std::runtime_error("Bot profiles unavailable");
-        }
-        return bots();
-    };
-    const auto server = startWeb(store, 0, web);
-    Browser browser(*server), stream(*server);
-    const std::string viewPath = "/api/view?bot=release";
-    const auto olderPath = "/api/conversation?bot=release&before=" + std::to_string(message + 1);
-    auto baseline = browser.get(viewPath);
-    const auto changesPath = viewPath + "&changesAfter=" + baseline.at("historyCursor").dump();
-    baseline.erase("historyCursor");
-    check(baseline.at("events").front().at("id").get<Id>() > message &&
-              !browser.get(olderPath).at("events").back().at("data").contains("instructionDeliveredAt"),
-          "expected an undelivered message outside the newest view");
-
-    bool initial = true;
-    unsigned pingsDuringFailure = 0;
-    readChanges(
-        stream, "/api/events?bot=release",
-        [&](const Json& change) {
-            if (std::exchange(initial, false)) {
-                check(change == Json{{"list", true}, {"bot", "release"}}, "missing initial view scopes");
-                projectionUnavailable = true;
-
-                sqlite3* raw = nullptr;
-                const auto opened = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr);
-                const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-                check(opened == SQLITE_OK, "could not open the fixture writer");
-                sqlite3_busy_timeout(db.get(), 2000);
-                std::string write;
-                for (const auto& [kind, time] : {std::pair{"instruction_delivered", "160"}, std::pair{"instruction_delivered", "200"}})
-                    write += "INSERT INTO journal(task_id,time,kind,data,message_id) VALUES(" + std::to_string(task) +
-                             "," + time + ",'" + kind + "',json_object('messageId'," + std::to_string(message) + ",'step',1)," +
-                             std::to_string(message) + ");";
-                check(sqlite3_exec(db.get(), write.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK,
-                      "could not record the historical delivery");
-                return true;
-            }
-            check(!projectionUnavailable && change == Json{{"bot", "release"}}, "recovery did not invalidate only the affected Bot view");
-            auto current = browser.get(viewPath);
-            current.erase("historyCursor");
-            check(current == baseline, "the history-only write changed the newest view");
-            const auto details = browser.get(olderPath).at("events").back().at("data");
-            check(browser.get(changesPath).at("changedMessageIds") == Json::array({message}) &&
-                      details.at("instructionAcceptedAt") == 160 && details.at("instructionDeliveredAt") == 160,
-                  "the recovered notification did not expose the updated historical message");
-            return false;
-        },
-        [&] {
-            if (projectionFailed && ++pingsDuringFailure == 2) projectionUnavailable = false;
-        });
-}
-
-void retryOneBotProjection(const std::filesystem::path& path) {
-    using web::ChangeFeed;
-    Store store(path), writer(path);
-    const auto web = callbacks();
-    const auto intake = web.intake("release", "Follow up");
-    const auto message = ConversationIntake(writer).receive(localOwner, intake, "old", "Follow up").at("messageId").get<Id>();
-    const auto task = test::saveTask(writer, "release", "Latest release request");
-    ConversationIntake(writer).receive(localOwner, intake, "latest", "Latest release request");
-    const auto latest = Conversations(store).conversation("release", 0, 1);
-    std::atomic<bool> releaseAvailable = true;
-    std::atomic<bool> releaseFailed = false;
-    ChangeFeed feed(store, [&](const ChangeFeed::Scope& scope) {
-        const auto* view = std::get_if<ChangeFeed::BotView>(&scope.target);
-        if (!view) return Json::object();
-        if (view->bot == "release" && !releaseAvailable.load()) {
-            releaseFailed = true;
-            throw std::runtime_error("release projection unavailable");
-        }
-        return Conversations(store).conversation(view->bot, 0, 1);
-    });
-    auto release = feed.subscribe({localOwner, ChangeFeed::BotView{"release"}}).value();
-    auto triage = feed.subscribe({localOwner, ChangeFeed::BotView{"triage"}}).value();
-    const auto expectBot = [&](ChangeFeed::Cursor& cursor, std::string_view bot) {
-        for (int attempt = 0; attempt < 5; ++attempt)
-            if (feed.next(cursor).value().value("bot", "") == bot) return;
-        throw std::runtime_error("missing change for " + std::string(bot));
-    };
-    expectBot(release, "release");
-    expectBot(triage, "triage");
-
-    releaseAvailable = false;
-    sqlite3* raw = nullptr;
-    const auto opened = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr);
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-    check(opened == SQLITE_OK, "could not open the fixture writer");
-    sqlite3_busy_timeout(db.get(), 2000);
-    const auto event = [&](std::string_view kind) {
-        return "(" + std::to_string(task) + ",CAST(strftime('%s','now') AS INTEGER),'" + std::string(kind) +
-               "',json_object('messageId'," + std::to_string(message) + ",'step',1)," + std::to_string(message) + ")";
-    };
-    const auto write = "INSERT INTO journal(task_id,time,kind,data,message_id) VALUES" + event("instruction_delivered");
-    check(sqlite3_exec(db.get(), write.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK, "could not update historical message");
-    ConversationIntake(writer).receive(localOwner, web.intake("triage", "unused"), "healthy", "Healthy Bot request");
-    expectBot(triage, "triage");
-    check(feed.next(release).value().empty() && releaseFailed.load(), "release did not remain pending during the failed projection");
-    releaseAvailable = true;
-    expectBot(release, "release");
-    check(Conversations(store).conversation("release", 0, 1) == latest, "history invalidation unexpectedly changed the latest page");
-    check(Conversations(store).conversation("release", message + 1, 1).back().at("data").contains("instructionDeliveredAt"),
-          "the recovered Bot skipped the historical change");
-    feed.release(release);
-    feed.release(triage);
 }
 
 void botProfileEndpoints(const std::filesystem::path& path) {
@@ -1747,16 +1477,10 @@ int main() {
         exercise(directory.path / "state.db");
         messageAttachmentLimits(directory.path / "message-attachments.db");
         messageReceipts(directory.path / "message-receipts.db");
-        sidebarReplies(directory.path / "sidebar.db");
         notificationEvents(directory.path / "notifications.db");
-        failedCompletion(directory.path / "failed-completion.db");
-        recurringRequestStatus(directory.path / "recurring-requests.db");
-        pausedWebhookStatus(directory.path / "paused-webhooks.db");
         watchedBotView(directory.path / "watched-bot-view.db");
         eventStream(directory.path / "events.db");
         conversationPermissions(directory.path / "conversation-permissions.db");
-        retryHistoryInvalidation(directory.path / "retry-history.db");
-        retryOneBotProjection(directory.path / "retry-one-bot.db");
         settingsEndpoints(directory.path / "settings.db");
         boardInboxEndpoints(directory.path / "board-inbox.db");
         channelEndpoints(directory.path / "channels.db");

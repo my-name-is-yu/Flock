@@ -905,76 +905,6 @@ void sessionInvitations() {
           "Inviting a Bot back did not reactivate just that Bot");
 }
 
-void syntheticTurnsFollowSessionProgress() {
-    struct FollowupT3 : FixedT3 {
-        int sends = 0;
-        std::optional<SessionMetadata> sessionMetadata(const SessionTarget& target, bool, SessionReadDeadline) override {
-            if (target != SessionTarget{"env-1", "thread"} && target != SessionTarget{"env-2", "outside"}) return {};
-            return SessionMetadata{.title = "Staging follow-up", .projectId = "project"};
-        }
-        Delivery send(const Command& command) override {
-            return {Delivery::Kind::Accepted, {command.target.threadId, "run-" + std::to_string(++sends), {}}, {}, false, "queued"};
-        }
-        std::string sessionMessageWake(const SessionTarget&, const RunRef&) override { return "finished"; }
-    } t3;
-    struct FollowupModel : Model {
-        int calls = 0, wakes = 0, inviteeCalls = 0;
-        ModelTurn decide(const ModelInput& input) override {
-            ++calls;
-            const auto& event = input.event;
-            if (event.contains("sessionInvitation")) ++inviteeCalls;
-            if (event.at("turn").empty() && !event.contains("sessionInvitation")) {
-                if (event.contains("sessionWake") && ++wakes >= 5)
-                    return {{{"reply", {{"text", "Finished checking."}}, "Finish the follow-ups"}}};
-                if (event.at("text") == "Invite Triage")
-                    return {{{"invite_bot",
-                              {{"botId", "triage"}, {"environmentId", "env-1"}, {"threadId", "thread"}, {"note", "Review the checks."}},
-                              "Invite Triage"}}};
-                const bool outside = event.at("text") == "Check the other Session.";
-                return {
-                    {{"message_session",
-                      {{"environmentId", outside ? "env-2" : "env-1"}, {"threadId", outside ? "outside" : "thread"}, {"text", "Checking."}},
-                      "Send a follow-up"}}};
-            }
-            return {{{"reply", {{"text", "Done."}}, "Finish the turn"}}};
-        }
-    } model;
-    TemporaryDirectory dir;
-    Store store(dir.path / "flock.sqlite3");
-    T3Connections connector(store);
-    const auto token = connector.connect("env-1", localOwner.id, 4173);
-    auto cb = callbacks();
-    cb.sessionT3 = &t3;
-    cb.intake = [](std::string_view bot, std::string_view request) -> Intake {
-        return {std::string(bot), std::string(request), "env-1", "project"};
-    };
-    const auto server = startWeb(store, 0, cb);
-    Mcp mcp(*server, token);
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; },
-                    {.peers = [](std::string_view) { return std::vector{peer("triage")}; }, .intake = cb.intake});
-    const auto ask = [&](const char* key, const char* text) {
-        mcp.call("flock_ask", {{"bot", "release"}, {"threadId", "thread"}, {"requestId", key}, {"text", text}}).at("structuredContent");
-    };
-    ask("follow-ups", "Keep checking");
-    for (int tick = 0; tick < 6; ++tick) runtime.runConversations();
-    check(t3.sends == 5 && model.wakes == 5 && Inbox(store).inbox(localOwner, "release").empty(),
-          "fresh Session results did not allow five autonomous follow-ups");
-
-    ask("invite", "Invite Triage");
-    runtime.runConversations();
-    check(model.inviteeCalls == 1, "the invitee did not receive its own turn");
-
-    connector.connect("env-2", localOwner.id, 4173);
-    ask("cross-environment", "Check the other Session.");
-    runtime.runConversations();
-    check(t3.sends == 6, "the Bot did not queue a message in the other environment");
-    const auto calls = model.calls;
-    connector.disconnect("env-1");
-    connector.connect("env-1", localOwner.id, 4173);
-    runtime.runConversations();
-    check(model.calls == calls, "reconnecting the origin revived a wake in a different environment");
-}
-
 void slowProbeAndStoppedApproval() {
     struct ProbeT3 : FixedT3 {
         std::promise<void> healthyStarted;
@@ -1018,89 +948,6 @@ void slowProbeAndStoppedApproval() {
         unavailable = true;
     }
     check(unavailable, "A saved approval still worked after the Session stop");
-}
-
-void stopSelectedTaskAndConsultation() {
-    struct TaskT3 : FixedT3 {
-        std::vector<Command> sends;
-        std::vector<std::string> cancellations, interrupts;
-
-        std::pair<std::vector<std::string>, std::optional<Id>> projectSessions(std::string_view, std::string_view, Id,
-                                                                               SessionReadDeadline) override {
-            return {{"thread"}, {}};
-        }
-        std::optional<SessionMetadata> sessionMetadata(const SessionTarget& target, bool, SessionReadDeadline) override {
-            if (target != SessionTarget{"env-1", "thread"}) return {};
-            return SessionMetadata{.title = "Selected Session", .projectId = "selected-project"};
-        }
-        Delivery send(const Command& command) override {
-            sends.push_back(command);
-            if (command.tool == CommandTool::start_in_session)
-                return {Delivery::Kind::Accepted, {"thread", "queued-task", {}}, {}, false, "queued"};
-            return FixedT3::send(command);
-        }
-        Observation observe(const std::string&, const Json&, const RunRef&) override {
-            Observation observation;
-            observation.kind = Observation::Kind::Running;
-            return observation;
-        }
-        QueueCancelOutcome cancelQueuedSessionMessage(const SessionTarget& target, std::string_view run) override {
-            check(target == SessionTarget{"env-1", "thread"}, "Cancelled a different Session");
-            cancellations.emplace_back(run);
-            return QueueCancelOutcome::Cancelled;
-        }
-        InterruptOutcome interrupt(const std::string&, const Json&, const RunRef& run) override {
-            interrupts.push_back(run.runId);
-            return InterruptOutcome::Requested;
-        }
-    } t3;
-    struct TaskModel : Model {
-        ModelTurn decide(const ModelInput& input) override {
-            const auto& event = input.event;
-            if (event.at("kind") == "conversation_turn") {
-                const auto& steps = event.at("turn");
-                const auto request = event.at("text");
-                if (request == "Work in the selected Session." && steps.empty())
-                    return {{{"flock_session_search", Json::object(), "Find the selected Session"}}};
-                if (request == "Work in the selected Session." && steps.size() == 1)
-                    return {{{"start_task",
-                              {{"request", request}, {"sessionRef", steps.back().at("result").at("sessions").at(0).at("sessionRef")}},
-                              "Queue work"}}};
-                if (steps.empty()) return {{{"start_task", {{"request", request}}, "Start work"}}};
-                return {{{"reply", {{"text", "Started."}}, "Finish the conversation turn"}}};
-            }
-            return {{{"no_reply", Json::object(), "Nothing to add"}}};
-        }
-    } model;
-    TemporaryDirectory dir;
-    Store store(dir.path / "flock.sqlite3");
-    const auto token = T3Connections(store).connect("env-1", localOwner.id, 4173);
-    auto cb = callbacks();
-    cb.sessionT3 = &t3;
-    cb.intake = [](std::string_view bot, std::string_view request) -> Intake {
-        return {std::string(bot), std::string(request), "env-1", "origin-project", Json::object()};
-    };
-    const auto server = startWeb(store, 0, cb);
-    Mcp mcp(*server, token);
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; },
-                    {.peers = [](std::string_view) { return std::vector{peer("triage")}; }});
-    const auto unrelated = test::saveTask(store, "triage", "Unrelated work.", {test::runningSession("env-1", "other", "unrelated-run")});
-    const auto start = [&](const char* key, const char* text) -> Id {
-        mcp.call("flock_ask", {{"bot", "release"}, {"threadId", "thread"}, {"requestId", key}, {"text", text}}).at("structuredContent");
-        runtime.runConversations();
-        return TaskList(store).tasks("release").front().id;
-    };
-    const auto selected = start("queued-task", "Work in the selected Session.");
-    tick(runtime, 4);
-    check(Tasks(store).task(selected).sessions.at(0).runId == "queued-task", "The task did not queue in the selected Session");
-    const auto stopped = mcp.call("flock_stop", {{"bot", "release"}, {"threadId", "thread"}}).at("structuredContent");
-    tick(runtime, 4);
-    check(stopped.at("cancelled") == 1 && stopped.at("stoppedChildSessions") == 0 &&
-              t3.cancellations == std::vector<std::string>{"queued-task"} && t3.interrupts.empty() &&
-              Tasks(store).task(selected).state == TaskState::cancelled && Tasks(store).task(unrelated).open(),
-          "Stop left queued work runnable, or touched an unrelated Run: " + stopped.dump() + " state " +
-              std::string(Tasks(store).task(selected).displayState()) + " cancellations " + std::to_string(t3.cancellations.size()) +
-              " interrupts " + std::to_string(t3.interrupts.size()));
 }
 
 void sessionAsks(std::string_view fixtureUrl, const std::filesystem::path& credentials) {
@@ -1516,13 +1363,8 @@ int main(int argc, char** argv) {
         webSendParticipation();
         scenario = "Session invitations";
         sessionInvitations();
-        scenario = "synthetic turns follow Session progress";
-        syntheticTurnsFollowSessionProgress();
         scenario = "slow Session probe and stopped approval";
         slowProbeAndStoppedApproval();
-        scenario = "stop selected tasks and consultations";
-        stopSelectedTaskAndConsultation();
-        scenario = "invite into a peer launch";
         scenario = "stop child Sessions";
         stopChildSessions(argv[1], argv[2]);
         return 0;

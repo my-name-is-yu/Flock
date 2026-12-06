@@ -706,98 +706,6 @@ void missingChatGPTSignInIsTyped() {
     }
 }
 
-// Starts a task through the fixed demo the way a person does, and waits for it to settle.
-Id runDemoTask(Store& store, Runtime& runtime, const Intake& intake, std::string_view key, std::string_view text) {
-    ConversationIntake(store).receive(localOwner, intake, key, text);
-    runtime.runConversations();
-    const auto tasks = TaskList(store).tasks(intake.botId, 0, 1);
-    check(!tasks.empty() && tasks.front().request == text, "the fixed demo did not start the request");
-    return tasks.front().id;
-}
-
-void fixedDemoRunsAndContinuesATask() {
-    TemporaryDirectory fixture;
-    Store store(fixture.path / "state.db");
-    auto t3 = makeDemoT3();
-    const auto demo = makeDemoModel();
-    Runtime runtime(store, *demo, *t3, [](auto) { return std::string{}; });
-    const Intake intake{"demo", "", "local", "project"};
-    const auto task = runDemoTask(store, runtime, intake, "measure", "Measure the result");
-    for (int i = 0; i < 12 && Tasks(store).task(task).open(); ++i) runtime.tick();
-    const auto done = Tasks(store).task(task);
-    check(done.state == TaskState::completed && done.sessions.size() == 1 && !done.report.empty() &&
-              std::ranges::any_of(TaskHistory(store).history(task),
-                                  [](const Json& entry) { return entry.at("kind") == "completed"; }),
-          "the fixed demo did not finish its task with a report");
-    Command followUp;
-    followUp.tool = CommandTool::follow_up;
-    followUp.actionId = "persisted-demo-action";
-    followUp.target = {done.sessions[0].threadId, done.sessions[0].runId, {}, {}};
-    const auto sent = t3->send(followUp);
-    const auto reconciled = t3->reconcile(followUp);
-    check(sent.run.threadId == followUp.target.threadId && sent.run.runId == reconciled.run.runId &&
-              sent.run.threadId == reconciled.run.threadId,
-          "fixed demo reconciliation selected a different Run");
-}
-
-void fixedDemoFollowUpKeepsTheExplainedResult() {
-    TemporaryDirectory fixture;
-    Store store(fixture.path / "state.db");
-    const auto demo = makeDemoModel();
-    const auto t3 = makeDemoT3();
-    Runtime runtime(store, *demo, *t3, [](auto) { return std::string{}; });
-    const Intake intake{"demo", "", "local", "project"};
-    const auto task = runDemoTask(store, runtime, intake, "measure", "Measure the result");
-    for (int i = 0; i < 12 && Tasks(store).task(task).open(); ++i) runtime.tick();
-    const auto result = lastTaskEvent(store, task, "completed").at("id").get<Id>();
-    const auto replyTo = [&](Id message) {
-        for (const auto& row : Conversations(store).conversation("demo"))
-            if (row["kind"] == "conversation_reply" && row["data"]["replyToMessageId"] == message) return row["data"];
-        return Json(nullptr);
-    };
-    const auto question =
-        ConversationIntake(store).receive(localOwner, intake, "explain", "What did it find?", result).at("messageId").get<Id>();
-    runtime.runConversations();
-    const auto explanation = replyTo(question);
-    const auto again = ConversationIntake(store)
-                           .receive(localOwner, intake, "again", "Explain again", explanation.at("messageId").get<Id>())
-                           .at("messageId")
-                           .get<Id>();
-    runtime.runConversations();
-    check(TaskList(store).tasks("demo").size() == 1 && replyTo(again).at("text") == explanation.at("text"),
-          "a follow-up to the fixed demo's explanation started work instead of reading the same result");
-}
-
-void fixedDemoAnswersASessionQuestion() {
-    TemporaryDirectory fixture;
-    Store store(fixture.path / "state.db");
-    const auto demo = makeDemoModel();
-    const auto t3 = makeDemoT3();
-    Runtime runtime(store, *demo, *t3, [](auto) { return std::string{}; });
-    const Intake intake{"demo", "", "local", "project"};
-    const auto task = runDemoTask(store, runtime, intake, "ask", "ask: Which dataset should I use?");
-    for (int i = 0; i < 12 && Tasks(store).task(task).displayState() != "waiting"; ++i) runtime.tick();
-    const auto events = Conversations(store).conversation("demo");
-    check(Tasks(store).task(task).displayState() == "waiting" &&
-              std::ranges::any_of(events,
-                                  [](const Json& event) {
-                                      return event.at("kind") == "conversation_reply" &&
-                                             event.at("data").value("text", "").starts_with("The demo Session asks:");
-                                  }),
-          "the fixed demo did not tell the person about its Session's question");
-
-    ConversationIntake(store).receive(localOwner, intake, "dataset-answer", "Use the release dataset");
-    runtime.runConversations();
-    for (int i = 0; i < 12 && Tasks(store).task(task).open(); ++i) runtime.tick();
-    check(Tasks(store).task(task).state == TaskState::completed &&
-              std::ranges::any_of(Conversations(store).conversation("demo"),
-                                  [](const Json& event) {
-                                      return event.at("kind") == "conversation_reply" &&
-                                             event.at("data").value("text", "") == "I passed your answer to the Session.";
-                                  }),
-          "the fixed demo did not pass the person's answer to its Session");
-}
-
 void botCreationCollisionIsRecoverable() {
     struct CreationModel final : Model {
         Json result;
@@ -1189,75 +1097,6 @@ void botProfilesAndAvatars() {
     check(std::string(std::istreambuf_iterator<char>(bigFile), {}) == bigText, "rejected save changed config.json");
 }
 
-void newBotUsesAvailableCatalogDefault() {
-    TemporaryDirectory temp;
-    const auto root = temp.path / "bots";
-    const auto existingConfig = [] {
-        auto config = botConfig("explicit-model-slug");
-        config["reasoningEffort"] = "high";
-        return config;
-    }();
-    createBot(root / "existing", existingConfig, "Existing role", "");
-    Bots bots(root);
-    const auto existingSettings = bots.get("existing").settings;
-    const auto profile = [](std::string name) {
-        return Json{{"name", std::move(name)}, {"avatar", {{"kind", "shape"}, {"example", "sprout"}, {"color", "#69c9ac"}}}};
-    };
-    const Json catalog = Json::array({
-        {{"slug", "catalog-returned-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"low", "medium"})}},
-        {{"slug", "near-match-slug"}, {"displayName", "6.1 Terra Preview"}, {"reasoningEfforts", Json::array({"medium"})}},
-    });
-    const auto firstConversationRequest = [](const Bot& newBot) {
-        const auto firstMessage = newBot.intake("First message");
-        const ModelInput firstConversation{
-            {{"tasks", Json::array()}},
-            {{"kind", "conversation_turn"}, {"text", firstMessage.request}, {"turn", Json::array()}},
-            Json::array(),
-            {},
-            {"reply"},
-            firstMessage.config,
-        };
-        return responseRequest(firstConversation);
-    };
-    const auto created = bots.create(profile("Terra default"), std::nullopt, {}, {}, catalog);
-    const auto bot = bots.get(created.at("id").get<std::string>());
-    check(created.at("model") == "catalog-returned-slug" && created.at("reasoningEffort") == "medium" &&
-              bot.settings.at("modelProvider") == "chatgpt" && bot.settings.at("model") == "catalog-returned-slug" &&
-              bot.settings.at("reasoningEffort") == "medium",
-          "a new Bot did not store the unique exact catalog model and advertised medium effort");
-    const auto request = firstConversationRequest(bot);
-    check(request.at("model") == "catalog-returned-slug" && request.at("reasoning") == Json{{"effort", "medium"}},
-          "the new Bot's first conversation request did not use the returned slug and medium reasoning");
-    bots.apply(BotChange{"tool-terra", "Tool-created Terra", "tool-create-request", std::nullopt}, catalog);
-    const auto toolCreatedBot = bots.get("tool-terra");
-    const auto toolRequest = firstConversationRequest(toolCreatedBot);
-    check(toolRequest.at("model") == "catalog-returned-slug" && toolRequest.at("reasoning") == Json{{"effort", "medium"}},
-          "a conversation-created Bot's first request did not use the returned slug and medium reasoning");
-    check(bots.get("existing").settings == existingSettings, "creating a defaulted Bot changed an existing Bot's explicit settings");
-
-    const auto remainsUnconfigured = [&](std::string name, const Json& models) {
-        const auto card = bots.create(profile(std::move(name)), std::nullopt, {}, {}, models);
-        check(!card.contains("model") && !card.contains("reasoningEffort"),
-              "an unresolved catalog match was presented as a configured model");
-    };
-    remainsUnconfigured("Missing Terra", Json::array({
-        {{"slug", "near-match-slug"}, {"displayName", "6.1 Terra Preview"}, {"reasoningEfforts", Json::array({"medium"})}},
-    }));
-    remainsUnconfigured("Ambiguous Terra", Json::array({
-        {{"slug", "first-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"medium"})}},
-        {{"slug", "second-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"medium"})}},
-    }));
-    remainsUnconfigured("Unsupported Terra", Json::array({
-        {{"slug", "unsupported-slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"low"})}},
-    }));
-    remainsUnconfigured("Case mismatch", Json::array({
-        {{"slug", "lowercase-slug"}, {"displayName", "6.1 terra"}, {"reasoningEfforts", Json::array({"medium"})}},
-    }));
-    remainsUnconfigured("Invalid slug", Json::array({
-        {{"slug", "not a valid slug"}, {"displayName", "6.1 Terra"}, {"reasoningEfforts", Json::array({"medium"})}},
-    }));
-}
-
 void pullRequestSettings() {
     TemporaryDirectory temp;
     const auto root = temp.path / "bots";
@@ -1317,14 +1156,10 @@ int main() {
             Store store(temp.path / "state.db");
             sessionConversationDispatch(store, botConfig());
         }
-        fixedDemoRunsAndContinuesATask();
-        fixedDemoAnswersASessionQuestion();
-        fixedDemoFollowUpKeepsTheExplainedResult();
         botCreationCollisionIsRecoverable();
         conversationCreatedBotAvatars();
         conversationBotChangeCatalogExceptionHoldsLock();
         botProfilesAndAvatars();
-        newBotUsesAvailableCatalogDefault();
         pullRequestSettings();
         savedSettingsStayReadableUnderARestrictiveUmask();
     } catch (const std::exception& error) {

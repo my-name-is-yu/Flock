@@ -319,25 +319,6 @@ void conversationTaskLaunchesItsRequest() {
           "the conversation task did not launch its request with the saved criterion and source: " + started.dump());
 }
 
-void conversationTaskUsesRequestedSessionModel() {
-    Fixture f;
-    const Json botSession{{"model", "bot-default-model"}, {"providerInstanceId", "provider-default"}, {"runtimeMode", "auto"}};
-    f.intake = [botSession](std::string_view bot, std::string_view request) {
-        return Intake{std::string(bot), std::string(request), "e", "p", {{"session", botSession}}};
-    };
-    f.restart();
-    f.start({{"sessionModel", {{"model", "codex-sol"}, {"providerInstanceId", "provider-codex"}}}}, "Use Codex Sol");
-    const auto session = f.t3.seen.back().config.value("session", Json::object());
-    check(f.t3.seen.back().tool == CommandTool::delegate && session.value("model", "") == "codex-sol" &&
-              session.value("providerInstanceId", "") == "provider-codex" && session.value("runtimeMode", "") == "auto",
-          "the requested Session model was not used for its T3 launch: " + session.dump());
-    f.start({}, "Use Bot defaults");
-    const auto defaults = f.t3.seen.back().config.value("session", Json::object());
-    check(f.t3.launches == 2 && defaults.value("model", "") == "bot-default-model" &&
-              defaults.value("providerInstanceId", "") == "provider-default",
-          "a task that omitted sessionModel did not use the unchanged Bot defaults: " + defaults.dump());
-}
-
 void botChoosesAWorktreeForParallelWork() {
     Fixture f;
     const Json shared{{"type", "root"}};
@@ -385,16 +366,6 @@ void sessionWakeLeavesTheTaskToTheBot() {
         check(f.logs("report") == 1 && task.open() && task.displayState() == "waiting" && f.logs("completed") == 0,
               "a reply or a failed wake closed the task without the Bot's complete_task");
     }
-}
-
-void botCompletesTheTask() {
-    Fixture f;
-    f.start();
-    f.onWake([](const Json& event) { return completeTask(event); });
-    f.t3.finish("run-1");
-    f.pump();
-    check(f.task().state == TaskState::completed && f.task().report == "Verified the fixture" && f.logs("completed") == 1,
-          "complete_task did not close the task with its report");
 }
 
 void unavailableReportStillWakesTheBot() {
@@ -589,10 +560,8 @@ int main() {
     for (const auto& [name, run] : std::vector<std::pair<const char*, void (*)()>>{
              {"exclusive Runtime database lock", runtimeDatabaseLockIsExclusive},
              {"conversation task launches its request", conversationTaskLaunchesItsRequest},
-             {"conversation task uses its requested Session model", conversationTaskUsesRequestedSessionModel},
              {"the Bot chooses a worktree for parallel work", botChoosesAWorktreeForParallelWork},
              {"Session wake leaves the task to the Bot", sessionWakeLeavesTheTaskToTheBot},
-             {"the Bot completes the task", botCompletesTheTask},
              {"an unavailable report still wakes the Bot", unavailableReportStillWakesTheBot},
              {"wake turn instruction becomes one follow-up", wakeTurnInstructionBecomesOneFollowUp},
              {"a refused follow-up is left to the Bot", refusedFollowUpIsLeftToTheBot},

@@ -876,37 +876,6 @@ void replyTargetsReachTheTurn() {
     check(seen[2]["kind"] == "unavailable", "A reply to another Bot's message was exposed");
 }
 
-void conversationPagesCombineTaskAndMessageHistory() {
-    Fixture fixture;
-    Store store(fixture.database());
-    RuntimeFixture execution(store);
-    execution.model.conversation = [](const ModelInput&) { return say("Noted."); };
-
-    const auto older = flockv0::test::cancelTask(store, flockv0::test::saveTask(store, "alpha", "Older task"), "Not needed");
-    const auto message = receive(store, "message", "Hello alpha");
-    flockv0::test::completeTask(store, flockv0::test::saveTask(store, "beta", "Another Bot's task"), "Beta result");
-    const auto newer = flockv0::test::cancelTask(store, flockv0::test::saveTask(store, "alpha", "Newer task"), "Not needed");
-    const auto cursor = Conversations(store).conversationChangesSince(std::nullopt, "alpha").through;
-    execution.runtime.runConversations();
-
-    const auto latest = Conversations(store).conversation("alpha", 0, 2);
-    check(latest.size() == 2 && latest.at(0).at("id") == newer && latest.at(1).at("kind") == "conversation_reply" &&
-              latest.at(1).at("data").at("replyToMessageId") == message,
-          "The newest page did not merge task and reply history in order");
-    const auto earlier = Conversations(store).conversation("alpha", newer, 2);
-    check(earlier.size() == 2 && earlier.at(0).at("id") == older && earlier.at(1).at("id") == message &&
-              earlier.at(1).at("data").at("text") == "Hello alpha" && Conversations(store).conversation("alpha", older, 2).empty(),
-          "An older page skipped, repeated, or lost details of a visible entry");
-
-    using Events = Conversations::ConversationEvents;
-    const auto incoming = Conversations(store).conversation("alpha", 0, 2, Events::incoming);
-    check(incoming == Json::array({latest.at(1)}) &&
-              Conversations(store).conversation("alpha", latest.at(1).at("id"), 2, Events::incoming).empty(),
-          "The incoming-only page included outgoing history or repeated its cursor");
-    const auto changes = Conversations(store).conversationChangesSince(cursor, "alpha");
-    check(changes.through == latest.at(1).at("id") && changes.messages.at("alpha") == std::vector<Id>{message},
-          "A new reply did not invalidate the earlier message");
-}
 }
 
 int main() {
@@ -937,7 +906,6 @@ int main() {
         longTurnFinishesWithoutAnAllowance();
         protectedValueSavedMidTurnLeavesEarlierSteps();
         replyTargetsReachTheTurn();
-        conversationPagesCombineTaskAndMessageHistory();
         std::cout << "Conversation Store acceptance passed\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

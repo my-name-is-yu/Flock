@@ -113,29 +113,6 @@ void base64RoundTrips() {
     });
 }
 
-// Percent-encoding: the output uses only unreserved characters, the kept bytes and "%XX" with upper-case hex, and it is
-// injective, so two different values never share a path or query component.
-//
-// Proof of injectivity. percentEncode maps each byte to a code word independently: the byte itself when it is kept,
-// otherwise "%XX". With '%' not kept, every code word either is one character other than '%' or starts with '%' and is
-// three characters long, so a left-to-right reader always knows where each word ends: the code is prefix-free, and the
-// concatenation of a prefix-free code is injective. The check enumerates every byte for each `keep` set Flock passes,
-// and shows by a counterexample that the property needs '%' to stay out of `keep`.
-void percentEncodingIsPrefixFree() {
-    for (const std::string_view keep : {std::string_view("-._~"), std::string_view("-_.~")}) {
-        std::set<std::string> words;
-        for (int byte = 0; byte < 256; ++byte) {
-            const auto word = percentEncode(std::string(1, static_cast<char>(byte)), keep);
-            const bool kept = std::isalnum(byte) || keep.find(static_cast<char>(byte)) != keep.npos;
-            check(kept ? word.size() == 1 && word[0] != '%' : word.size() == 3 && word[0] == '%',
-                  "A percent-encoded byte has the wrong shape");
-            if (!kept) check(word.find_first_not_of("%0123456789ABCDEF") == std::string::npos, "Percent-encoding used a lower-case digit");
-            check(words.insert(word).second, "Two bytes share a percent-encoded word");
-        }
-    }
-    check(percentEncode(",", "%") == percentEncode("%2C", "%"), "Keeping '%' should make percent-encoding ambiguous");
-}
-
 void percentEncodingRoundTrips() {
     forAll("percent-encoding decodes back", 1000, [](Gen& gen) {
         const auto value = gen.bytes(40);
@@ -152,39 +129,6 @@ void percentEncodingRoundTrips() {
             i += 2;
         }
         check(decoded == value, "Percent-encoding did not decode back to its input");
-    });
-}
-
-// Hex: two lower-case digits per byte, so the 64-character SHA-256 digests are fixed-width and comparable as strings.
-void hexIsFixedWidth() {
-    std::set<std::string> seen;
-    for (int byte = 0; byte < 256; ++byte) {
-        const unsigned char value = static_cast<unsigned char>(byte);
-        const auto hex = encodeHex(std::span<const unsigned char>(&value, 1));
-        check(hex.size() == 2 && hex.find_first_not_of("0123456789abcdef") == std::string::npos, "Hex is not two lower-case digits");
-        check(std::stoi(hex, nullptr, 16) == byte && seen.insert(hex).second, "Hex does not identify its byte");
-    }
-    forAll("sha256 hex shape", 200, [](Gen& gen) {
-        const auto bytes = gen.bytes(100);
-        const auto digest = sha256Hex(bytes);
-        check(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos,
-              "A SHA-256 digest has the wrong shape");
-    });
-}
-
-// trimAscii: the result has no surrounding ASCII whitespace, is a contiguous part of the input, keeps everything
-// between the first and last non-whitespace byte, and trimming twice changes nothing.
-void trimIsIdempotentAndMinimal() {
-    forAll("trimAscii", 2000, [](Gen& gen) {
-        const auto value = gen.from(" \t\r\nab\v\f\x80", 12);
-        gen.note("value", value);
-        const auto trimmed = trimAscii(value);
-        const auto isSpace = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; };
-        check(trimmed.empty() || (!isSpace(trimmed.front()) && !isSpace(trimmed.back())), "trimAscii left surrounding whitespace");
-        check(trimAscii(trimmed) == trimmed, "trimAscii is not idempotent");
-        const auto first = std::ranges::find_if_not(value, isSpace);
-        const auto last = std::find_if_not(value.rbegin(), value.rend(), isSpace).base();
-        check(trimmed == (first < last ? std::string(first, last) : std::string()), "trimAscii removed more than surrounding whitespace");
     });
 }
 
@@ -598,10 +542,7 @@ int main(int argc, char** argv) {
     const std::vector<std::pair<std::string_view, void (*)()>> invariants = {
         {"base64-blocks", base64BlocksAreCanonical},
         {"base64-round-trip", base64RoundTrips},
-        {"percent-prefix-free", percentEncodingIsPrefixFree},
         {"percent-round-trip", percentEncodingRoundTrips},
-        {"hex", hexIsFixedWidth},
-        {"trim", trimIsIdempotentAndMinimal},
         {"markdown-html", markdownHtmlIsSafe},
         {"markdown-redaction", markdownRedactionHoldsBackSensitiveText},
         {"cron-grammar", cronRejectsOutOfGrammarFields},

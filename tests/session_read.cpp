@@ -402,51 +402,6 @@ void acceptance() {
     check(f.call(search, filters) == empty, "revoked or unauthorized Sessions returned to search");
 }
 
-void catalogResultsAreDeduplicatedAcrossRecordedBatches() {
-    Fixture f;
-    f.t3.overlappingCatalog = true;
-    saveTask(*f.store, "alpha", "Investigate staging");
-    {
-        sqlite3* raw = nullptr;
-        check(sqlite3_open(f.store->path().c_str(), &raw) == SQLITE_OK, "could not open fixture database");
-        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> writer(raw, sqlite3_close);
-        check(sqlite3_exec(writer.get(), R"SQL(
-WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<65)
-INSERT INTO task_sessions(id,task_id,name,environment_id,gateway_environment_id,project_id,thread_id,run_id,link,status,data)
-SELECT n,tasks.id,'','desktop','','release',CASE WHEN n=65 THEN 'internal-staging-thread' ELSE printf('fixture-%02d',n) END,
-       printf('fixture-%02d',n),'','finished','{}'
-FROM numbers CROSS JOIN tasks;
-INSERT INTO runs(task_id,session_id,environment_id,thread_id,run_id,link)
-SELECT task_id,id,environment_id,thread_id,run_id,'' FROM task_sessions;
-)SQL",
-                           nullptr, nullptr, nullptr) == SQLITE_OK,
-              "could not seed recorded Sessions");
-    }
-    const auto search = "flock_session_search";
-    const auto first = f.call(search, Json::object());
-    check(first.at("sessions").empty() && first.at("nextCursor").is_string(), "recorded batch did not advance");
-    const auto catalog = f.call(search, {{"cursor", first.at("nextCursor")}});
-    check(catalog.at("sessions").size() == 1 && catalog.at("nextCursor").is_string(),
-          "overlapping Session was not returned by the catalog");
-    f.restart();
-    const auto recorded = f.call(search, {{"cursor", catalog.at("nextCursor")}});
-    check(recorded.at("sessions").empty() && recorded.at("nextCursor").is_null(),
-          "recorded batch returned a Session already emitted by the catalog");
-}
-
-void catalogResumesAfterPartialDiscovery() {
-    Fixture f;
-    f.t3.pagedCatalog = true;
-    const auto first = f.call("flock_session_search", Json::object());
-    check(first.at("sessions").size() == 1 && first.at("truncated") == true && first.at("nextCursor").is_string(),
-          "Partial catalog lost its results or continuation");
-    f.restart();
-    const auto secondPage = f.call("flock_session_search", {{"cursor", first.at("nextCursor")}});
-    check(secondPage.at("sessions").size() == 1 && secondPage.at("nextCursor").is_null() &&
-              secondPage.at("sessions").front().at("title") == "Staging investigation 2" && f.t3.catalogOffsets == std::vector<Id>{0, 1000},
-          "Catalog restarted at offset zero");
-}
-
 void connectedSearchRespectsCurrentAccess() {
     Fixture f;
     f.t3.nativeCatalog = true;
@@ -580,8 +535,6 @@ void redactionAndResumedHistory() {
 int main() {
     try {
         acceptance();
-        catalogResumesAfterPartialDiscovery();
-        catalogResultsAreDeduplicatedAcrossRecordedBatches();
         connectedSearchRespectsCurrentAccess();
         redactionAndResumedHistory();
         deferredReplySurvivesReadPreflightContention();

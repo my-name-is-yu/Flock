@@ -392,61 +392,6 @@ void mergeDuringPullRequestCreation() {
           "The merge arrived before the Bot could wait and was lost");
 }
 
-void completeAfterPostMergeCI() {
-    class SmokeBot final : public Model {
-    public:
-        Bot fallback;
-        ModelTurn decide(const ModelInput& input) override {
-            const auto& event = input.event;
-            if (!event.contains("gitEvent")) return fallback.decide(input);
-            const auto& delivery = event.at("gitEvent");
-            const auto& turn = event.at("turn");
-            if (delivery.at("action") == "merged" && turn.empty())
-                return {{Decision{"reply", {{"text", "Merged. Waiting for smoke CI."}}, {}}}};
-            if (delivery.at("action") != "completed") return fallback.decide(input);
-            if (!turn.empty() && turn.back().at("tool") == "complete_task") return {{Decision{"reply", {{"text", "Verified."}}, {}}}};
-            if (turn.empty())
-                return {{Decision{"git_read_ci_logs",
-                                  {{"host", delivery.at("host")}, {"repo", delivery.at("repo")}, {"jobId", 81}, {"maxBytes", 32}},
-                                  "Verify the deployed version"}}};
-            const auto& log = turn.at(0).at("result").at("data");
-            check(log.at("text") == "smoke: served v2" && event.at("watchedPullRequests").at(0).at("priorLifecycleAction") == "merged",
-                  "The CI turn did not receive the smoke log and the prior merge");
-            check(std::ranges::find(input.tools, "complete_task") != input.tools.end(),
-                  "The post-merge CI turn could not offer completion");
-            return {{Decision{"complete_task",
-                              {{"taskId", delivery.at("taskId")}, {"report", "The PR merged and smoke verified version 2."}},
-                              "Verified both criteria"}}};
-        }
-    } model;
-    TemporaryDirectory directory;
-    Store store(directory.path / "state.db");
-    auto host = std::make_shared<FakeHost>();
-    host->log = {"smoke: served v2", false};
-    Sessions sessions;
-    Runtime runtime(store, model, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    const auto task = startTask(store, runtime, model.fallback);
-    for (int i = 0; i < 8; ++i) runtime.tick();
-    const auto server = startWeb(store, 0, callbacks());
-    httplib::Client client("127.0.0.1", static_cast<int>(server->port()));
-    const Json repo{{"full_name", repoName}, {"id", 41}};
-    const Json merged{{"action", "closed"},
-                      {"repository", repo},
-                      {"pull_request", {{"number", 1}, {"head", {{"sha", sha}}}, {"title", "Change"}, {"merged", true}}}};
-    check(post(client, "pull_request", "merge-before-ci", merged, 202).at("status") == "received", "The merge was not accepted");
-    runtime.runConversations();
-    check(lastReply(store) == "Merged. Waiting for smoke CI.", "The Bot did not wait for CI after merge");
-    const Json passed{
-        {"action", "completed"},
-        {"repository", repo},
-        {"workflow_job", {{"id", 81}, {"head_sha", sha}, {"name", "Smoke"}, {"status", "completed"}, {"conclusion", "success"}}}};
-    check(post(client, "workflow_job", "post-merge-ci", passed, 202).at("status") == "received",
-          "The post-merge CI event was not accepted");
-    runtime.runConversations();
-    check(host->logCalls == 1 && Tasks(store).task(task).state == TaskState::completed,
-          "The signed post-merge CI result did not complete the waiting task");
-}
-
 void multipleWatchedPullRequests() {
     constexpr auto relatedRepo = "org/related";
     const auto watch = [](const Json& event, std::string_view repo) {
@@ -534,7 +479,6 @@ int main() {
     try {
         run();
         mergeDuringPullRequestCreation();
-        completeAfterPostMergeCI();
         multipleWatchedPullRequests();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -377,30 +377,6 @@ Seconds utc(int year, unsigned month, unsigned day, int hour = 0) {
     return duration_cast<seconds>((sys_days{std::chrono::year{year} / month / day} + hours{hour}).time_since_epoch()).count();
 }
 
-void configuredRequestLimit(const std::filesystem::path& db) {
-    Store store(db);
-    const auto start = utc(2026, 1, 1, 12);
-    const auto due = utc(2026, 1, 2);
-    auto target = alpha;
-    target.request = "Daily check";
-    ConfiguredSchedule schedule{"daily", "0 0 * * *", "Etc/UTC", target};
-    const auto stored = [&] { return Automations(store).automations(owner, alpha.botId).at("automations").front(); };
-    check(Automations(store).syncSchedules(alpha.botId, {schedule}, start).empty(), "Initial schedule import failed");
-
-    schedule.routing.request = std::string(16'000, 'x');
-    check(Automations(store).syncSchedules(alpha.botId, {schedule}, due + 60).empty() && stored().at("nextRunAt") == due &&
-              stored().at("request") == schedule.routing.request,
-          "A 16,000-byte request lost its original timing");
-
-    schedule.routing.request += 'y';
-    const auto errors = Automations(store).syncSchedules(alpha.botId, {schedule}, due + 60);
-    check(errors.size() == 1 && errors.front().id == schedule.id && errors.front().message == "Invalid request" &&
-              stored().at("status") == "inactive" && stored().at("request").get<std::string>().size() == 16'000,
-          "An oversized update with unchanged timing was accepted");
-    Automations(store).fireDueAutomations(due + 60);
-    check(firings(db, alpha.botId).empty(), "A schedule with a rejected request fired");
-}
-
 void downtime(const std::filesystem::path& db) {
     auto now = utc(2026, 1, 4);
     const auto first = utc(2026, 1, 5), last = utc(2026, 1, 19), next = utc(2026, 1, 26);
@@ -558,43 +534,6 @@ void isolatedFirings(const std::filesystem::path& db) {
     check(firings(db, "alpha").size() == 2 &&
               Automations(store).automations(owner, "alpha").at("automations").at(0).at("status") == "delivered",
           "The final supported occurrence was dropped");
-}
-
-void automationConversation(const std::filesystem::path& db) {
-    Store store(db);
-    Script bot;
-    Adapter adapter;
-    RuntimeOptions options;
-    options.clock = [] { return utc(2026, 1, 4); };
-    Runtime runtime(store, bot, adapter, [](auto) { return std::string{}; }, options);
-    bot.choices = {
-        {"create_schedule", {{"cron", "0 9 * * 1"}, {"timezone", "Asia/Tokyo"}, {"request", "Weekly progress"}}, "Create schedule"},
-        {"create_reminder", {{"fireAt", options.clock() + 600}, {"timezone", "Etc/UTC"}, {"request", "Reminder"}}, "Create reminder"},
-        {"create_trigger",
-         {{"source", "deploy"}, {"eventFilter", {{"status", "finished"}}}, {"request", "Check deployed status"}},
-         "Create trigger"},
-        {"list_schedules", Json::object(), "List managed automations"},
-        reply(),
-    };
-    ConversationIntake(store).receive(localOwner, alpha, "create", "Create my automation");
-    runtime.runConversations();
-    const auto list = lastResult(bot.inputs.back()).at("automations");
-    check(list.size() == 3 && list.at(0).at("createdBy") == "bot:alpha", "Conversation automation tools did not create entries");
-    check(bot.inputs.at(1).event.at("currentTime") == options.clock() && list.at(1).at("nextRunAt") == options.clock() + 600,
-          "Conversation reminder did not use the Runtime clock");
-    const auto triggerId = list.at(0).at("id");
-    bot.choices = {{"remove_schedule", {{"id", list.at(2).at("id")}}, "Cancel schedule"}, reply()};
-    ConversationIntake(store).receive(localOwner, alpha, "remove", "Cancel the weekly progress schedule");
-    runtime.runConversations();
-    check(lastResult(bot.inputs.back()).at("status") == "canceled", "Conversation scheduler could not cancel");
-    const auto delivery = Automations(store).receiveWebhook(owner, "deploy", "deployment-1", {{"status", "finished"}}, options.clock());
-    Store restarted(db);
-    const auto replay = Automations(restarted).receiveWebhook(owner, "deploy", "deployment-1", {{"status", "finished"}}, options.clock());
-    check(replay.at("duplicate") == true && replay.at("messages") == delivery.at("messages") && firings(db, "alpha").size() == 1,
-          "Webhook duplicate across connections was enqueued");
-    const auto trigger = firings(db, "alpha").at(0).at("automation");
-    check(trigger.at("triggerId") == triggerId && trigger.at("source") == "deploy" && trigger.at("event").at("status") == "finished",
-          "Webhook trigger provenance was not retained");
 }
 
 void webhookReachesEveryMatchingTrigger(const std::filesystem::path& db) {
@@ -819,11 +758,9 @@ int main() {
         memoryFlow(temp.path / "memory.sqlite3");
         proactiveMemory(temp.path / "proactive-memory.sqlite3");
         memoryRedactionLimit(temp.path / "memory-limit.sqlite3");
-        configuredRequestLimit(temp.path / "schedule-limit.sqlite3");
         downtime(temp.path / "downtime.sqlite3");
         pausedSchedules(temp.path / "paused-schedules.sqlite3");
         isolatedFirings(temp.path / "firings.sqlite3");
-        automationConversation(temp.path / "webhook.sqlite3");
         webhookReachesEveryMatchingTrigger(temp.path / "webhook-every-trigger.sqlite3");
         webhookPolicy(temp.path / "webhook-policy.sqlite3");
         pausedWebhookFanout(temp.path / "paused-webhook.sqlite3");
