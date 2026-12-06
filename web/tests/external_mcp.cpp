@@ -318,7 +318,7 @@ void roundTrip() {
               completed.at("result").at("text") == "Draft complete" && completed.at("sessionLink") == releaseLink,
           "The Bot's closing report or safe Session link was lost: " + completed.dump());
     second.denied(statusTool, task, "A different connection read the final result");
-    client.denied(answerTool, answer, "The ended task accepted another reply");
+    check(client.success(answerTool, answer).at("accepted") == true, "A reply after the Session report was refused");
     check(t3.replies.size() == 1 && TaskList(store).tasks().size() == 1, "One exchange produced duplicate work or answers");
 
     const auto independent = second.success(submitTool, ask);

@@ -242,12 +242,13 @@ WHERE t.id=? AND t.bot_id=? AND (?='' OR c.scope_key=?)
     throw ToolError("No task with taskId " + std::to_string(taskId));
 }
 
+// Several tasks can share one T3 Session; the row with an open question, else the active Run, is the one addressed.
 std::optional<std::pair<Id, Id>> ConversationTurns::findTaskSession(const Message& message, std::string_view environment,
                                                                     std::string_view thread) const {
     auto row = database.query(R"SQL(
 SELECT x.task_id,x.id FROM task_sessions x JOIN tasks t ON t.id=x.task_id LEFT JOIN channel_tasks c ON c.task_id=t.id
 WHERE t.bot_id=? AND x.environment_id=? AND x.thread_id=? AND x.thread_id<>'' AND (?='' OR c.scope_key=?)
-ORDER BY t.state='open' DESC, x.id DESC LIMIT 1
+ORDER BY t.state='open' DESC, x.status='question' DESC, x.status IN ('sending','running','unknown') DESC, x.id DESC LIMIT 1
 )SQL",
                               {message.bot, environment, thread, message.channelScope, message.channelScope});
     if (!row.next()) return std::nullopt;
@@ -745,7 +746,7 @@ void ConversationTurns::finishTurn(const Message& message, std::optional<std::st
 bool ConversationTurns::authorizeTurn(const Message& message) {
     if (!isNextTurn(message.id) || botLifecycle.botPaused(message.bot)) return false;
     if (message.principalSource == PrincipalSource::gitWebhook) {
-        if (gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"))) return true;
+        if (gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"), message.id)) return true;
         database.exec("UPDATE conversation_turns SET status='done' WHERE message_id=?", {message.id});
         database.exec("DELETE FROM conversation_retries WHERE message_id=?", {message.id});
         return false;
@@ -845,7 +846,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
             const auto followup = gitHost ? gitStorage.gitPrFollowup(message, intake) : std::nullopt;
             followupStatus = !followup                                                                      ? "unavailable"
                              : followup->status == GitStorage::GitPrFollowup::Status::attempted             ? "already_requested"
-                             : gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent")) ? "available"
+                             : gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"), message.id) ? "available"
                                                                                                             : "unavailable";
         }
         return std::tuple{permitted, std::move(machines), followupStatus};

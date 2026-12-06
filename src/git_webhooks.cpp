@@ -112,7 +112,8 @@ INSERT INTO git_pr_heads SELECT ?1,?2,value,?3,?4,1 FROM json_each(?5) WHERE tru
     return true;
 }
 
-bool GitStorage::canReceiveGitWebhook(std::string_view bot, const Json& event) {
+// A merged pull request ends its watch: once the merge was delivered, no later event of it wakes the Bot.
+bool GitStorage::canReceiveGitWebhook(std::string_view bot, const Json& event, Id before) {
     if (botLifecycle.botPaused(bot)) return false;
     const auto repo = GitRepository::parse(field(event, "host"), field(event, "repo"));
     return database
@@ -120,8 +121,12 @@ bool GitStorage::canReceiveGitWebhook(std::string_view bot, const Json& event) {
 SELECT 1 FROM git_pr_watches w JOIN tasks t ON t.id=w.task_id AND t.bot_id=w.bot_id
 WHERE w.host=? AND w.repo=? AND w.pr_number=? AND w.task_id=? AND w.bot_id=?
 AND t.state='open'
+AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.task_id=w.task_id AND j.id<? AND j.kind='git_webhook'
+  AND json_extract(j.data,'$.action')='merged'
+  AND (json_extract(j.data,'$.kind'),json_extract(j.data,'$.host'),json_extract(j.data,'$.repo'),json_extract(j.data,'$.prNumber'))
+      =('pull_request',w.host,w.repo,w.pr_number))
 )SQL",
-                      {repo.host, repo.repo, event.at("prNumber"), event.at("taskId"), bot})
+                      {repo.host, repo.repo, event.at("prNumber"), event.at("taskId"), bot, before})
                .next() &&
            permissions.allows(bot, Action::repository_read, repo.resource());
 }
@@ -183,9 +188,6 @@ FROM matches m
 WHERE (explicit_pr OR pr_number=first_watch)
  AND NOT EXISTS (SELECT 1 FROM git_webhook_deliveries d
                  WHERE d.event=m.id AND (NOT m.explicit_pr OR d.pr_number=m.pr_number))
- AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.task_id=m.task_id AND j.kind='git_webhook' AND json_extract(j.data,'$.action')='merged'
-   AND (json_extract(j.data,'$.kind'),json_extract(j.data,'$.host'),json_extract(j.data,'$.repo'),json_extract(j.data,'$.prNumber'))
-       =('pull_request',m.host,m.repo,m.pr_number))
 ORDER BY deferred,id,pr_number LIMIT ?
 )SQL",
                                {batchSize});

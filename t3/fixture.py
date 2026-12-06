@@ -468,7 +468,6 @@ class Fixture(BaseHTTPRequestHandler):
                     status = state.get("lineageFollowupStatus", "queued")
                 else:
                     assert args["runId"] == "root", args
-                    # A follow-up queued behind the launch Run only starts once the launch Run finished.
                     status = "completed" if state.get("lineageFollowupStatus") else child.get("status", "running")
                 result = {"threadId": child["threadId"], "runId": args["runId"], "status": status,
                           "timedOut": status in ("running", "queued")}
@@ -573,9 +572,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return {"_tag": "OrchestratorMcpFailure", "code": "thread_not_found"}
             title = child["arguments"]["title"] if child else "Deployment planning"
             actor = {"creationSource": "mcp" if child else "web", "createdBy": "agent" if child else "user"}
-            status = child.get("status", "running") if child else "running"
-            if child and state.get("lineageFollowupStatus"):
-                status = "completed"
+            status = ("completed" if state.get("lineageFollowupStatus") else child.get("status", "running")) if child else "running"
             summary = self.summary(thread_id) | actor | {
                 "activeRunId": "root" if status == "running" else None, "latestRunId": "root",
                 "archived": False, "pendingRequestCount": 0, "title": title, "status": status, "runCount": 1,

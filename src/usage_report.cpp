@@ -71,7 +71,7 @@ Json distribution(std::vector<Id> values) {
 void countTasks(Database& database, const std::function<Request*(Id)>& requestFor) {
     auto tasks = database.query(R"SQL(
 SELECT source_message_id,state='open' AND EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id
-                                                   AND x.status IN ('sending','running','question'))
+                                                   AND x.status IN ('sending','running','question','unknown'))
 FROM tasks t WHERE source_message_id IS NOT NULL
 )SQL");
     while (tasks.next())

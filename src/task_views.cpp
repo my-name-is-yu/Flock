@@ -51,7 +51,7 @@ std::vector<TaskData> TaskList::tasks(std::string_view bot, Id before, unsigned 
 // Work is active until no Session of it is running; the Bot, not a task state, decides when work is done.
 #define FLOCK_ACTIVE_WORK                                                                                                   \
     "t.state='open' AND (NOT EXISTS(SELECT 1 FROM task_sessions s WHERE s.task_id=t.id) OR EXISTS(SELECT 1 FROM task_sessions s" \
-    " WHERE s.task_id=t.id AND s.status IN ('sending','running','question')))"
+    " WHERE s.task_id=t.id AND s.status IN ('sending','running','question','unknown')))"
 std::vector<TaskData> TaskList::activeTasks(std::string_view bot) const {
     std::lock_guard lock(database_.mutex);
     return loadTasks(records_, database_.query("SELECT id FROM tasks t WHERE bot_id=? AND " FLOCK_ACTIVE_WORK " ORDER BY id DESC", {bot}));

@@ -115,7 +115,8 @@ std::string_view TaskData::displayState() const {
         return std::ranges::any_of(sessions, [&](const TaskSession& session) { return ((session.status == statuses) || ...); });
     };
     if (has(TaskSessionStatus::question)) return "waiting";
-    if (has(TaskSessionStatus::sending, TaskSessionStatus::running)) return "running";
+    // A send whose delivery is unknown may be running; it counts as running until it is reconciled.
+    if (has(TaskSessionStatus::sending, TaskSessionStatus::running, TaskSessionStatus::unknown)) return "running";
     // The Bot decides what finished work means; for the record, work with no Session left running is complete.
     return sessions.empty() ? "queued" : "completed";
 }

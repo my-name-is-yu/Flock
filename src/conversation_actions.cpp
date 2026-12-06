@@ -303,7 +303,7 @@ void SessionMessageStorage::addressSessionSend(SessionSend& send) {
     auto& command = send.command;
     if (send.fixesPullRequest()) {
         if (message.principalSource != conversation::PrincipalSource::gitWebhook || !send.ctx.gitHost ||
-            !gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent")))
+            !gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"), message.id))
             throw ToolError(followupUnavailable);
         send.followup = gitStorage.gitPrFollowup(message, send.ctx.intake);
         if (!send.followup || send.followup->status != GitStorage::GitPrFollowup::Status::available) throw ToolError(followupUnavailable);
