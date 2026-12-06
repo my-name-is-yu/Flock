@@ -34,8 +34,9 @@ ALL = None  # marker: every line counts as changed
 # Where lines were only deleted, per file: the new-side lines around each deletion. They touch the function they are in.
 DELETIONS: dict[str, set[int]] = {}
 # Rules about a whole function: a change anywhere in its body brings it under the rule.
-# max-depth is not one: ESLint reports it on the nested statement, with that statement's range.
-FUNCTION_RULES = ("readability-function-", "complexity]", "max-lines-per-function]", "max-params]", "max-nested-callbacks]")
+# ESLint reports max-depth on the nested statement; it counts for the function around that statement.
+FUNCTION_RULES = ("readability-function-", "complexity]", "max-lines-per-function]", "max-params]", "max-nested-callbacks]",
+                  "max-depth]")
 # Rules ESLint may report on an unchanged line of a function another line changed: they count when the file has more of them.
 FILE_COUNT_RULES = ("consistent-return]",)
 
@@ -292,10 +293,10 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
                                                           if m.get("ruleId") == "max-lines-per-function"]
               for report in json.loads(spans.stdout or "[]")}
 
-    def function_end(path: str, line: int) -> int:
-        """The end of the innermost function that starts on, or else contains, the reported line."""
+    def function_range(path: str, line: int) -> tuple[int, int]:
+        """The innermost function that starts on, or else contains, the reported line."""
         around = [r for r in ranges.get(path, []) if r[0] == line] or [r for r in ranges.get(path, []) if r[0] <= line <= r[1]]
-        return min(around, key=lambda r: r[1] - r[0])[1] if around else line
+        return min(around, key=lambda r: r[1] - r[0]) if around else (line, line)
 
     found = []
     for report in json.loads(r.stdout):
@@ -310,9 +311,11 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
                 found.append(Finding(path, line, f"{m['message']} [{m.get('ruleId')}]"))
                 continue
             function = rule in FUNCTION_RULES
-            last = max(m.get("endLine", line), function_end(path, line) if function else line)
-            if touches_function(path, changed[path], line, last) if function else touches(changed[path], line, last):
-                found.append(Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]"))
+            first, last = function_range(path, line) if function else (line, m.get("endLine", line))
+            last = max(last, m.get("endLine", line))
+            if touches_function(path, changed[path], first, last) if function else touches(changed[path], first, last):
+                # The function's first line names it for the comparison with the base.
+                found.append(Finding(path, line, f"{m['message']} [{m.get('ruleId')}]", f"function:{first}"))
     return found
 
 
@@ -452,7 +455,8 @@ def not_worse_than_base(findings: list[Finding], build: Path) -> list[Finding]:
                         sum(re.sub(r"\d+", "N", b.message) == rule for b in before):
                     continue
             else:
-                key = function_key(now, f.line)
+                start = re.match(r"function:(\d+)", f.detail)
+                key = function_key(now, int(start.group(1)) if start else f.line)
                 metrics_before, metrics_after = after if f.path.endswith(JS) else (before, after)
                 was, current = metrics_before.get(key), metrics_after.get(key, measure(f, now))
                 if was is not None and all(v <= was.get(k, 0) for k, v in current.items()):
