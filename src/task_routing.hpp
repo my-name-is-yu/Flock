@@ -72,8 +72,6 @@ public:
     // Where start_session sends its work: one target, or one per selected environment.
     StartDestinations startDestinations(const conversation::Message&, const Json& args, const WorkSession* selectedSession,
                                         const TaskDestinations& linked);
-    // Where send_to_task starts a new Session: the named destination, or the current Session's project.
-    RunTarget newSessionTarget(const conversation::Message&, const Json& args, const TaskSession* current, const TaskDestinations& linked);
     TaskDestinations discoverTaskDestinations(T3&, const conversation::Message&, bool listProjects);
     std::string defaultT3Environment(std::string_view bot, std::string_view configured, std::string_view preferred);
     // The preferred project if listed, else the remembered one if listed, else the only project, else none.

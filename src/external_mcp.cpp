@@ -128,8 +128,9 @@ WHERE c.id=? AND c.token_digest IS NOT NULL AND b.bot_id=?
     TaskData task{.state = TaskState::open, .botId = std::string(bot), .request = request, .requester = actor.id,
                   .createdAt = unixTime()};
     storage.taskRecords.insert(task);
-    const auto note = request + "\n\n(Flock opened task " + std::to_string(task.id) +
-                      " for this request from an external MCP client. Do the work with send_to_task and finish it with complete_task.)";
+    const auto note = request + "\n\n(This request came from an external MCP client as task " + std::to_string(task.id) +
+                      ". Work you start with start_session in this turn belongs to it. The client reads your latest reply"
+                      " as the result.)";
     task.sourceMessageId = storage.conversationTurns.enqueueConversation(
         actor, item, conversation::PrincipalSource::trusted, "external-mcp/" + connection.id + "/" + std::string(requestId), note);
     storage.taskRecords.save(task);
@@ -179,23 +180,20 @@ Json ExternalMcp::status(const ExternalMcpConnection& connection, Id taskId) con
             }
             data["question"] = {{"text", publicText(text)}};
         }
-    // Before any Session asks, the Bot may ask the client itself: its latest reply to the client's latest message about this task.
+    // The client reads the Bot's latest reply about this task (to its messages or to a Session wake) as the result, once no
+    // Session is working.
     if (data["question"].is_null() && task.open() && !task.running() && task.sourceMessageId) {
         const auto answerPrefix = "external-mcp/" + connection.id + "/answer/";
         const auto answerText = "(Reply about task " + std::to_string(taskId) + " from the external MCP client.)";
         auto reply = storage.database.query(R"SQL(
-SELECT r.data FROM messages m LEFT JOIN journal r ON r.kind='conversation_reply' AND r.reply_to_message_id=m.id
-WHERE m.bot_id=?1 AND (m.id=?2 OR (substr(m.client_message_id,1,length(?3))=?3 AND substr(m.text,1,length(?4))=?4))
+SELECT r.data FROM messages m JOIN journal r ON r.kind='conversation_reply' AND r.reply_to_message_id=m.id
+WHERE m.bot_id=?1 AND (m.id=?2 OR (substr(m.client_message_id,1,length(?3))=?3 AND substr(m.text,1,length(?4))=?4)
+                       OR json_extract(m.routing,'$.sessionWake.taskId')=?5)
 ORDER BY m.id DESC, r.id DESC LIMIT 1
 )SQL",
-                                            {owner.bot, *task.sourceMessageId, answerPrefix, answerText});
-        if (reply.next() && !reply.null(0)) {
-            const auto entry = reply.json(0);
-            if (entry.value("actions", Json::array()).empty() && !field(entry, "text").empty())
-                data["question"] = {{"text", publicText(field(entry, "text"))}};
-        }
+                                            {owner.bot, *task.sourceMessageId, answerPrefix, answerText, taskId});
+        if (reply.next() && !field(reply.json(0), "text").empty()) data["result"] = {{"text", publicText(field(reply.json(0), "text"))}};
     }
-    if (task.state == TaskState::completed) data["result"] = {{"text", publicText(task.report)}};
     Json run = session ? Json{{"environmentId", session->environmentId}, {"threadId", session->threadId}, {"link", session->link}}
                        : Json::object();
     const auto environment = field(run, "environmentId");
@@ -218,7 +216,7 @@ void ExternalMcp::answer(const ExternalMcpConnection& connection, Id taskId, std
     const auto owner = authorizeTask(connection, taskId);
     if (storage.botLifecycle.botPaused(owner.bot)) throw BotPaused{};
     const auto task = storage.taskRecords.load(taskId);
-    if (!task.open()) throw Conflict("The task already ended");
+    if (!task.open() || task.displayState() == "completed") throw Conflict("The task already ended");
     Intake route{owner.bot, {}, {}, {}};
     if (task.sourceMessageId) {
         const auto source = storage.conversationMessages.load(*task.sourceMessageId);

@@ -78,6 +78,10 @@ public:
     bool allowsSilentFinish(const conversation::Message&) const;
     void finishTurn(const conversation::Message&, std::optional<std::string> text, const Json& suggestions, ConversationReplyRoute route);
     TaskData ownTask(Id taskId, const conversation::Message&) const;
+    // The task and task Session of the Session this Bot started in args' environmentId and threadId.
+    std::pair<TaskData, Id> ownTaskSession(const conversation::Message&, const Json& args) const; // lint: json-boundary: tool args
+    std::optional<std::pair<Id, Id>> findTaskSession(const conversation::Message&, std::string_view environment,
+                                                     std::string_view thread) const;
     Json resultReference(Id messageId, const conversation::Message&) const;
     void deferConversation(Id, Seconds now);
 private:

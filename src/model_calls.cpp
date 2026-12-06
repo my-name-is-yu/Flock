@@ -39,7 +39,7 @@ bool sharedMemoryTool(std::string_view tool) {
 }
 
 bool recordsTaskDecisionReason(std::string_view tool) {
-    constexpr std::string_view recorded[]{"complete_task", "answer_session_question"};
+    constexpr std::string_view recorded[]{"answer_session_question"};
     return std::ranges::find(recorded, tool) != std::end(recorded);
 }
 
@@ -51,7 +51,7 @@ bool modelArgumentsContainProtected(const SecretRedactor& scrub, std::string_vie
     if (!args.is_object()) return scrub.containsProtected(args);
     for (const auto& [key, value] : args.items()) {
         const bool protocolKey =
-            redactsProse(tool, key) || (tool == "reply" && key == "suggestions") || (tool == "complete_task" && key == "learnings");
+            redactsProse(tool, key) || (tool == "reply" && key == "suggestions") || (tool == "learn_from_report" && key == "learnings");
         if ((!protocolKey && scrub.containsProtected(key)) || scrub.containsProtected(value)) return true;
     }
     return false;
@@ -105,7 +105,7 @@ ModelCall ModelCalls::checkModelCall(std::string_view bot, Decision call, const 
     } else {
         const auto scrub = modelCallRedactor(bot, call.tool, call.args, gitNotification);
         if (call.args.is_object()) {
-            if (call.tool == "complete_task") {
+            if (call.tool == "learn_from_report") {
                 const auto learnings = call.args.find("learnings");
                 if (learnings != call.args.end()) *learnings = safeTaskLearnings(*learnings, scrub);
             }

@@ -48,6 +48,14 @@
 using namespace flockv0;
 
 namespace {
+// A task Session's identifiers, as message_session and the other Session tools take them.
+Json sessionOf(Store& store, Id taskId, Json args = Json::object()) {
+    const auto session = Tasks(store).task(taskId).sessions.back();
+    args["environmentId"] = session.environmentId;
+    args["threadId"] = session.threadId;
+    return args;
+}
+
 constexpr std::size_t maxBytes = 192'000, maxExpandedBytes = 65'536;
 void require(bool value, const std::string& message) {
     if (!value) throw std::runtime_error(message);
@@ -103,9 +111,6 @@ struct Bot : Model {
         history = input.history;
         if (conversation) return conversation(input);
         if (input.event.contains("sessionWake")) {
-            if (input.event.contains("task") && input.event.at("turn").empty() && input.event.at("sessionWake").at("reason") == "finished")
-                return {"complete_task", {{"taskId", input.event.at("task").at("taskId")}, {"report", "The work finished"}},
-                        "Close the finished task"};
             return {"reply", {{"text", "The work finished"}}, "Tell the person"};
         }
         if (!action.tool.empty())
@@ -155,7 +160,6 @@ struct Fixture {
         return bot.result;
     }
     Id start(std::string request) { return call("start_session", {{"request", std::move(request)}}).at("taskId"); }
-    void cancel(Id task) { call("cancel_task", {{"taskId", task}, {"reason", "Not needed"}}); }
     void ticks(int count) {
         for (int i = 0; i < count; ++i) runtime->tick();
     }
@@ -258,23 +262,14 @@ void freshSessionIncludesTheReferencedResult() {
     f.runtime->runConversations();
     const auto history = TaskHistory(*f.store).history(sourceTask);
     const auto report = std::ranges::find_if(history, [](const Json& item) { return item.at("kind") == "report"; });
-    require(report != history.end() && Tasks(*f.store).task(sourceTask).state == TaskState::completed,
-            "fixture did not save the source report or close its task");
+    require(report != history.end(), "fixture did not save the source report");
     const Id task =
         f.call("start_session",
                {{"request", "Implement the chosen option"}, {"doneWhen", "Tests pass"}, {"sourceResultMessageId", report->at("id")}})
             .at("taskId");
     require(f.t3.commands.size() == 2 && f.t3.commands.back().instruction.find("Option B must preserve the retry window") != std::string::npos,
             "the new task lost the referenced result");
-    f.call("send_to_task", {{"taskId", task}, {"newSession", true}, {"instruction", "Repeat checks with fresh context"}});
-    const auto& next = f.t3.commands.back();
-    const auto after = Tasks(*f.store).task(task);
-    require(f.t3.commands.size() == 3 && next.tool == CommandTool::delegate &&
-                next.instruction.find("Repeat checks with fresh context") != std::string::npos &&
-                next.instruction.find("Option B must preserve the retry window") == std::string::npos,
-            "the fresh Session got a result the Bot did not send");
-    require(after.doneWhen == "Tests pass" && after.sessions.size() == 2 && after.sessions.back().threadId == "thread-3",
-            "the fresh Session lost the task's criteria or was not added to the task");
+    require(Tasks(*f.store).task(task).doneWhen == "Tests pass", "the new task lost its criteria");
 }
 
 void sessionQuestionWakesTheBot() {
@@ -289,7 +284,7 @@ void sessionQuestionWakesTheBot() {
                 question = input.event.at("task").at("sessions").at(0);
                 return {"reply", {{"text", "Which format should it use?"}}, "Ask the person"};
             }
-            return {"complete_task", {{"taskId", task}, {"report", "Used the default format"}}, "The Session finished"};
+            return {"reply", {{"text", "Used the default format"}}, "The Session finished"};
         }
         return {"reply", {{"text", "Noted"}}, "Tell the person"};
     };
@@ -305,9 +300,9 @@ void sessionQuestionWakesTheBot() {
     f.t3.finish("run-1", "Used the default format");
     f.ticks(3);
     f.runtime->runConversations();
-    require(reasons == std::vector<std::string>{"question", "finished"} && Tasks(*f.store).task(task).state == TaskState::completed &&
-                f.t3.commands.size() == 1,
-            "the finished Run did not wake the conversation and close the task");
+    require(reasons == std::vector<std::string>{"question", "finished"} &&
+                Tasks(*f.store).task(task).sessions.at(0).status == TaskSessionStatus::finished && f.t3.commands.size() == 1,
+            "the finished Run did not wake the conversation");
 }
 
 void scopedCompactionPages() {
@@ -418,7 +413,7 @@ void compactConversationAcrossRestart() {
 void wakeHistoryStaysOnItsTask() {
     Fixture f;
     const Id first = f.turn("Please compare option A", "start_session", {{"request", "Compare option A"}});
-    const Id taskA = f.bot.result.at("taskId");
+    require(f.bot.result.contains("taskId"), "fixture did not start task A");
     f.turn("Please compare option B", "start_session", {{"request", "Compare option B"}});
     require(first > 0 && f.t3.commands.size() == 2, "fixture did not start both tasks");
     f.t3.finish("run-2", "Report B says no");
@@ -431,7 +426,7 @@ void wakeHistoryStaysOnItsTask() {
         if (input.event.contains("sessionWake") && input.event.at("turn").empty()) {
             wakeHistory = input.history;
             wakeScope = input.cacheScope;
-            return {"complete_task", {{"taskId", taskA}, {"report", "A is done"}}, "Close the finished task"};
+            return {"reply", {{"text", "A is done"}}, "Report the finished work"};
         }
         return {"reply", {{"text", "Noted"}}, "Tell the person"};
     };
@@ -456,15 +451,14 @@ void wakeHistoryStaysOnItsTask() {
 
 void wakeRunsBesidePersonTurn() {
     Fixture f;
-    const auto task = f.start("Compare option A");
+    f.start("Compare option A");
     std::promise<void> entered, release;
     auto released = release.get_future().share();
     std::atomic<bool> holding = false, wakeRan = false, personDone = false;
     f.bot.conversation = [&](const ModelInput& input) -> Decision {
         if (input.event.contains("sessionWake")) {
-            if (!input.event.at("turn").empty()) return {"reply", {{"text", "Closed"}}, "Tell the person"};
             wakeRan = true;
-            return {"complete_task", {{"taskId", task}, {"report", "A is done"}}, "Close the finished task"};
+            return {"reply", {{"text", "A is done"}}, "Report the finished work"};
         }
         if (input.event.at("turn").empty() && !holding.exchange(true)) {
             entered.set_value();
@@ -478,10 +472,10 @@ void wakeRunsBesidePersonTurn() {
     require(entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready, "the person turn did not start");
     f.t3.finish("run-1", "Report A says yes");
     for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-         Tasks(*f.store).task(task).state != TaskState::completed && std::chrono::steady_clock::now() < deadline;
+         !wakeRan && std::chrono::steady_clock::now() < deadline;
          std::this_thread::sleep_for(std::chrono::milliseconds(2)))
         f.runtime->tickConcurrent();
-    const bool closedWhileHeld = Tasks(*f.store).task(task).state == TaskState::completed && !personDone;
+    const bool closedWhileHeld = wakeRan && !personDone;
     release.set_value();
     for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5); !personDone && std::chrono::steady_clock::now() < deadline;
          std::this_thread::sleep_for(std::chrono::milliseconds(2)))
@@ -509,8 +503,8 @@ void wakeKeepsSharedFollowUpAndCannotCompact() {
             compactResult = turn.back().at("result");
             return {"reply", {{"text", "Done"}}, "Tell the person"};
         }
-        if (turn.empty()) return {"send_to_task", {{"taskId", taskA}, {"instruction", "Use CSV"}}, "Tell A"};
-        if (turn.size() == 1) return {"send_to_task", {{"taskId", taskB}, {"instruction", "Use CSV"}}, "Tell B"};
+        if (turn.empty()) return {"message_session", sessionOf(*f.store, taskA, {{"text", "Use CSV"}}), "Tell A"};
+        if (turn.size() == 1) return {"message_session", sessionOf(*f.store, taskB, {{"text", "Use CSV"}}), "Tell B"};
         return {"reply", {{"text", "Both will use CSV"}}, "Tell the person"};
     };
     f.t3.finish("run-1", "Report A");
@@ -541,7 +535,7 @@ void wakeIgnoresPersonCompaction() {
     f.bot.conversation = {};
     f.turn("Another note");
     const auto summary = f.call("compact_conversation", {{"endMessageId", f.bot.history.back().at("messageId")}, {"summary", "Earlier talk"}});
-    f.call("send_to_task", {{"taskId", task}, {"instruction", "Check once more"}});
+    f.call("message_session", sessionOf(*f.store, task, {{"text", "Check once more"}}));
     f.t3.finish(f.t3.runs.at(f.t3.commands.back().actionId).runId, "Second report about option A");
     f.ticks(3);
     f.runtime->runConversations();

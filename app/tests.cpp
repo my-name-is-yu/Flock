@@ -79,7 +79,7 @@ public:
         const auto& event = input.event;
         if (event.contains("sessionWake"))
             return event.at("turn").empty()
-                       ? Decision{"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", "Checked"}}, "The work finished"}
+                       ? Decision{"reply", {{"text", "Checked"}}, "The work finished"}
                        : Decision{"no_reply", Json::object(), "Closed"};
         if (event.at("turn").empty()) return {"start_session", {{"request", event.at("text")}}, "Start the requested work"};
         return {"no_reply", Json::object(), "Started"};
@@ -144,7 +144,7 @@ void notesAndRoutingOnRestart() {
         Store store(db, {.memorySeed = seed});
         Runtime runtime(store, model, t3, soul);
         for (int i = 0; i < 6 && Tasks(store).task(firstId).open(); ++i) runtime.tick();
-        check(Tasks(store).task(firstId).state == TaskState::completed, "first Bot did not complete after restart");
+        check(Tasks(store).task(firstId).displayState() == "completed", "first Bot did not complete after restart");
         ConversationIntake(store).receive(localOwner, bots.get("second").intake(""), "second", "Request for second Bot");
         runtime.runConversations();
         check(t3.commands.size() == 2 && t3.commands[1].ownerBotId == "second" &&
@@ -232,7 +232,7 @@ void responseContract() {
         {{"kind", "conversation_turn"}, {"text", "Check the release"}, {"turn", Json::array()}},
         Json::array({{{"text", "Older turn"}}}),
         {"New SOUL", "Current MEMORY"},
-        {"reply", "start_session", "complete_task", "cancel_task"},
+        {"reply", "start_session", "message_session", "interrupt_session"},
         {{"modelProvider", "chatgpt"}, {"model", "fixture-slug"}, {"secret", "must-stay-local"}},
     };
     const auto request = responseRequest(input);
@@ -282,17 +282,14 @@ void responseContract() {
     }
 
     input.tools = {"start_session",
-                   "send_to_task",
                    "answer_session_question",
-                   "cancel_task",
-                   "complete_task",
+                   "learn_from_report",
                    "message_session",
                    "invite_bot",
                    "message_bot",
                    "leave_session",
                    "interrupt_session",
                    "read_result",
-                   "find_tasks",
                    "reply",
                    "compact_conversation",
                    "expand_context",
@@ -366,11 +363,11 @@ void responseContract() {
     input.images.clear();
 
     const Json call = {{"type", "function_call"},
-                       {"name", "complete_task"},
+                       {"name", "learn_from_report"},
                        {"namespace", "flock"},
                        {"status", "completed"},
-                       {"arguments", R"({"reason":"Evidence provided","report":"Done","taskId":3})"}};
-    input.tools = {"complete_task"};
+                       {"arguments", R"({"reason":"Verified by the report","learnings":["The build uses CMake."]})"}};
+    input.tools = {"learn_from_report"};
     const auto completeRequest = responseRequest(input);
     for (const auto* key : {"namespace", "status"}) {
         auto incomplete = call;

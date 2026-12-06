@@ -1,5 +1,6 @@
 #include "flock/conversation_intake.hpp"
 #include "../tests/support.hpp"
+#include "../tests/session_args.hpp"
 #include "flock/task_control.hpp"
 #include "flock/task_history.hpp"
 #include "flock/task_list.hpp"
@@ -101,13 +102,12 @@ struct Script final : Model {
             if (!turn.empty()) return {{{"no_reply", Json::object(), "Nothing more to say"}}};
             wakeReasons.push_back(event.at("sessionWake").value("reason", ""));
             const auto& task = event.at("task");
-            if (task.at("state") != "open") return {{{"no_reply", Json::object(), "The task is closed"}}};
             const bool active = std::ranges::any_of(task.at("sessions"), [](const Json& session) {
                 const auto status = session.value("status", "");
                 return status == "sending" || status == "running" || status == "question";
             });
             if (active) return {{{"no_reply", Json::object(), "Wait for the other destinations"}}};
-            return {{{"complete_task", {{"taskId", task.at("taskId")}, {"report", "Done."}}, "Every destination settled"}}};
+            return {{{"reply", {{"text", "Done."}}, "Every destination settled"}}};
         }
         if (!turn.empty()) {
             const auto& result = turn.back().at("result");
@@ -122,12 +122,13 @@ struct Script final : Model {
             return {{{"reply", {{"text", "I have the fixture request."}}, "End this turn"}}};
         }
         if (text == "Send instruction to Mini")
-            return {{{"send_to_task",
-                      {{"taskId", taskId}, {"destination", linkedOnly ? nativeChoice : "env-mini"}, {"instruction", "Check the Mini result"}},
+            return {{{"message_session",
+                      flockv0::test::sessionIn(input, taskId, linkedOnly ? nativeChoice : "env-mini", {{"text", "Check the Mini result"}}),
                       "Send to Mini"}}};
         if (text == "Send linked instruction")
-            return {{{"send_to_task", {{"taskId", taskId}, {"instruction", "Check the Mini result"}}, "Send to the linked target"}}};
-        if (text == "Stop") return {{{"cancel_task", {{"taskId", taskId}}, "Stop the task"}}};
+            return {{{"message_session", flockv0::test::sessionIn(input, taskId, {}, {{"text", "Check the Mini result"}}),
+                      "Send to the linked target"}}};
+        if (text == "Stop") return {{{"interrupt_session", flockv0::test::sessionIn(input, taskId), "Stop the work"}}};
         check(text == request, "unexpected fixture message: " + text);
         Json args{{"request", request}};
         if (nativeLinked) {
@@ -301,12 +302,10 @@ void normal(Scenario& fixture) {
     fixture.local.configure({{"multiStatus", "completed"}});
     fixture.advanceUntil([&](const TaskData& task) { return Scenario::status(task, fixture.local) == "finished"; },
                          "the local Run should finish first");
-    check(fixture.task().open(), "one finished destination closed the task");
     fixture.mini.configure({{"multiStatus", "completed"}});
-    fixture.advanceUntil([](const TaskData& task) { return task.state == TaskState::completed; },
+    fixture.advanceUntil([](const TaskData& task) { return task.displayState() == "completed"; },
                          "the Bot should complete the task once both Runs finish");
-    check(TaskList(fixture.store).tasks(bot).size() == 1 && fixture.task().report == "Done.",
-          "the original request must hold both outcomes and the Bot's report");
+    check(TaskList(fixture.store).tasks(bot).size() == 1, "the original request must hold both outcomes");
     fixture.checkSession(fixture.local, "finished");
     fixture.checkSession(fixture.mini, "finished");
     check(fixture.local.effects("t3_thread_send").empty() && fixture.mini.effects("t3_thread_send").empty(),
@@ -325,7 +324,7 @@ void partial(Scenario& fixture) {
         "disconnected Mini must not suppress the local report");
     check(fixture.task().open(), "a disconnected Run is not settled");
     fixture.mini.configure({{"multiDisconnected", false}, {"multiStatus", "failed"}});
-    fixture.advanceUntil([](const TaskData& task) { return task.state == TaskState::completed; }, "both outcomes should settle");
+    fixture.advanceUntil([](const TaskData& task) { return task.displayState() == "completed"; }, "both outcomes should settle");
     fixture.checkSession(fixture.local, "finished");
     fixture.checkSession(fixture.mini, "failed");
     fixture.checkLaunches();
@@ -360,7 +359,7 @@ void supervised(Scenario& fixture) {
     fixture.awaitBothRunning();
     fixture.local.configure({{"multiStatus", "completed"}});
     fixture.mini.configure({{"multiStatus", "completed"}});
-    fixture.advanceUntil([](const TaskData& task) { return task.state == TaskState::completed; }, "both approved Runs should settle");
+    fixture.advanceUntil([](const TaskData& task) { return task.displayState() == "completed"; }, "both approved Runs should settle");
 }
 
 void stop(Scenario& fixture) {
@@ -396,7 +395,7 @@ void single(const Endpoint& local, const Endpoint& mini, const std::filesystem::
     Scenario fixture(local, mini, directory, commit, "single");
     fixture.taskId = taskId;
     fixture.local.configure({{"multiStatus", "completed"}});
-    fixture.advanceUntil([](const TaskData& task) { return task.state == TaskState::completed; },
+    fixture.advanceUntil([](const TaskData& task) { return task.displayState() == "completed"; },
                          "the restarted Bot did not complete the single Run");
     check(fixture.local.effects("t3_thread_launch").size() == 1 && fixture.mini.effects("t3_thread_launch").empty(),
           "start_session without destinations must use only the default environment");
@@ -444,10 +443,10 @@ void linkedTargetUsesGateway(const Endpoint& local, const Endpoint& mini, const 
     const auto task = fixture.task();
     const auto* session = Scenario::session(task, mini);
     const auto routed = local.routedTargets();
-    check(fixture.model.cancelResult.value("ok", false) && task.state == TaskState::cancelled &&
-              session->gatewayEnvironmentId == local.id() && session->link == expectedTargetLink &&
-              local.effects("t3_thread_launch").size() == 1 && mini.effects("t3_thread_launch").empty() &&
-              mini.effects("t3_thread_send").empty() && mini.effects("t3_thread_interrupt").empty() && !routed.empty() &&
+    check(fixture.model.cancelResult.value("ok", false) && session->gatewayEnvironmentId == local.id() &&
+              session->link == expectedTargetLink && local.effects("t3_thread_launch").size() == 1 &&
+              mini.effects("t3_thread_launch").empty() && mini.effects("t3_thread_send").empty() &&
+              mini.effects("t3_thread_interrupt").empty() && !routed.empty() &&
               std::ranges::all_of(routed, [&](const auto& target) { return target == mini.id(); }),
           "linked launch, follow-up, and stop must use gateway credentials while keeping the target ID");
 }
@@ -478,7 +477,7 @@ void resumeNativeLinkedRoute(const Endpoint& local, const Endpoint& mini, const 
     const auto task = resumed.task();
     const auto* session = Scenario::session(task, mini);
     const auto routed = local.routedTargets();
-    check(resumed.model.cancelResult.value("ok", false) && task.state == TaskState::cancelled && session &&
+    check(resumed.model.cancelResult.value("ok", false) && session &&
               session->gatewayEnvironmentId == local.id() &&
               session->link == local.origin + "/" + mini.id() + "/" + session->threadId &&
               local.effects("t3_thread_launch").size() == 1 && mini.effects("t3_thread_launch").empty() &&
@@ -502,8 +501,8 @@ void nativeLinkedUnknownAcceptance(const Endpoint& local, const Endpoint& mini, 
     }
     fixture.say("native-linked-unknown-stop", "Stop", {bot, {}, mini.id(), mini.project(), Json::object()});
     const auto routed = local.routedTargets();
-    check(fixture.model.cancelResult.value("ok", false) && fixture.task().state == TaskState::cancelled &&
-              local.effects("t3_thread_launch").size() == 1 && mini.effects("t3_thread_launch").empty() && !routed.empty() &&
+    check(fixture.model.cancelResult.value("ok", false) && local.effects("t3_thread_launch").size() == 1 &&
+              mini.effects("t3_thread_launch").empty() && !routed.empty() &&
               std::ranges::all_of(routed, [&](const auto& target) { return target == mini.id(); }),
           "an uncertain linked launch must never be sent again, or through another gateway");
 }
@@ -522,7 +521,7 @@ void recover(Scenario& fixture) {
                          "the open task should recover the Mini launch T3 accepted");
     fixture.local.configure({{"multiStatus", "completed"}});
     fixture.mini.configure({{"multiStatus", "completed"}});
-    fixture.advanceUntil([](const TaskData& task) { return task.state == TaskState::completed; },
+    fixture.advanceUntil([](const TaskData& task) { return task.displayState() == "completed"; },
                          "the Bot should close the task once both Runs finish");
     fixture.checkSession(fixture.local, "finished");
     fixture.checkSession(fixture.mini, "finished");

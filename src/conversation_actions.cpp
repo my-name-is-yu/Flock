@@ -324,9 +324,6 @@ void SessionMessageStorage::addressSessionSend(SessionSend& send) {
     const auto name = message.routing.at("config").value("botDisplayName", message.bot);
     command.instruction = name + ": " + command.instruction;
     command.instruction = secretStorage.redactor(message.bot).text(command.instruction);
-    if (decision.tool == "message_session" &&
-        (decision.args.contains("taskId") || decision.args.contains("generation") || decision.args.contains("runId")))
-        throw ToolError("Use the Session identifiers");
     send.target = {command.environmentId, command.target.threadId, command.gatewayEnvironmentId};
     send.resource = {Action::t3_send, Resource::sessionRead(send.target.environmentId, send.target.threadId).target};
     if (sessionParticipations.stopped(message.bot, send.target, message.id)) throw ToolError(participationStopped);

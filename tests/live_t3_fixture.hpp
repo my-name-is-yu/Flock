@@ -48,13 +48,15 @@ public:
             if (session.contains("question")) {
                 Json answers = Json::object();
                 for (const auto& field : session.at("question").at("fields")) answers[field.at("id").get<std::string>()] = "main";
-                return {{{"answer_session_question", {{"taskId", task.at("taskId")}, {"answers", answers}}, "Live fixture"}}, {}};
+                return {{{"answer_session_question",
+                           {{"environmentId", session.at("environmentId")}, {"threadId", session.at("threadId")}, {"answers", answers}},
+                           "Live fixture"}}, {}};
             }
         if (task.at("running").get<bool>()) return {{{"no_reply", Json::object(), "Live fixture"}}, {}};
         std::string report;
         for (const auto& session : task.at("sessions"))
             if (session.contains("report")) report = session.at("report").at("excerpt");
-        return {{{"complete_task", {{"taskId", task.at("taskId")}, {"report", report}}, "Live fixture"}}, {}};
+        return {{{"reply", {{"text", report}}, "Live fixture"}}, {}};
     }
 };
 

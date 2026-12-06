@@ -144,7 +144,8 @@ Json externalToolDefinitions() {
                    {"requestId", {{"type", "string"}, {"minLength", 1}, {"maxLength", 128}, {"pattern", "^[A-Za-z0-9._:-]+$"}}}},
                   {"bot", "text", "requestId"})}},
          {{"name", statusTool},
-          {"description", "Check one of your tasks for its current status, pending question, final result and Session link."},
+          {"description", "Check one of your tasks for its current status, a Session's pending question, the Bot's latest reply as its result, "
+                          "and the Session link. Reply with flock_answer_question when the result asks you something."},
           {"annotations", {{"readOnlyHint", true}}},
           {"inputSchema", schema({{"taskId", id}}, {"taskId"})}},
          {{"name", answerTool},

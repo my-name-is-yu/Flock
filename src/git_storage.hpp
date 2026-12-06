@@ -67,9 +67,7 @@ public:
     std::optional<GitPrFollowup> gitPrFollowup(const conversation::Message&, const IntakeResolver&);
     std::string gitPrFollowupInstruction(const conversation::Message&, const GitPrFollowup&, const Decision&) const;
     void recordGitPrFollowup(const conversation::Message&, const GitPrFollowup&);
-    Json applyGitTaskDecision(const conversation::Message&, const Decision&);
     Json watchedPullRequests(const conversation::Message&);
-    bool gitNotificationCanComplete(const conversation::Message&);
 private:
     struct GitPrKey {
         std::string host, repo;

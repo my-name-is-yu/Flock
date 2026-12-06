@@ -116,7 +116,8 @@ std::string_view TaskData::displayState() const {
     };
     if (has(TaskSessionStatus::question)) return "waiting";
     if (has(TaskSessionStatus::sending, TaskSessionStatus::running)) return "running";
-    return sessions.empty() ? "queued" : "waiting";
+    // The Bot decides what finished work means; for the record, work with no Session left running is complete.
+    return sessions.empty() ? "queued" : "completed";
 }
 
 bool TaskData::running() const {
@@ -154,7 +155,7 @@ Json taskJson(const TaskData& task) {
     for (const auto& session : task.sessions) sessions.push_back(taskSessionJson(session));
     Json view{{"id", task.id},
               {"botId", task.botId},
-              {"state", taskStateName(task.state)},
+              {"state", task.displayState()},
               {"running", task.running()},
               {"request", task.request},
               {"doneWhen", task.doneWhen},
@@ -331,15 +332,6 @@ Id TaskRecords::recordReport(Id task, const TaskSession& session, const Observat
                                   .status = status});
 }
 
-Id TaskRecords::complete(TaskData& task, std::string report) {
-    task.state = TaskState::completed;
-    task.report = std::move(report);
-    save(task);
-    const auto id = database.writeJournal(task.id, JournalKind::completed, {{"text", task.report}}, {});
-    channelDeliveries.taskUpdate(task.id, id, task.report);
-    return id;
-}
-
 Id TaskRecords::cancel(TaskData& task, std::string reason) {
     task.state = TaskState::cancelled;
     task.report = std::move(reason);
@@ -371,13 +363,5 @@ std::optional<TaskReport> TaskRecords::latestReport(Id task, Id session) const {
                               {task, session, session});
     if (!row.next()) return std::nullopt;
     return decodeTaskReport(row.number(0), row.json(1));
-}
-
-bool TaskRecords::unconfirmedSends(Id task) const {
-    return database
-        .query("SELECT 1 FROM session_message_sends s JOIN task_sessions ts ON ts.id=s.task_session_id "
-               "WHERE ts.task_id=? AND s.interrupt_at IS NULL LIMIT 1",
-               {task})
-        .next();
 }
 }

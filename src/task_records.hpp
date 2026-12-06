@@ -46,13 +46,10 @@ public:
 
     Id recordInstruction(Id task, const TaskSession&, std::string_view text, Id messageId);
     Id recordReport(Id task, const TaskSession&, const Observation&);
-    Id complete(TaskData&, std::string report);
     Id cancel(TaskData&, std::string reason);
     // Asks Flock's interrupt loop to stop the task's Runs, or one Session's, and stops watching them.
     void stopRuns(Id task, std::optional<Id> session, Seconds now);
     std::optional<TaskReport> latestReport(Id task, Id session = 0) const;
-    // Whether T3 may have received a send for the task that Flock has not confirmed yet.
-    bool unconfirmedSends(Id task) const;
 private:
     Database& database;
     ChannelDeliveryQueue& channelDeliveries;

@@ -6,6 +6,7 @@
 #include "flock/store.hpp"
 #include "flock/t3.hpp"
 #include "flock/task.hpp"
+#include "flock/tasks.hpp"
 #include "flock/types.hpp"
 
 #include <mutex>
@@ -15,6 +16,15 @@
 #include <vector>
 
 namespace flockv0::test {
+// The environmentId and threadId that address one of a task's Sessions in message_session and the other Session tools.
+inline nlohmann::json sessionArgs(Store& store, Id taskId, std::size_t index = 0, nlohmann::json extra = nlohmann::json::object()) {
+    const auto task = Tasks(store).task(taskId);
+    const auto& session = task.sessions.at(index);
+    extra["environmentId"] = session.environmentId;
+    extra["threadId"] = session.threadId;
+    return extra;
+}
+
 // Saves a task the way a Bot turn's start_session does, for tests that need one without running a turn.
 inline Id saveTask(Store& store, TaskData task, std::vector<TaskSession> sessions = {}) {
     auto& impl = StoreAccess::get(store);
@@ -32,19 +42,28 @@ inline Id saveTask(Store& store, std::string bot, std::string request, std::vect
     return saveTask(store, TaskData{.botId = std::move(bot), .request = std::move(request)}, std::move(sessions));
 }
 
-// Records the latest Session's report and closes the task the way the Bot's complete_task does. Returns the completion's id.
-inline Id completeTask(Store& store, Id id, std::string report) {
+// Records the latest Session's report and marks it finished. Returns the report's id.
+inline Id finishTask(Store& store, Id id, std::string report) {
     auto& impl = StoreAccess::get(store);
     std::lock_guard lock(impl.database.mutex);
     auto task = impl.taskRecords.load(id);
     if (!task.sessions.empty()) {
         auto& session = task.sessions.back();
         Observation observed{.kind = Observation::Kind::Finished, .status = "completed", .report = report, .resultRunId = session.runId};
-        impl.taskRecords.recordReport(id, session, observed);
+        const auto reportId = impl.taskRecords.recordReport(id, session, observed);
         session.status = TaskSessionStatus::finished;
         impl.taskRecords.saveSession(id, session);
+        return reportId;
     }
-    return impl.taskRecords.complete(task, std::move(report));
+    return 0;
+}
+
+// Cancels the task the way a person's Stop does.
+inline void cancelTask(Store& store, Id id, std::string reason = "Stopped") {
+    auto& impl = StoreAccess::get(store);
+    std::lock_guard lock(impl.database.mutex);
+    auto task = impl.taskRecords.load(id);
+    impl.taskRecords.cancel(task, std::move(reason));
 }
 
 // Adds a Session to a saved task the way a send does once T3 accepts it.

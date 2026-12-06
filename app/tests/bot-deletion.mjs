@@ -118,7 +118,7 @@ try {
   const { messageId } = await api('messages', {
     body: { botId, clientMessageId: 'unfinished', text: 'ask: Which release should I check?' }, status: 201,
   });
-  const waiting = await waitForTask(messageId, 'open');
+  const waiting = await waitForTask(messageId, 'waiting');
   assert.deepEqual(await deleteBot(botId, { status: 409 }), { error: 'bot_busy' });
   assert.deepEqual(botIds(await api('bots')), [botId, replacement.id].sort());
   assert.deepEqual(configuredSchedule(), ['active', nextRun]);

@@ -45,9 +45,6 @@ struct TaskSendRecord {
     bool hasAttachments = false;
 };
 
-// The Session a tool call names: by sessionId, by destination name, or the task's only Session.
-const TaskSession& selectTaskSession(const TaskData&, const Json& args);
-
 // Sends a task's work to T3 Sessions in the tool call, and reports each Run's end back to the Bot.
 class TaskSends {
 public:
@@ -61,7 +58,9 @@ public:
           sessionParticipations(sessionParticipations), sessionReadStorage(sessionReadStorage), attachments(attachments),
           taskRecords(taskRecords), taskRouting(taskRouting), memoryStorage(memoryStorage) {}
 
-    // start_session, send_to_task and answer_session_question.
+    // Whether send takes this call: start_session, answer_session_question, and message_session to a Session this Bot
+    // started. start_task is the old name of start_session; a step saved under it before an upgrade still resumes.
+    bool handles(const conversation::Message&, const Decision&);
     CallOutcome send(const conversation::Message&, int step, const Decision&, std::string_view key, const ConversationCallContext&);
     // Saves what T3 answered for one Session. Returns the Session's part of the tool result.
     Json settle(const TaskSendRecord&, const Command&, Delivery, std::optional<Seconds> interruptAt = {});
@@ -75,6 +74,7 @@ private:
     void probe(Send&);
     std::optional<CallOutcome> approve(Send&);
     std::optional<CallOutcome> start(Send&, Transaction&);
+    TaskData openTask(Send&);
     void deliver(Send&);
     std::string workPrompt(const Send&, const Target&, Seconds now) const;
     void fail(const Send&, Json result);

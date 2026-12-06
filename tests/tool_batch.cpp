@@ -38,24 +38,17 @@ void classification() {
         for (const auto tool : tools) check(classify(call(tool)) == expected, "Unexpected class for " + std::string(tool));
     };
     expect(parallel_read,
-           {"read_result", "find_tasks", "flock_session_search", "read_tool_result", "expand_context", "list_secrets", "list_connections",
+           {"read_result", "flock_session_search", "read_tool_result", "expand_context", "list_secrets", "list_connections",
             "check_environment_readiness", "list_schedules", "workspace_read_file", "workspace_search", "web_search", "web_fetch",
             "mcp_discover", "mcp_read_resource", "skill_list", "skill_read", "inspect_attachment", "git_find_repos"});
     expect(gated_read, {"flock_session_events", "read_channel_attachment", "read_memory", "memory_history", "git_repo_info",
                         "git_pr_status", "git_commit_status", "git_read_ci_logs"});
     expect(exclusive, {"start_session",
-                       "send_to_task",
-                       "change_task",
-                       "answer_task_question",
-                       "record_task_blocker",
-                       "withdraw_task_question",
-                       "cancel_task",
                        "message_session",
                        "invite_bot",
                        "leave_session",
                        "interrupt_session",
                        "compact_conversation",
-                       "continue_fresh_session",
                        "request_secret_input",
                        "request_bot_change",
                        "write_memory",
@@ -90,7 +83,7 @@ void batchAdmission() {
     for (const auto& tool : botToolNames())
         check(batchRead(call(tool)) == (tool != "workspace_write_file" && tool != "mcp_call_tool"),
               "Incorrect Bot batch admission for " + tool);
-    for (const auto tool : {"flock_session_search", "check_environment_readiness", "flock_session_events", "find_tasks", "read_result",
+    for (const auto tool : {"flock_session_search", "check_environment_readiness", "flock_session_events", "read_result",
                             "list_schedules", "list_secrets", "list_connections", "read_tool_result", "read_memory", "memory_history"}) {
         const auto classification = classify(call(tool));
         check(batchRead(call(tool)) && (classification == CallClass::parallel_read || classification == CallClass::gated_read),
@@ -168,7 +161,7 @@ void stepsProperty() {
     test::forAll("tool batch steps respect conflicts", 3000, [](test::Gen& gen) {
         static const std::vector<std::string> tools = {
             "workspace_write_file", "workspace_read_file", "workspace_search", "mcp_call_tool", "mcp_read_resource", "mcp_discover",
-            "find_tasks",           "read_memory",         "web_search",       "reply",         "start_session",        "write_memory"};
+            "read_result",          "read_memory",         "web_search",       "reply",         "start_session",        "write_memory"};
         static const std::vector<std::string> paths = {"a.txt",    "A.TXT",    "./a.txt", "dir/a.txt", "dir//a.txt", "Dir/./A.txt", "b",
                                                        "../a.txt", "/abs.txt", "dir/",    "",          "é.txt",      "É.TXT"};
         std::vector<ModelCall> calls;
@@ -199,7 +192,7 @@ void stepsProperty() {
         std::optional<std::size_t> lastChangingStep, lastReadStep;
         for (std::size_t i = 0; i < calls.size(); ++i) {
             static const std::set<std::string, std::less<>> reads = {
-                "workspace_read_file", "workspace_search", "mcp_read_resource", "mcp_discover", "find_tasks", "read_memory", "web_search"};
+                "workspace_read_file", "workspace_search", "mcp_read_resource", "mcp_discover", "read_result", "read_memory", "web_search"};
             const bool reply = calls[i].tool == "reply";
             const bool read = reads.contains(calls[i].tool);
             if (!reply && !read) {

@@ -43,16 +43,15 @@ class DemoModel final : public Model {
                         for (const auto& field : session.at("question").at("fields"))
                             return {{{"reply", {{"text", "The demo Session asks: " + field.value("prompt", "")}}, {}}}};
             }
-            if (!task.empty() && in.event.at("turn").empty() && std::ranges::find(in.tools, "complete_task") != in.tools.end()) {
-                std::string report;
-                for (const auto& session : task.at("sessions"))
-                    if (session.contains("report")) report = session.at("report").value("excerpt", "");
-                Json args{{"taskId", task.at("taskId")}, {"report", report.empty() ? "The demo finished its assigned work." : report}};
-                if (!in.learningRunId.empty() && report == verificationReport)
-                    args["learnings"] =
-                        Json::array({{{"text", "./scripts/verify.sh runs the demo project's full check."}, {"runId", in.learningRunId}}});
-                return {{{"complete_task", std::move(args), "The demo Session reported that it completed the requested work."}}};
-            }
+            std::string report;
+            for (const auto& session : task.value("sessions", Json::array()))
+                if (session.contains("report")) report = session.at("report").value("excerpt", "");
+            if (in.event.at("turn").empty() && !in.learningRunId.empty() && report == verificationReport)
+                return {{{"learn_from_report",
+                          {{"learnings",
+                            Json::array({{{"text", "./scripts/verify.sh runs the demo project's full check."}, {"runId", in.learningRunId}}})}},
+                          {}}}};
+            if (!report.empty()) return {{{"reply", {{"text", report}}, {}}}};
             return {{{"reply", {{"text", "The demo work finished."}}, {}}}};
         }
         if (event == "conversation_turn") {
@@ -99,8 +98,8 @@ class DemoModel final : public Model {
                 for (const auto& session : task.value("sessions", Json::array()))
                     if (session.contains("question") && !session.at("question").at("fields").empty())
                         return {{{"answer_session_question",
-                                  {{"taskId", task.at("taskId")},
-                                   {"sessionId", session.at("sessionId")},
+                                  {{"environmentId", session.at("environmentId")},
+                                   {"threadId", session.at("threadId")},
                                    {"answers", {{session.at("question").at("fields").at(0).at("id"), request}}}},
                                   {}}}};
             if (reply.is_object() && reply.value("kind", "") == "result")
