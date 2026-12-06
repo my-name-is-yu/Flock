@@ -66,10 +66,6 @@ ORDER BY (action='merged') DESC,id DESC LIMIT 1
                                 {task, message, repo.host, repo.repo, pr});
     return event.next() ? event.string(0) : std::string{};
 }
-bool gitPrEndedEvent(const Json& event) {
-    const auto action = field(event, "action");
-    return field(event, "kind") == "pull_request" && (action == "closed" || action == "merged");
-}
 }
 
 bool GitStorage::receiveGitWebhook(const GitWebhook& event) {
@@ -116,7 +112,8 @@ INSERT INTO git_pr_heads SELECT ?1,?2,value,?3,?4,1 FROM json_each(?5) WHERE tru
     return true;
 }
 
-bool GitStorage::canReceiveGitWebhook(std::string_view bot, const Json& event) {
+// A merged pull request ends its watch: once the merge was delivered, no later event of it wakes the Bot.
+bool GitStorage::canReceiveGitWebhook(std::string_view bot, const Json& event, Id before) {
     if (botLifecycle.botPaused(bot)) return false;
     const auto repo = GitRepository::parse(field(event, "host"), field(event, "repo"));
     return database
@@ -124,8 +121,12 @@ bool GitStorage::canReceiveGitWebhook(std::string_view bot, const Json& event) {
 SELECT 1 FROM git_pr_watches w JOIN tasks t ON t.id=w.task_id AND t.bot_id=w.bot_id
 WHERE w.host=? AND w.repo=? AND w.pr_number=? AND w.task_id=? AND w.bot_id=?
 AND t.state='open'
+AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.task_id=w.task_id AND j.id<? AND j.kind='git_webhook'
+  AND json_extract(j.data,'$.action')='merged'
+  AND (json_extract(j.data,'$.kind'),json_extract(j.data,'$.host'),json_extract(j.data,'$.repo'),json_extract(j.data,'$.prNumber'))
+      =('pull_request',w.host,w.repo,w.pr_number))
 )SQL",
-                      {repo.host, repo.repo, event.at("prNumber"), event.at("taskId"), bot})
+                      {repo.host, repo.repo, event.at("prNumber"), event.at("taskId"), bot, before})
                .next() &&
            permissions.allows(bot, Action::repository_read, repo.resource());
 }
@@ -147,21 +148,14 @@ Json GitStorage::watchedPullRequests(const conversation::Message& message) {
     return pullRequests;
 }
 
-bool GitStorage::gitNotificationCanComplete(const conversation::Message& message) {
-    const auto& event = message.routing.at("gitEvent");
-    if (gitPrEndedEvent(event)) return true;
-    const auto kind = field(event, "kind");
-    if ((kind != "ci" && kind != "check") || field(event, "action") != "completed") return false;
-    const GitRepository repo{field(event, "host"), field(event, "repo")};
-    return priorLifecycleAction(database, event.at("taskId").get<Id>(), message.id, repo, event.at("prNumber").get<Id>()) == "merged";
-}
-
 Id GitStorage::latestGitWebhookId() const {
     auto row = database.query("SELECT coalesce(max(id),0) FROM git_webhook_events");
     row.next();
     return row.number(0);
 }
 
+// Queues a notification turn for each new event of a watched pull request. A merge ends the watch: the Bot hears about
+// the merge once and no later event of that pull request wakes it.
 void GitStorage::deliverGitWebhooks() {
     std::lock_guard lock(database.mutex);
     const auto version = database.dataVersion();
@@ -201,10 +195,8 @@ ORDER BY deferred,id,pr_number LIMIT ?
     std::vector<std::pair<Id, Id>> ambiguous;
     bool deferred = false;
     while (rows.next()) {
-        if (rows.number(10)) {
-            deferred = true;
-            break;
-        }
+        deferred = rows.number(10) != 0;
+        if (deferred) break;
         if (rows.number(11)) {
             ambiguous.emplace_back(rows.number(0), rows.number(5));
             continue;
@@ -248,10 +240,9 @@ WHERE json_extract(result,'$.data.id')=?1
                                    {feedback, host, repo, pr, kind})
                             .next())
             continue;
-        const auto taskId = event.at("taskId").get<Id>();
         const auto bot = field(event, "botId");
         if (!canReceiveGitWebhook(bot, event)) continue;
-        const auto task = taskRecords.load(taskId);
+        const auto task = taskRecords.load(event.at("taskId").get<Id>());
         event.erase("botId");
         event.erase("deliveryId");
         event.erase("feedbackId");
@@ -277,7 +268,7 @@ WHERE json_extract(result,'$.data.id')=?1
         }
         routing["gitEvent"] = event;
         const auto message =
-            database.writeJournal({.bot = bot, .kind = JournalKind::git_webhook, .time = unixTime(), .task = taskId}, scrub.record(event));
+            database.writeJournal({.bot = bot, .kind = JournalKind::git_webhook, .time = unixTime(), .task = task.id}, scrub.record(event));
         database.exec(R"SQL(
 INSERT INTO messages(id,bot_id,client_message_id,sequence,reply_to,text,routing,person_id,person_root,principal_source)
 SELECT ?,?,?,coalesce(max(sequence),0)+1,NULL,'',?,'git-webhook',0,? FROM messages WHERE bot_id=?

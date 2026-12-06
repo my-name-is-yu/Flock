@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -33,6 +34,26 @@
 
 namespace flockv0 {
 namespace {
+// Sets the result of an external request to the Bot's latest reply about it: to its messages or to a Session wake. While
+// the Bot has not answered every one of those messages, the request still shows as running. `about` binds the bot, the
+// source message, the answer client-ID prefix, the answer text prefix and the task.
+void settleResult(Database& database, const Json& about, Json& data, const std::function<std::string(std::string_view)>& publicText) {
+    constexpr auto messagesAbout = "m.bot_id=?1 AND (m.id=?2 OR (substr(m.client_message_id,1,length(?3))=?3 AND "
+                                   "substr(m.text,1,length(?4))=?4) OR json_extract(m.routing,'$.sessionWake.taskId')=?5)";
+    const auto pending = std::string("SELECT 1 FROM messages m JOIN conversation_turns c ON c.message_id=m.id "
+                                     "WHERE c.status<>'done' AND ") + messagesAbout;
+    if (database.query(pending.c_str(), about).next()) {
+        if (data["status"] == "completed") data["status"] = "running";  // lint: decoder: the status set by the caller
+        return;
+    }
+    const auto latest = std::string("SELECT r.data FROM messages m JOIN journal r ON r.kind='conversation_reply' AND "
+                                    "r.reply_to_message_id=m.id WHERE ") + messagesAbout + " ORDER BY m.id DESC, r.id DESC LIMIT 1";
+    auto reply = database.query(latest.c_str(), about);
+    if (!reply.next() || field(reply.json(0), "text").empty()) return;
+    data["result"] = {{"text", publicText(field(reply.json(0), "text"))}};
+    // A request the Bot answered without starting a Session is complete once it has replied.
+    if (data["status"] == "queued") data["status"] = "completed";  // lint: decoder: the status set by the caller
+}
 constexpr std::string_view tokenPrefix = "flock-mcp-";
 constexpr std::string_view botUnavailable = "The Bot is unavailable to this connection";
 constexpr std::string_view taskUnavailable = "The task is unavailable to this connection";
@@ -128,8 +149,9 @@ WHERE c.id=? AND c.token_digest IS NOT NULL AND b.bot_id=?
     TaskData task{.state = TaskState::open, .botId = std::string(bot), .request = request, .requester = actor.id,
                   .createdAt = unixTime()};
     storage.taskRecords.insert(task);
-    const auto note = request + "\n\n(Flock opened task " + std::to_string(task.id) +
-                      " for this request from an external MCP client. Do the work with send_to_task and finish it with complete_task.)";
+    const auto note = request + "\n\n(This request came from an external MCP client as task " + std::to_string(task.id) +
+                      ". Work you start with start_session in this turn belongs to it. The client reads your latest reply"
+                      " as the result.)";
     task.sourceMessageId = storage.conversationTurns.enqueueConversation(
         actor, item, conversation::PrincipalSource::trusted, "external-mcp/" + connection.id + "/" + std::string(requestId), note);
     storage.taskRecords.save(task);
@@ -179,23 +201,14 @@ Json ExternalMcp::status(const ExternalMcpConnection& connection, Id taskId) con
             }
             data["question"] = {{"text", publicText(text)}};
         }
-    // Before any Session asks, the Bot may ask the client itself: its latest reply to the client's latest message about this task.
-    if (data["question"].is_null() && task.open() && !task.running() && task.sourceMessageId) {
-        const auto answerPrefix = "external-mcp/" + connection.id + "/answer/";
-        const auto answerText = "(Reply about task " + std::to_string(taskId) + " from the external MCP client.)";
-        auto reply = storage.database.query(R"SQL(
-SELECT r.data FROM messages m LEFT JOIN journal r ON r.kind='conversation_reply' AND r.reply_to_message_id=m.id
-WHERE m.bot_id=?1 AND (m.id=?2 OR (substr(m.client_message_id,1,length(?3))=?3 AND substr(m.text,1,length(?4))=?4))
-ORDER BY m.id DESC, r.id DESC LIMIT 1
-)SQL",
-                                            {owner.bot, *task.sourceMessageId, answerPrefix, answerText});
-        if (reply.next() && !reply.null(0)) {
-            const auto entry = reply.json(0);
-            if (entry.value("actions", Json::array()).empty() && !field(entry, "text").empty())
-                data["question"] = {{"text", publicText(field(entry, "text"))}};
-        }
-    }
-    if (task.state == TaskState::completed) data["result"] = {{"text", publicText(task.report)}};
+    // The client reads the Bot's latest reply about this task as the result once no Session is working.
+    if (data["question"].is_null() && task.open() && !task.running() && task.sourceMessageId)
+        settleResult(storage.database,
+                     {owner.bot, *task.sourceMessageId, "external-mcp/" + connection.id + "/answer/",
+                      "(Reply about task " + std::to_string(taskId) + " from the external MCP client.)", taskId},
+                     data, publicText);
+    // A request ended before Sessions became the unit keeps its saved report.
+    if (!task.open() && !task.report.empty()) data["result"] = {{"text", publicText(task.report)}};
     Json run = session ? Json{{"environmentId", session->environmentId}, {"threadId", session->threadId}, {"link", session->link}}
                        : Json::object();
     const auto environment = field(run, "environmentId");

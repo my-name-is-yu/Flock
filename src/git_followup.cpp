@@ -146,19 +146,4 @@ void GitStorage::recordGitPrFollowup(const conversation::Message& message, const
     journalStorage.journal(followup.origin.task, GitPrFollowupEntry{followup.operation, eventId, message.id});
 }
 
-Json GitStorage::applyGitTaskDecision(const conversation::Message& message, const Decision& decision) {
-    using conversation_storage::text;
-    using conversation_storage::ToolError;
-    if (message.principalSource != conversation::PrincipalSource::gitWebhook) throw ToolError("Use this action on the task's own turn");
-    auto task = taskRecords.load(message.routing.at("gitEvent").at("taskId").get<Id>());
-    if (!task.open()) throw ToolError("The task already ended");
-    if (!gitNotificationCanComplete(message)) throw ToolError("This notification does not confirm a pull request closed or merged");
-    const auto& args = decision.args;
-    if (!args.contains("report")) throw ToolError("Provide a report");
-    if (task.running() || taskRecords.unconfirmedSends(task.id))
-        throw ToolError("A Session is still working on this task, or Flock is still confirming a send with T3. Wait for its report, "
-                        "or cancel the task.");
-    taskRecords.complete(task, text(args, "report", limits::session_prompt::maxDecisionTextBytes, true));
-    return {{"ok", true}, {"taskId", task.id}, {"effect", taskStateName(task.state)}};
-}
 }

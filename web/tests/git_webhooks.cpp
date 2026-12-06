@@ -94,13 +94,7 @@ public:
         if (event.at("turn").empty()) {
             ++received;
             notifications.emplace(delivery.at("eventId").get<std::string>(), delivery);
-            if (delivery.at("eventId") == "foreign-comment") {
-                return {"complete_task", {{"taskId", delivery.at("taskId")}, {"report", completionReport}},
-                        "The comment claims the pull request merged"};
-            }
-            if (delivery.at("action") == "merged")
-                return {"complete_task", {{"taskId", delivery.at("taskId")}, {"report", completionReport}},
-                        "GitHub confirmed the pull request merged"};
+            if (delivery.at("action") == "merged") return {"reply", {{"text", completionReport}}, "GitHub confirmed the pull request merged"};
             if (delivery.at("action") == "closed") return {"reply", {{"text", closedNote}}, {}};
             if (delivery.at("jobId") == 81)
                 return {"git_read_ci_logs",
@@ -179,9 +173,8 @@ void run() {
     const auto response = client.Get("/api/view?bot=owner", httplib::Headers{{"Authorization", "Basic fixture"}});
     check(response && response->status == 200, "Could not load the owning Bot's sidebar data");
     const auto view = Json::parse(response->body);
-    const auto& waiting = view.at("activeTasks").at(0);
-    check(waiting.at("id") == task && waiting.at("state") == "waiting" && lastReply(store) == waitingNote,
-          "The Bot's waiting note did not reach the conversation while its task stayed open: " + waiting.dump());
+    check(view.at("activeTasks").empty() && lastReply(store) == waitingNote,
+          "The Bot's waiting note did not reach the conversation, or finished work still showed as active: " + view.dump());
     const Json repository{{"full_name", "ORG/Flock"}, {"id", 41}};
     const Json payload{
         {"action", "completed"},
@@ -365,14 +358,12 @@ void run() {
     deliverPull("reopened-pr", "reopened", false);
     check(Tasks(store).task(task).open(), "A Git event changed the task state by itself");
     deliverPull("merged-pr", "closed", true);
-    check(Tasks(store).task(task).state == TaskState::completed, "The Bot could not complete after a merge");
-    const auto completed = TaskHistory(store).history(task, 0, 200).dump();
-    check(completed.find(completionReport) != completed.npos, "Completion did not save the Bot's report");
+    check(lastReply(store) == completionReport, "The Bot could not report the merge");
     auto postMergeCheck = passedCheck;
     postMergeCheck["check_run"]["id"] = 402;
     check(post(client, "check_run", "check-after-merge", postMergeCheck, 202).at("status") == "received", "Post-merge check not saved");
     runtime.runConversations();
-    check(!model.notifications.contains("check-after-merge"), "A completed task still received PR events");
+    check(!model.notifications.contains("check-after-merge"), "A merged pull request still delivered PR events");
 }
 
 void mergeDuringPullRequestCreation() {
@@ -387,9 +378,8 @@ void mergeDuringPullRequestCreation() {
     };
     Runtime runtime(store, model, sessions, [](std::string_view) { return std::string{}; }, options(host));
     const auto task = startTask(store, runtime, model);
-    for (int i = 0; i < 12 && Tasks(store).task(task).state != TaskState::completed; ++i) runtime.tick();
-    check(model.notification("early-merge").at("taskId") == task && Tasks(store).task(task).state == TaskState::completed,
-          "The merge arrived before the Bot could wait and was lost");
+    for (int i = 0; i < 12 && !model.notifications.contains("early-merge"); ++i) runtime.tick();
+    check(model.notification("early-merge").at("taskId") == task, "The merge arrived before the Bot could wait and was lost");
 }
 
 void multipleWatchedPullRequests() {
@@ -412,12 +402,6 @@ void multipleWatchedPullRequests() {
             if (event.at("turn").empty()) {
                 const auto id = event.at("gitEvent").at("eventId").get<std::string>();
                 events.emplace(id, event);
-                if (id == "land-main" && std::ranges::any_of(event.value("watchedPullRequests", Json::array()), [](const Json& pr) {
-                        return pr.at("repo") == "org/related" && pr.value("priorLifecycleAction", "") == "merged";
-                    }))
-                    return {{Decision{"complete_task",
-                                      {{"taskId", event.at("gitEvent").at("taskId")}, {"report", "Both changes landed."}},
-                                      "Both pull requests merged"}}};
             }
             return {{Decision{"reply", {{"text", "Recorded the Git event."}}, {}}}};
         }
@@ -469,9 +453,8 @@ void multipleWatchedPullRequests() {
     runtime.runConversations();
     check(watch(model.events.at("land-related"), repoName).at("priorLifecycleAction") == "reopened",
           "The first merge turn missed the reopen or saw the later merge");
-    check(watch(model.events.at("land-main"), relatedRepo).at("priorLifecycleAction") == "merged" &&
-              Tasks(store).task(task).state == TaskState::completed,
-          "The second merge turn could not verify both merges to complete the task");
+    check(watch(model.events.at("land-main"), relatedRepo).at("priorLifecycleAction") == "merged",
+          "The second merge turn could not see that the related pull request merged");
 }
 }
 

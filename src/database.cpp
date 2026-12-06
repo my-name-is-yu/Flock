@@ -35,6 +35,7 @@ constexpr std::array kinds{
     std::pair{JournalKind::policy_denied, std::string_view{"policy_denied"}},
     std::pair{JournalKind::session_participation_stop, std::string_view{"session_participation_stop"}},
     std::pair{JournalKind::resource_used, std::string_view{"resource_used"}},
+    std::pair{JournalKind::session_stopped, std::string_view{"session_stopped"}},
 };
 
 template <class T> Json sqlValue(const std::optional<T>& value) {

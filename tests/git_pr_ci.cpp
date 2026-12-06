@@ -93,9 +93,7 @@ private:
                     results["session-pr"].value("status", "") == "ambiguous")
                     return {"reply", {{"text", "Waiting for the PR operation to resolve."}}, {}};
                 if (!results["session-pr"].value("ok", false) && associateExisting)
-                    return {"complete_task",
-                            {{"taskId", event.at("task").at("taskId")}, {"report", "The existing PR could not be safely associated."}},
-                            "PR association was unavailable"};
+                    return {"reply", {{"text", "The existing PR could not be safely associated."}}, "PR association was unavailable"};
                 check(results["session-pr"].value("ok", false), "task PR open failed: " + results["session-pr"].dump());
             }
             if (!steps.empty() && steps.back().at("tool") != "git_open_pr") return {"reply", {{"text", "Waiting for review."}}, {}};
@@ -103,7 +101,7 @@ private:
                 if (beforeTaskWait) beforeTaskWait();
                 return {"reply", {{"text", "I opened the pull request and will follow its reviews."}}, {}};
             }
-            return {"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", "Change prepared and checked"}}, {}};
+            return {"reply", {{"text", "Change prepared and checked"}}, {}};
         }
         if (event.contains("gitEvent")) {
             const auto& gitEvent = event.at("gitEvent");
@@ -115,7 +113,7 @@ private:
                 if (checkOriginatingSession)
                     check(gitEvent.at("run").at("threadId") == "thread-project", "Webhook lost its originating Session");
                 const std::vector<std::string> expected{"reply",           "read_tool_result", "git_pr_status", "git_commit_status",
-                                                        "git_read_ci_logs", "no_reply",         "complete_task", "fix_pull_request"};
+                                                        "git_read_ci_logs", "no_reply",         "fix_pull_request"};
                 check(input.tools == expected, "Webhook supplied unexpected tools or changed their order");
                 if (gitEvent.at("jobId") == 81)
                     return {"git_read_ci_logs",

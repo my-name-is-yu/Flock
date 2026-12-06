@@ -162,14 +162,12 @@ void moveWithProject(std::string_view project, bool explicitProject, bool sameEn
     RoutingT3 t3;
     T3Connections(store).connect("mini-env", localOwner.id, 48123);
     Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    const auto id = flockv0::test::saveTask(store, "release", "Verify the release");
-    model.action = {"send_to_task",
-                    {{"taskId", id}, {"instruction", "Move verification to the Mini"}, {"environment", "mini-env"}},
+    model.action = {"start_session", {{"request", "Move verification to the Mini"}, {"environment", "mini-env"}},
                     "Use the requested Mini destination."};
     if (explicitProject) model.action.args["projectId"] = project;
     ConversationIntake(store).receive(localOwner, intake, "move-to-mini", "Move verification to the Mini");
     runtime.runConversations();
-    check(model.receipt.value("ok", false), "send_to_task rejected the named destination: " + model.receipt.dump());
+    check(model.receipt.value("ok", false), "start_session rejected the named destination: " + model.receipt.dump());
     check(t3.commands.size() == 1 && t3.commands.front().environmentId == "mini-env" && t3.commands.front().projectId == project,
           "the move did not use the requested or remembered project");
 }

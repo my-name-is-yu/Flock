@@ -367,9 +367,9 @@ void acceptance() {
     check(f.call(search, {{"query", "Foreign"}}, "beta") == empty, "T3 denial did not override Session ownership");
     f.t3.denied["foreign-thread"] = false;
     f.blockSession("foreign-thread");
-    for (auto tool : {"message_session", "interrupt_session", "send_to_task", "cancel_task"}) {
+    for (auto tool : {"message_session", "interrupt_session"}) {
         const auto outcome = f.call(
-            tool, {{"taskId", task}, {"text", "Deliver this"}, {"instruction", "Deliver this"}});
+            tool, {{"taskId", task}, {"environmentId", env}, {"threadId", "foreign-thread"}, {"text", "Deliver this"}});
         check(outcome.at("ok") == false, "Session read enabled a write or interruption");
     }
     check(f.t3.writes.empty() && !f.t3.stops, "write tool bypassed task ownership");

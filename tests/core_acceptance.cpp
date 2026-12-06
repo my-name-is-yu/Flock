@@ -12,6 +12,7 @@
 #include "flock/board_inbox.hpp"
 #include "flock/t3_connection.hpp"
 #include "task_history.hpp"
+#include "session_args.hpp"
 #include "flock/command.hpp"
 #include "flock/decision.hpp"
 #include "flock/intake.hpp"
@@ -63,6 +64,7 @@ using flockv0::test::lastTaskEvent;
 
 namespace {
 using flockv0::test::check;
+using flockv0::test::sessionOf;
 
 struct Script : Model {
     std::function<Decision(const ModelInput&)> script;
@@ -293,8 +295,8 @@ struct Fixture {
     unsigned starts = 0;
 };
 
-Decision completeTask(const Json& event, std::string report = "Verified the fixture") {
-    return {"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", std::move(report)}}, "The report answers the request"};
+Decision reportDone(std::string report = "Verified the fixture") {
+    return {"reply", {{"text", std::move(report)}}, "The report answers the request"};
 }
 
 void runtimeDatabaseLockIsExclusive() {
@@ -332,15 +334,13 @@ void botChoosesAWorktreeForParallelWork() {
     const auto second = f.start({{"workspace", worktree}}, "Second change in parallel");
     check(second.value("ok", false) && f.t3.launches == 2 && f.t3.seen.back().config.at("session").at("workspaceStrategy") == worktree,
           "the Bot's worktree choice did not reach the new Session: " + second.dump());
-    f.onWake([&](const Json& event) -> Decision {
-        return {"send_to_task",
-                {{"taskId", event.at("task").at("taskId")}, {"instruction", "Try again apart"}, {"newSession", true}, {"workspace", worktree}},
-                "Start fresh"};
+    f.onWake([&](const Json&) -> Decision {
+        return {"start_session", {{"request", "Try again apart"}, {"workspace", worktree}}, "Start fresh"};
     });
     f.t3.finish("run-1");
     f.pump();
     check(f.t3.launches == 3 && f.t3.seen.back().config.at("session").at("workspaceStrategy") == worktree,
-          "a new Session for an open task did not use the Bot's worktree choice");
+          "a new Session from a wake did not use the Bot's worktree choice");
     const auto invalid = f.start({{"workspace", {{"type", "worktree"}}}}, "Missing base");
     check(!invalid.value("ok", true) && f.t3.launches == 3, "a worktree without baseRef reached T3: " + invalid.dump());
 }
@@ -363,19 +363,18 @@ void sessionWakeLeavesTheTaskToTheBot() {
         check(f.wakes.size() == 1 && f.wakes.front().at("sessionWake").at("reason") == (std::string_view(status) == "completed" ? "finished" : "failed") &&
                   f.wakes.front().at("task").at("sessions").at(0).at("report").at("excerpt") == "checked",
               "the Bot was not woken once with the Session report");
-        check(f.logs("report") == 1 && task.open() && task.displayState() == "waiting" && f.logs("completed") == 0,
-              "a reply or a failed wake closed the task without the Bot's complete_task");
+        check(f.logs("report") == 1 && !task.running(), "the Session report was not recorded once");
     }
 }
 
 void unavailableReportStillWakesTheBot() {
     Fixture f;
     f.start();
-    f.onWake([](const Json& event) { return completeTask(event, "No report"); });
+    f.onWake([](const Json&) { return reportDone("No report"); });
     f.t3.finish("run-1");
     f.t3.runs.at("run-1").evidence = RunEvidence::Availability::ReportUnavailable;
     f.pump(6);
-    check(f.wakes.size() == 1 && f.t3.polls >= 3 && f.task().state == TaskState::completed && f.logs("report") == 1,
+    check(f.wakes.size() == 1 && f.t3.polls >= 3 && f.logs("report") == 1,
           "an unreadable report kept the Bot from closing the task");
 }
 
@@ -383,8 +382,8 @@ void wakeTurnInstructionBecomesOneFollowUp() {
     Fixture f;
     f.start();
     f.onWake([&](const Json& event) -> Decision {
-        if (f.wakes.size() > 1) return completeTask(event);
-        return {"send_to_task", {{"taskId", event.at("task").at("taskId")}, {"instruction", "Run the tests too"}}, "Ask for more"};
+        if (f.wakes.size() > 1) return reportDone();
+        return {"message_session", sessionOf(event.at("task"), {{"text", "Run the tests too"}}), "Ask for more"};
     });
     f.t3.finish("run-1");
     f.pump();
@@ -395,7 +394,7 @@ void wakeTurnInstructionBecomesOneFollowUp() {
               " wakes=" + std::to_string(f.wakes.size()));
     f.t3.finish("run-2");
     f.pump();
-    check(f.task().state == TaskState::completed && f.t3.follows == 1, "the follow-up's end did not reach the Bot");
+    check(f.wakes.size() == 2 && !f.task().running() && f.t3.follows == 1, "the follow-up's end did not reach the Bot");
 }
 
 void refusedFollowUpIsLeftToTheBot() {
@@ -410,7 +409,7 @@ void refusedFollowUpIsLeftToTheBot() {
             result = turn.back().at("result");
             return {"no_reply", Json::object(), "Nothing more"};
         }
-        return {"send_to_task", {{"taskId", input.event.at("task").at("taskId")}, {"instruction", "Run the tests too"}}, "Ask for more"};
+        return {"message_session", sessionOf(input.event.at("task"), {{"text", "Run the tests too"}}), "Ask for more"};
     };
     f.pump(6);
     check(!result.value("ok", true) && f.t3.follows == 0 && f.t3.seen.size() == 2 && f.task().open(),
@@ -428,7 +427,7 @@ void sessionQuestionReachesTheBot() {
             return {"no_reply", Json::object(), "Nothing more"};
         }
         f.wakes.push_back(event);
-        return {"answer_session_question", {{"taskId", event.at("task").at("taskId")}, {"answers", {{"branch", "main"}}}}, "Answer it"};
+        return {"answer_session_question", sessionOf(event.at("task"), {{"answers", {{"branch", "main"}}}}), "Answer it"};
     };
     f.t3.question("run-1");
     f.pump(2);
@@ -485,12 +484,13 @@ void botCancelStopsTheRun() {
             result = input.event.at("turn").back().at("result");
             return {"reply", {{"text", "Stopped."}}, "Tell the person"};
         }
-        return {"cancel_task", {{"taskId", f.taskId}, {"reason", "The person asked to stop"}}, "Stop"};
+        return {"interrupt_session", test::sessionIn(input, f.taskId), "Stop"};
     };
+    const auto before = TaskHistory(*f.store).finishedTaskChangesSince("alpha", 0).first;
     f.say("stop", "Stop it");
     f.pump(2);
-    check(result.value("ok", false) && f.task().state == TaskState::cancelled && f.t3.interrupts == 1,
-          "cancel_task did not close the task and stop its Run: " + result.dump());
+    check(result.value("ok", false) && f.t3.interrupts == 1, "interrupt_session did not stop the Run: " + result.dump());
+    check(TaskHistory(*f.store).finishedTaskChangesSince("alpha", before).second.front().id == f.taskId, "The stopped request stayed out of Done");
 }
 
 void pauseDuringPreflightPreventsSend() {
@@ -569,7 +569,7 @@ int main() {
              {"T3 input wakes the Bot", t3InputWakesTheBot},
              {"lost receipt is reported and recovered, not resent", lostReceiptIsReportedNotResent},
              {"cancel stops the Run", cancelStopsTheRun},
-             {"cancel_task stops the Run", botCancelStopsTheRun},
+             {"interrupt_session stops the Run", botCancelStopsTheRun},
              {"pause during preflight prevents a send", pauseDuringPreflightPreventsSend},
              {"disconnect blocks sending", disconnectBlocksSending},
              {"Never blocks a launch", neverBlocksLaunch},

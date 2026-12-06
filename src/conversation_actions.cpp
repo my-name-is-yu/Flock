@@ -303,7 +303,7 @@ void SessionMessageStorage::addressSessionSend(SessionSend& send) {
     auto& command = send.command;
     if (send.fixesPullRequest()) {
         if (message.principalSource != conversation::PrincipalSource::gitWebhook || !send.ctx.gitHost ||
-            !gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent")))
+            !gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"), message.id))
             throw ToolError(followupUnavailable);
         send.followup = gitStorage.gitPrFollowup(message, send.ctx.intake);
         if (!send.followup || send.followup->status != GitStorage::GitPrFollowup::Status::available) throw ToolError(followupUnavailable);
@@ -324,9 +324,6 @@ void SessionMessageStorage::addressSessionSend(SessionSend& send) {
     const auto name = message.routing.at("config").value("botDisplayName", message.bot);
     command.instruction = name + ": " + command.instruction;
     command.instruction = secretStorage.redactor(message.bot).text(command.instruction);
-    if (decision.tool == "message_session" &&
-        (decision.args.contains("taskId") || decision.args.contains("generation") || decision.args.contains("runId")))
-        throw ToolError("Use the Session identifiers");
     send.target = {command.environmentId, command.target.threadId, command.gatewayEnvironmentId};
     send.resource = {Action::t3_send, Resource::sessionRead(send.target.environmentId, send.target.threadId).target};
     if (sessionParticipations.stopped(message.bot, send.target, message.id)) throw ToolError(participationStopped);

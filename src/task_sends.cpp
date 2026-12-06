@@ -22,6 +22,7 @@
 #include "task_routing.hpp"
 #include "turn_results.hpp"
 #include "workspace_internal.hpp"
+#include "flock/command.hpp"
 #include "flock/commit_check.hpp"
 #include "flock/decision.hpp"
 #include "flock/limits.hpp"
@@ -53,6 +54,11 @@ using conversation_storage::text;
 using conversation_storage::ToolError;
 
 namespace {
+// A refused launch, or a refused follow-up whose earlier delivery was uncertain, leaves the Session failed.
+bool failsWhenRefused(const Command& command, const TaskSession& session) {
+    return command.tool == CommandTool::delegate || command.tool == CommandTool::start_in_session ||
+           session.status == TaskSessionStatus::unknown;
+}
 // Whether the message is the wake the task watcher enqueued for this Session question.
 bool ownQuestionWake(Database& database, const conversation::Message& message, Id task, const std::string& requestId) {
     const auto wake = message.routing.find("sessionWake");
@@ -106,28 +112,6 @@ SessionSendOutcomeKind outcomeKind(const Command& command, const Delivery& deliv
 }
 }
 
-// The Session a send_to_task, answer or interrupt names: by sessionId, by destination name, or the task's only Session.
-const TaskSession& selectTaskSession(const TaskData& task, const Json& args) {
-    if (task.sessions.empty()) throw ToolError("The task has no Session yet");
-    if (const auto id = identifier(args, "sessionId", false)) {
-        const auto* found = task.session(id);
-        if (!found) throw ToolError("No Session " + std::to_string(id) + " in task " + std::to_string(task.id));
-        return *found;
-    }
-    if (const auto name = text(args, "destination", 256, false); !name.empty()) {
-        const TaskSession* found = nullptr;
-        for (const auto& session : task.sessions)
-            if (session.name == name || session.environmentId == name) found = &session;
-        if (!found) throw ToolError("No Session for destination " + name);
-        return *found;
-    }
-    // Without a selector, the most recent Session of a single-destination task.
-    std::set<std::string> names;
-    for (const auto& session : task.sessions) names.insert(session.name);
-    if (names.size() > 1) throw ToolError("Choose a Session with sessionId or destination");
-    return task.sessions.back();
-}
-
 struct TaskSends::Target {
     RunTarget destination;
     Id sessionId = 0;
@@ -148,13 +132,12 @@ struct TaskSends::Send {
     Id taskId = 0;
     TaskData draft;
     std::string instruction;
-    std::optional<std::string> doneWhen;
     std::vector<TaskAttachmentRef> attachmentRefs;
     std::vector<Target> targets;
     std::optional<WorkSession> selectedSession;
     TaskDestinations linked;
 
-    bool starts() const { return decision.tool == "start_session" || decision.tool == "start_task"; }
+    bool starts() const { return decision.tool == "start_session"; }
     bool answers() const { return decision.tool == "answer_session_question"; }
 };
 
@@ -303,7 +286,7 @@ void TaskSends::address(Send& send) {
         }
         auto [targets, commit] = taskRouting.startDestinations(message, args, send.selectedSession ? &*send.selectedSession : nullptr,
                                                                send.linked);
-        if (!commit.empty()) task.commit = commit;
+        task.commit = launchCommit(send, commit, task.commit);
         send.attachmentRefs = attachments.selectForTask(message, args);
         if (!send.attachmentRefs.empty() && targets.size() > 1) throw ToolError("Share files with one destination at a time");
         task.attachments = send.attachmentRefs;
@@ -340,13 +323,13 @@ void TaskSends::address(Send& send) {
         return;
     }
 
-    const auto task = conversationTurns.ownTask(identifier(args, "taskId", true), message);
-    if (!task.open()) throw ToolError("The task is " + std::string(taskStateName(task.state)), {{"taskId", task.id}});
+    const auto [task, sessionId] = conversationTurns.ownTaskSession(message, args);
+    const auto& session = *task.session(sessionId);
     send.taskId = task.id;
+    const RunTarget destination{session.name, {session.environmentId, session.projectId, session.gatewayEnvironmentId}, session.threadId};
     if (send.answers()) {
-        const auto& session = selectTaskSession(task, args);
         if (session.status != TaskSessionStatus::question || !session.question)
-            throw ToolError("That Session question is no longer open", {{"taskId", task.id}, {"sessionId", session.id}});
+            throw ToolError("That Session question is no longer open", {{"environmentId", session.environmentId}, {"threadId", session.threadId}});
         // The task's own wake for this question may answer it; other Bot or Session messages cannot speak for the person.
         if (message.botOrigin && !ownQuestionWake(database, message, task.id, session.question->requestId))
             throw ToolError("Another Bot's message cannot answer a question for the person");
@@ -355,10 +338,9 @@ void TaskSends::address(Send& send) {
         try {
             answers = sessionQuestionAnswers(session.question->fields, args.at("answers"));
         } catch (const Conflict& error) {
-            throw ToolError(error.what(), {{"taskId", task.id}, {"question", questionJson(*session.question)}});
+            throw ToolError(error.what(), {{"question", questionJson(*session.question)}});
         }
-        auto& target = addTarget({session.name, {session.environmentId, session.projectId, session.gatewayEnvironmentId}, session.threadId},
-                                 CommandTool::answer_session_question, session.id);
+        auto& target = addTarget(destination, CommandTool::answer_session_question, session.id);
         target.command.questionId = session.question->requestId;
         target.command.answers = std::move(answers);
         target.command.target = {session.threadId, session.runId, session.link,
@@ -366,45 +348,13 @@ void TaskSends::address(Send& send) {
         return;
     }
 
-    // send_to_task
-    if (args.contains("newSession") && !args.at("newSession").is_boolean()) throw ToolError("newSession must be true or false");
-    const auto instruction = text(args, "instruction", limits::messages::maxBodyBytes, true);
-    if (const auto done = text(args, "doneWhen", limits::session_prompt::maxDecisionTextBytes, false); !done.empty()) send.doneWhen = done;
-    send.attachmentRefs = attachments.selectForTask(message, args);
-    const bool selects = args.contains("sessionId") || args.contains("destination");
-    const TaskSession* current = task.sessions.empty() || (!selects && args.contains("environment")) ? nullptr : &selectTaskSession(task, args);
-    const bool fresh = args.value("newSession", false) || args.contains("environment") || args.contains("projectId") || !current ||
-                       current->threadId.empty();
-    const auto& doneWhen = send.doneWhen ? *send.doneWhen : task.doneWhen;
-    std::string body;
-    if (fresh) {
-        body = "Task request:\n" + task.request;
-        if (!doneWhen.empty()) body += "\n\nCompletion criteria:\n" + doneWhen;
-        body += "\n\nInstruction:\n" + instruction;
-    } else {
-        body = message.routing.at("config").value("botDisplayName", bot) + ": " + instruction;
-        if (send.doneWhen) body += "\n\nUpdated completion criteria:\n" + *send.doneWhen;
-    }
-    body += quote(task.id);
+    // message_session to a Session this Bot started.
+    auto body = message.routing.at("config").value("botDisplayName", bot) + ": " +
+                text(args, "text", limits::messages::maxBodyBytes, true) + quote(task.id);
     if (task.commit) body = commit_check::instructions(std::move(body), *task.commit);
     send.instruction = scrub.text(body);
-    if (fresh) {
-        auto destination = taskRouting.newSessionTarget(message, args, current, send.linked);
-        auto& target = addTarget(std::move(destination), CommandTool::delegate);
-        target.command.sessionOrigin = task.sessionOrigin;
-        if (workspace) target.command.config["session"]["workspaceStrategy"] = *workspace;
-        if (task.commit) {
-            target.command.config["session"]["workspaceStrategy"] = {{"type", "worktree"}, {"baseRef", *task.commit}, {"startFromOrigin", false}};
-            target.command.config["commitVerification"] = {{"expectedCommit", *task.commit}, {"projectId", target.command.projectId}};
-        }
-        if (task.sessionModel) {
-            target.command.config["session"]["model"] = task.sessionModel->model;
-            target.command.config["session"]["providerInstanceId"] = task.sessionModel->providerInstanceId;
-        }
-        return;
-    }
-    addTarget({current->name, {current->environmentId, current->projectId, current->gatewayEnvironmentId}, current->threadId},
-              CommandTool::message_session, current->id);
+    send.attachmentRefs = attachments.selectForTask(message, args);
+    addTarget(destination, CommandTool::message_session, session.id);
 }
 
 void TaskSends::probe(Send& send) {
@@ -522,16 +472,11 @@ std::optional<CallOutcome> TaskSends::start(Send& send, Transaction& transaction
     }
     TaskData task;
     if (send.starts()) {
-        task = std::move(send.draft);
-        taskRecords.insert(task);
+        task = openTask(send);
         send.taskId = task.id;
     } else {
         task = taskRecords.load(send.taskId);
         if (!task.open()) return failed("The task is " + std::string(taskStateName(task.state)));
-        if (send.doneWhen) {
-            task.doneWhen = *send.doneWhen;
-            taskRecords.save(task);
-        }
     }
     Json sends = Json::array();
     for (auto& target : send.targets) {
@@ -643,7 +588,7 @@ Json TaskSends::settle(const TaskSendRecord& record, const Command& command, Del
     const auto kind = outcomeKind(command, delivery);
     const auto detail = scrub.text(delivery.detail);
     const bool answer = command.tool == CommandTool::answer_session_question;
-    const bool fresh = command.tool == CommandTool::delegate || command.tool == CommandTool::start_in_session;
+    const bool fresh = failsWhenRefused(command, *session);
     std::string status;
     if (kind == SessionSendOutcomeKind::started || kind == SessionSendOutcomeKind::queued) {
         status = answer ? "answered" : kind == SessionSendOutcomeKind::queued ? "queued" : "started";
@@ -692,7 +637,7 @@ VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?)
         taskRecords.saveSession(task.id, *session);
     } else {
         status = "unknown";
-        if (fresh || answer) session->status = TaskSessionStatus::unknown;
+        if (session->status != TaskSessionStatus::running) session->status = TaskSessionStatus::unknown;
         session->detail = detail.empty() ? "Could not confirm delivery to T3" : detail;
         taskRecords.saveSession(task.id, *session);
         // While the task is open, ask T3 again later whether the send arrived.
@@ -702,6 +647,63 @@ VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?)
     if (kind != SessionSendOutcomeKind::unknown)
         database.exec("DELETE FROM session_message_sends WHERE action=?", {record.requestId});
     return sendResult(*session, status, kind == SessionSendOutcomeKind::started || kind == SessionSendOutcomeKind::queued ? "" : session->detail);
+}
+
+std::optional<Id> TaskSends::externalTask(const Send& send) {
+    // An external MCP request opens its task before the Bot's turn; every Session the Bot starts in that turn, in the turn
+    // for the client's answer to a clarifying question, or in a wake turn about it, joins it.
+    auto pending = database.query(R"SQL(
+SELECT id FROM tasks t WHERE bot_id=?1 AND state='open'
+AND ((source_message_id=?2 AND (NOT EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id)
+                                OR EXISTS (SELECT 1 FROM external_mcp_receipts r WHERE r.task_id=t.id)))
+  OR EXISTS (SELECT 1 FROM messages m JOIN external_mcp_receipts r ON r.task_id=t.id
+  WHERE m.id=?2 AND substr(m.client_message_id,1,length('external-mcp/'||r.connection_id||'/answer/'))='external-mcp/'||r.connection_id||'/answer/'
+    AND substr(m.text,1,length('(Reply about task '||t.id||' from'))='(Reply about task '||t.id||' from')
+  OR EXISTS (SELECT 1 FROM messages m JOIN external_mcp_receipts r ON r.task_id=t.id
+  WHERE m.id=?2 AND json_extract(m.routing,'$.sessionWake.taskId')=t.id))
+ORDER BY id LIMIT 1
+)SQL",
+                                  {send.message.bot, send.message.id});
+    return pending.next() ? std::optional{pending.number(0)} : std::nullopt;
+}
+
+// The commit a new Session checks. Every Session of one external request checks the same commit.
+std::optional<std::string> TaskSends::launchCommit(const Send& send, const std::string& commit, std::optional<std::string> current) {
+    if (!commit.empty()) current = commit;
+    const auto joined = externalTask(send);
+    if (const auto task = joined ? taskRecords.load(*joined) : TaskData{}; !task.sessions.empty() && task.commit != current)
+        throw ToolError("This request's Sessions check " + task.commit.value_or("no commit") + "; start this one with the same commit");
+    return current;
+}
+
+TaskData TaskSends::openTask(Send& send) {
+    const auto joined = externalTask(send);
+    if (!joined) {
+        auto task = std::move(send.draft);
+        taskRecords.insert(task);
+        return task;
+    }
+    auto task = taskRecords.load(*joined);
+    if (!task.sessions.empty()) return task;  // a later launch keeps the settings of the first
+    task.commit = send.draft.commit;
+    task.sessionModel = send.draft.sessionModel;
+    task.attachments = send.draft.attachments;
+    taskRecords.save(task);
+    return task;
+}
+
+bool TaskSends::handles(const Message& message, const Decision& decision) {
+    const auto& tool = decision.tool;
+    if (tool == "start_session" || tool == "answer_session_question") return true;
+    const auto& args = decision.args;
+    if (tool != "message_session" || !args.is_object()) return false;
+    std::lock_guard lock(database.mutex);
+    Transaction transaction(database.db, Transaction::Mode::read);
+    // A Session of an ended task takes the ordinary Session-message path.
+    const auto found = conversationTurns.findTaskSession(message, field(args, "environmentId"), field(args, "threadId"));
+    const bool open = found && database.query("SELECT 1 FROM tasks WHERE id=? AND state='open'", {found->first}).next();
+    transaction.commit();
+    return open;
 }
 
 CallOutcome TaskSends::send(const Message& message, int step, const Decision& decision, std::string_view key,
@@ -719,10 +721,7 @@ CallOutcome TaskSends::send(const Message& message, int step, const Decision& de
     } catch (const std::exception&) {
         lookup = "The selected T3 Session could not be verified. Search for it again.";
     }
-    const bool routes = send.starts() ? !send.selectedSession
-                                      : decision.tool == "send_to_task" && args.is_object() &&
-                                            (args.value("newSession", false) || args.contains("environment") || args.contains("projectId"));
-    if (routes && lookup.empty()) send.linked = taskRouting.discoverTaskDestinations(ctx.t3, message, true);
+    if (send.starts() && !send.selectedSession && lookup.empty()) send.linked = taskRouting.discoverTaskDestinations(ctx.t3, message, true);
     if (!lookup.empty()) {
         std::lock_guard lock(database.mutex);
         Transaction transaction(database.db);

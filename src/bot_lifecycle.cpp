@@ -66,7 +66,11 @@ SELECT id FROM messages WHERE bot_id=? AND id IN (
             storage.conversationTurns.finishTurn(storage.conversationMessages.load(id), botPausedMessage, nullptr,
                                                  ConversationReplyRoute::bot_paused);
         auto tasks = storage.database.query(R"SQL(
-SELECT id FROM tasks WHERE bot_id=? AND state='open' ORDER BY id
+SELECT id FROM tasks t WHERE bot_id=? AND state='open' AND (NOT EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id)
+ OR EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id AND x.status IN ('sending','running','question','unknown'))
+ OR EXISTS (SELECT 1 FROM git_pr_watches w WHERE w.task_id=t.id AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.task_id=w.task_id AND j.kind='git_webhook'
+   AND json_extract(j.data,'$.kind')='pull_request' AND json_extract(j.data,'$.action')='merged'
+   AND (json_extract(j.data,'$.host'),json_extract(j.data,'$.repo'),json_extract(j.data,'$.prNumber'))=(w.host,w.repo,w.pr_number)))) ORDER BY id
 )SQL",
                                             {bot});
         std::vector<Id> openTasks;
@@ -97,12 +101,17 @@ void BotLifecycle::deleteBot(const Person& actor, std::string_view bot) {
     if (storage.database
             .query(R"SQL(
 SELECT 1 WHERE
-  EXISTS (SELECT 1 FROM tasks WHERE bot_id=?1 AND state NOT IN ('completed','cancelled'))
+  EXISTS (SELECT 1 FROM tasks t JOIN task_sessions x ON x.task_id=t.id
+          WHERE t.bot_id=?1 AND t.state='open' AND x.status IN ('sending','running','question','unknown'))
+  OR EXISTS (SELECT 1 FROM tasks t JOIN git_pr_watches w ON w.task_id=t.id WHERE t.bot_id=?1 AND t.state='open' AND
+  NOT EXISTS (SELECT 1 FROM journal j WHERE j.task_id=w.task_id AND j.kind='git_webhook'
+   AND json_extract(j.data,'$.kind')='pull_request' AND json_extract(j.data,'$.action')='merged'
+   AND (json_extract(j.data,'$.host'),json_extract(j.data,'$.repo'),json_extract(j.data,'$.prNumber'))=(w.host,w.repo,w.pr_number)))
   OR EXISTS (SELECT 1 FROM messages m JOIN conversation_turns t ON t.message_id=m.id
              WHERE m.bot_id=?1 AND t.status<>'done')
   OR EXISTS (SELECT 1 FROM session_message_waits WHERE bot=?1 AND (notified=0 OR interrupt_at IS NOT NULL))
   OR EXISTS (SELECT 1 FROM messages m JOIN session_message_sends s ON s.message_id=m.id
-             WHERE m.bot_id=?1 AND s.interrupt_at IS NOT NULL)
+             WHERE m.bot_id=?1 AND (s.interrupt_at IS NOT NULL OR s.retry_at IS NOT NULL))
   OR EXISTS (SELECT 1 FROM messages m JOIN channel_deliveries d ON d.source_id=m.id
              WHERE m.bot_id=?1 AND d.state IN ('pending','unknown'))
 )SQL",

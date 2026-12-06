@@ -1,6 +1,7 @@
 #include "flock/bot_lifecycle.hpp"
 #include "flock/base64.hpp"
 #include "support.hpp"
+#include "session_args.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/task_control.hpp"
 #include "flock/task_history.hpp"
@@ -79,6 +80,7 @@ using flockv0::test::lastTaskEvent;
 
 namespace {
 using flockv0::test::check;
+using flockv0::test::sessionIn;
 
 using Step = std::function<Decision(const ModelInput&)>;
 
@@ -89,16 +91,16 @@ Step start(Json args = Json::object()) {
         return Decision{"start_session", request, "Scripted request"};
     };
 }
-Step send(Id id, Json extra = Json::object()) {
-    return [id, extra](const ModelInput& input) {
-        Json args = {{"taskId", id}, {"instruction", input.event.at("text")}};
+Step send(Id id, const Json& extra = Json::object(), const std::string& destination = {}) {
+    return [id, extra, destination](const ModelInput& input) {
+        auto args = sessionIn(input, id, destination, {{"text", input.event.at("text")}});
         args.update(extra);
-        return Decision{"send_to_task", args, "Scripted instruction"};
+        return Decision{"message_session", args, "Scripted instruction"};
     };
 }
 Step answer(Id id) {
     return [id](const ModelInput& input) {
-        return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", input.event.at("text")}}}}, "Scripted answer"};
+        return Decision{"answer_session_question", sessionIn(input, id, {}, {{"answers", {{"answer", input.event.at("text")}}}}), {}};
     };
 }
 
@@ -139,9 +141,7 @@ struct Script : Model {
                 }
                 if (input.event.contains("task") && input.event.at("turn").empty() &&
                     input.event.at("sessionWake").at("reason") != "question")
-                    return {"complete_task",
-                            {{"taskId", input.event.at("task").at("taskId")}, {"report", wokenReport(input.event.at("task"))}},
-                            "Scripted completion"};
+                    return {"reply", {{"text", wokenReport(input.event.at("task"))}}, "Scripted completion"};
                 return {"reply", {{"text", "Done."}}, "Scripted reply"};
             }
             const auto text = input.event.at("text").get<std::string>();
@@ -385,6 +385,8 @@ struct Fixture {
     void reach(Id id, std::string_view state) {
         advanceUntil([&] { return Tasks(*store).task(id).displayState() == state; },
                      "state " + std::string(state) + " was not reached for task " + std::to_string(id) + ": " + task(id).dump());
+        // Completed work wakes the Bot; let that turn run as well.
+        if (state == "completed") tick(2);  // lint: decoder: a test step name
     }
     std::string runOf(Id id) { return Tasks(*store).task(id).sessions.back().runId; }
     // Starts a task the way a person does: a message the Bot answers with start_session.
@@ -485,7 +487,7 @@ void sessionQuestionsReachTheBotFirst() {
         if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
         woken = input.event;
         tools = input.tools;
-        return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, "The Role names the account"};
+        return Decision{"answer_session_question", sessionIn(input, id, {}, {{"answers", {{"answer", "beta"}}}}), "The Role names it"};
     };
     f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Bot's answer did not reach the Session");
     check(woken.at("sessionWake").at("reason") == "question" &&
@@ -501,7 +503,7 @@ void sessionQuestionsReachTheBotFirst() {
     Json refused;
     f.model.onWake = [&](const ModelInput& input) {
         if (input.event.at("turn").empty())
-            return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "north"}}}}, {}};
+            return Decision{"answer_session_question", sessionIn(input, id, {}, {{"answers", {{"answer", "north"}}}}), {}};
         refused = input.event.at("turn").back().at("result");
         return Decision{"reply", {{"text", "Which region should I use?"}}, {}};
     };
@@ -525,7 +527,7 @@ void blockedSessionAnswersWakeTheBot() {
         if (input.event.at("turn").empty()) {
             PolicyRules{*f.store}.changeRule(localOwner, RuleKind::never, Action::t3_send,
                                              Resource::sessionRead("desktop", "session-1").target, true);
-            return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, {}};
+            return Decision{"answer_session_question", sessionIn(input, id, {}, {{"answers", {{"answer", "beta"}}}}), {}};
         }
         blocked = input.event.at("turn").back().at("result");
         return Decision{"reply", {{"text", "I could not send the account to the Session."}}, {}};
@@ -543,7 +545,7 @@ void questionWakeSurvivesABusyModel() {
     f.model.onWake = [&](const ModelInput& input) {
         if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
         if (++wakes == 1) throw ModelError("The model is busy", true);
-        return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, {}};
+        return Decision{"answer_session_question", sessionIn(input, id, {}, {{"answers", {{"answer", "beta"}}}}), {}};
     };
     for (int i = 0; i < 4 && f.t3.sent.size() < 2; ++i) {
         f.tick();
@@ -659,11 +661,8 @@ std::string settleLearningTask(Fixture& f, Id task, std::string report) {
     return runId;
 }
 
-Decision completeWithLearnings(const ModelInput& input, Json learnings) {
-    return {
-        "complete_task",
-        {{"taskId", input.event.at("task").at("taskId")}, {"report", input.event.at("report")}, {"learnings", std::move(learnings)}},
-        "The Session verified the requested work"};
+Decision completeWithLearnings(const ModelInput& /*input*/, Json learnings) {
+    return {"learn_from_report", {{"learnings", std::move(learnings)}}, "The Session verified the requested work"};
 }
 
 Json learnedNotices(Fixture& f) {
@@ -692,7 +691,7 @@ void sessionLearningsReachTheNextSessionAndCanBeUndone() {
     };
     const auto firstRun =
         settleLearningTask(f, first, "I ran ./scripts/verify.sh. It finished the format check, build and tests using Chrome and openssl.");
-    const auto completion = lastTaskEvent(*f.store, first, "completed");
+    const auto completion = lastTaskEvent(*f.store, first, "report");
     const auto notices = learnedNotices(f);
     check(completions == 1 && notices.size() == 1 && notices.front().at("id") > completion.at("id"),
           "learning used a separate decision or did not follow completion");
@@ -771,7 +770,7 @@ void sessionLearningsDropProtectedAndOversizedItems() {
               TaskHistory(*f.store).history(task).dump().find(secret) == std::string::npos,
           "an unsafe candidate persisted or caused the valid candidate or completion to be lost");
     const auto completed = std::ranges::find_if(f.model.turnInputs, [](const ModelInput& input) {
-        return !input.event.at("turn").empty() && input.event.at("turn").back().at("tool") == "complete_task";
+        return !input.event.at("turn").empty() && input.event.at("turn").back().at("tool") == "learn_from_report";
     });
     check(completed != f.model.turnInputs.end(), "the Bot never saw the completion result");
     const auto notSaved = completed->event.at("turn").back().at("result").at("learningsNotSaved");
@@ -818,9 +817,9 @@ void sessionLearningsFollowTheRequestersAuthority() {
     check(connection.has_value(), "the test could not authenticate external MCP");
     const auto externalTask = external.submit(*connection, "alpha", "external-check", "Check the external build",
                                               [&](auto bot, auto text) { return f.routing(std::string(text), std::string(bot)); });
-    f.script("Check the external build\n\n(Flock opened task " + std::to_string(externalTask) +
-                 " for this request from an external MCP client. Do the work with send_to_task and finish it with complete_task.)",
-             {send(externalTask, {{"instruction", "Check the external build"}})});
+    f.script("Check the external build\n\n(This request came from an external MCP client as task " + std::to_string(externalTask) +
+                 ". Work you start with start_session in this turn belongs to it. The client reads your latest reply as the result.)",
+             {start({{"request", "Check the external build"}})});
     f.runtime->runConversations();
     // The owner connected this client, so its request carries the owner's authority.
     expectSource = true;
@@ -946,14 +945,14 @@ Json destinationRunFor(const Json& task, std::string_view environment) {
 }
 
 Step sendCloudFollowup(Id id) {
-    return send(id, {{"destination", "cloud"}});
+    return send(id, Json::object(), "cloud");
 }
 
 // Completes the task once no Session is still working.
 Decision completeWhenSettled(const ModelInput& input) {
     const auto& task = input.event.at("task");
     if (!input.event.at("turn").empty() || task.at("running").get<bool>()) return {"no_reply", Json::object(), {}};
-    return {"complete_task", {{"taskId", task.at("taskId")}, {"report", wokenReport(task)}}, "Scripted completion"};
+    return {"reply", {{"text", wokenReport(task)}}, "Scripted completion"};
 }
 
 void savedDestinationFollowupStopTargetsOnlyItsRun() {
@@ -974,8 +973,8 @@ void savedDestinationFollowupStopTargetsOnlyItsRun() {
     const auto followupRun = f.t3.deliveries.at(f.t3.sent.back().actionId);
 
     constexpr auto stopRequest = "Stop only the cloud follow-up";
-    f.script(stopRequest, {[id](const ModelInput&) {
-                 return Decision{"interrupt_session", {{"taskId", id}, {"destination", "cloud"}}, "Stop the selected destination Run"};
+    f.script(stopRequest, {[id](const ModelInput& input) {
+                 return Decision{"interrupt_session", sessionIn(input, id, "cloud"), "Stop the selected destination Run"};
              }});
     f.receive("stop-cloud-followup", stopRequest);
     f.tick();
@@ -1001,10 +1000,11 @@ void savedDestinationFollowupStopTargetsOnlyItsRun() {
     check(!failureFor(followupRun.runId) && failureFor(otherRun), "only the sibling Run's unexpected stop should send a failure notification");
 }
 
-Step sendDestinationWithSource(Id taskId, Id sourceId, std::string environment, std::string project, std::string instruction) {
+Step sendDestinationWithSource(Id taskId, Id sourceId, const std::string& environment, const std::string& /*project*/,
+                               const std::string& instruction) {
     return [=](const ModelInput& input) {
-        return Decision{"send_to_task",
-                        {{"taskId", taskId}, {"instruction", instruction}, {"sourceResultMessageId", sourceId}, {"destination", environment}},
+        return Decision{"message_session",
+                        sessionIn(input, taskId, environment, {{"text", instruction}, {"sourceResultMessageId", sourceId}}),
                         "Continue from the current destination report"};
     };
 }
@@ -1104,7 +1104,7 @@ void usageReportSeparatesRequestsAndMarksMissingUsage() {
 
     f.script("Mixed usage", {[&](const ModelInput&) {
                                  f.model.usage = Json::object();
-                                 return Decision{"find_tasks", Json::object(), "Look for earlier work"};
+                                 return Decision{"read_memory", Json::object(), "Look for earlier work"};
                              },
                              [&](const ModelInput&) {
                                  f.model.usage = {{"input_tokens", 70}, {"output_tokens", 7}};
@@ -1134,7 +1134,7 @@ void turnsKeepOneToolCatalog() {
     };
     const auto unavailable = [](const ModelInput& input) { return input.event.value("unavailableTools", Json::array()); };
     const auto wake = std::ranges::find_if(inputs, [](const ModelInput& input) { return input.event.contains("sessionWake"); });
-    check(inputs.size() == 5 && wake != inputs.end(), "the fixture did not run two turns, a wake and a later turn");
+    check(inputs.size() == 4 && wake != inputs.end(), "the fixture did not run two turns, a wake and a later turn");
     const auto catalog = sorted(inputs.front().catalog);
     for (const auto& input : inputs) {
         check(sorted(input.catalog) == catalog, "the tool catalog changed between turns");
@@ -1146,9 +1146,9 @@ void turnsKeepOneToolCatalog() {
     }
     check(sorted(inputs.front().tools) == catalog && sorted(inputs.back().tools) == catalog,
           "a person's turn could not call every tool in the catalog");
-    check(std::ranges::find(inputs.front().tools, "complete_task") != inputs.front().tools.end() &&
-              std::ranges::find(wake->tools, "complete_task") != wake->tools.end(),
-          "complete was not offered on the person's turn and the wake");
+    check(std::ranges::find(inputs.front().tools, "learn_from_report") != inputs.front().tools.end() &&
+              std::ranges::find(wake->tools, "learn_from_report") != wake->tools.end(),
+          "learn_from_report was not offered on the person's turn and the wake");
 }
 
 void historyWindowStartMovesByBlocks() {
@@ -1262,7 +1262,7 @@ void deniedFreshSessionWaitsForTheBot() {
     const Id id = f.startTask("Measure the fixture");
     f.reach(id, "running");
     PolicyRules{*f.store}.setMode(localOwner, "supervised");
-    f.script("Start with fresh context", {send(id, {{"newSession", true}})});
+    f.script("Start with fresh context", {start()});
     f.receive("denied-fresh", "Start with fresh context");
     const auto items = Inbox(*f.store).inbox(localOwner);
     check(items.size() == 1, "the fresh Session asked for no approval");
@@ -1308,7 +1308,7 @@ void standingContextFitsAlongsideTheAuthoritativeHandoff() {
     for (int i = 0; i < 9; ++i) {
         const auto key = "large-direction-" + std::to_string(i);
         directions.push_back(key + std::string(14500, 'x'));
-        f.script(key, {send(id, {{"instruction", directions.back()}})});
+        f.script(key, {send(id, {{"text", directions.back()}})});
     }
     for (int i = 0; i < 8; ++i) {
         const auto key = "large-direction-" + std::to_string(i);
@@ -1389,8 +1389,8 @@ void existingSessionStartsNormalWork() {
               "Flock tracked earlier work instead of the assigned Run");
         f.t3.finish(assigned.at("runId").get<std::string>(), std::string(request));
         f.reach(taskId, "completed");
-        const auto result = f.event(taskId, "completed");
-        check(!result.is_null() && f.task(initial).at("state") == "completed", "the new Run did not complete as a normal task");
+        const auto result = f.event(taskId, "report");
+        check(!result.is_null() && Tasks(*f.store).task(initial).displayState() == "completed", "the new Run did not complete");
     }
     const auto sentBefore = f.t3.sent.size();
     f.script("Try a raw Thread ID", {start({{"sessionRef", "native-thread"}})});
@@ -1499,9 +1499,9 @@ void queuedFollowupKeepsTheActiveRunAnswerable() {
         const auto& task = input.event.at("task");
         if (!input.event.at("turn").empty()) return {"no_reply", Json::object(), {}};
         if (input.event.at("sessionWake").at("reason") == "question")
-            return {"answer_session_question", {{"taskId", task.at("taskId")}, {"answers", {{"answer", "main"}}}}, {}};
+            return {"answer_session_question", sessionIn(input, task.at("taskId"), {}, {{"answers", {{"answer", "main"}}}}), {}};
         if (task.at("running").get<bool>()) return {"no_reply", Json::object(), {}};
-        return {"complete_task", {{"taskId", task.at("taskId")}, {"report", wokenReport(task)}}, {}};
+        return {"reply", {{"text", wokenReport(task)}}, {}};
     };
     const auto id = f.startTask("Measure the build");
     f.reach(id, "running");
@@ -1515,7 +1515,7 @@ void queuedFollowupKeepsTheActiveRunAnswerable() {
           "the Bot could not answer the active Run");
     f.t3.finish("run-1", "Build measured");
     f.advanceUntil([&] { return f.runOf(id) == "run-2"; }, "the queued Run did not take over the Session");
-    check(f.task(id)["running"] == true && f.task(id)["state"] == "open", "the task settled while its queued Run still had work");
+    check(f.task(id)["running"] == true && f.task(id)["state"] == "running", "the task settled while its queued Run still had work");
     check(f.event(id, "report").at("runId") == "run-1", "the first report was recorded under the queued Run");
     {
         std::lock_guard lock(f.t3.stateMutex);

@@ -182,7 +182,7 @@ struct RuntimeFixture {
               RuntimeOptions{.clock = [this] { return now; }, .storageContention = std::move(contention)}) {}
 
     void finish(Store& store, Id id, std::string result) {
-        flockv0::test::completeTask(store, id, std::move(result));
+        flockv0::test::finishTask(store, id, std::move(result));
     }
 };
 
@@ -346,7 +346,7 @@ void missingToolCannotBeAddedAfterInferenceStarts() {
     RuntimeFixture execution(store);
     WebIdentity(store).setRootPeople({localOwner.id});
     const auto id = task(store, "Prepare a local Session");
-    const auto& session = Tasks(store).task(id).sessions.at(0);
+    const auto session = Tasks(store).task(id).sessions.at(0);
     const RunRef run{session.threadId, session.runId, session.link};
     const Decision request{"request_local_machine_connection",
                            {{"threadId", run.threadId},
@@ -710,15 +710,15 @@ void toolErrorsReturnToTheModel() {
     const auto mine = task(writer, "Prepare the release");
     const auto foreign = task(writer, "Beta work", "beta");
     const auto done = task(writer, "Finished release");
-    flockv0::test::completeTask(writer, done, "Released");
+    flockv0::test::cancelTask(writer, done);
     const auto before = taskJson(Tasks(store).task(mine));
     const auto foreignBefore = taskJson(Tasks(store).task(foreign));
     const std::vector<Decision> steps{
         {"start_session", {{"request", "Run it"}, {"environment", "mars"}}, "Unknown environment"},
-        {"send_to_task", {{"taskId", mine}}, "Missing fields"},
-        {"send_to_task", {{"taskId", foreign}, {"instruction", "Hi"}}, "Another Bot's task"},
-        {"send_to_task", {{"taskId", 999999}, {"instruction", "Hi"}}, "Missing task"},
-        {"send_to_task", {{"taskId", done}, {"instruction", "Hi"}}, "Finished task"},
+        {"interrupt_session", Json::object(), "Missing fields"},
+        {"interrupt_session", flockv0::test::sessionArgs(writer, foreign), "Another Bot's Session"},
+        {"interrupt_session", {{"environmentId", "env"}, {"threadId", "missing"}}, "Missing Session"},
+        {"interrupt_session", flockv0::test::sessionArgs(writer, done), "Finished work"},
         {"launch_rocket", Json::object(), "Unknown tool"},
         say("Pick one", Json::array({"a", "b", "c", "d", "e"})),
         say("Which release should I prepare?", Json::array({"1.4", "1.5"})),
@@ -729,11 +729,8 @@ void toolErrorsReturnToTheModel() {
     const auto results = execution.model.turns.back().event.at("turn");
     check(results.size() == 7 && std::ranges::all_of(results, [](const Json& item) { return item["result"]["ok"] == false; }),
           "An invalid call was applied or not reported");
-    check(results[2]["result"]["error"] == "No task with taskId " + std::to_string(foreign) &&
-              results[3]["result"]["error"] == "No task with taskId 999999",
-          "Another Bot's task was distinguishable from a missing one");
-    check(results[4]["result"]["error"] == "The task is completed" && results[4]["result"]["taskId"] == done,
-          "A call to a finished task did not return its current state");
+    check(results[2]["result"]["error"] == results[3]["result"]["error"], "Another Bot's Session was distinguishable from a missing one");
+    check(results[4]["result"]["error"] == "That Session's work has ended", "A call to finished work did not say so");
     check(taskJson(Tasks(store).task(mine)) == before && taskJson(Tasks(store).task(foreign)) == foreignBefore &&
               TaskList(store).tasks("alpha").size() == 2,
           "A failed call changed a task");
@@ -749,7 +746,7 @@ void boundedContextAndOlderTasks() {
     constexpr auto oldName = "古い計測計画";
     const auto old = task(writer, oldName);
     execution.finish(store, old, "Compare paired measurements using the same workload on both builds.");
-    const auto original = lastTaskEvent(store, old, "completed");
+    const auto original = lastTaskEvent(store, old, "report");
     for (int i = 0; i < 30; ++i) execution.finish(store, task(writer, "New completed plan " + std::to_string(i)), "Latest plan");
     const auto foreign = task(writer, "Beta hidden project fixture", "beta");
     execution.finish(store, foreign, "Beta-only result fixture");
@@ -757,7 +754,7 @@ void boundedContextAndOlderTasks() {
     const auto before = taskJson(TaskList(store).tasks("alpha", 0, 200));
     const auto launches = execution.t3.launches;
 
-    Json found, read;
+    Json read;
     execution.model.conversation = [&](const ModelInput& input) -> Decision {
         const auto encoded = input.task.dump() + input.event.dump() + input.history.dump();
         check(encoded.find("Beta hidden project fixture") == std::string::npos &&
@@ -766,21 +763,15 @@ void boundedContextAndOlderTasks() {
         check(input.task.at("tasks").size() <= 20 && input.task.at("moreTasks") == true && encoded.size() < 128 * 1024,
               "The turn context grew with the Bot's full history");
         const auto& steps = turn(input);
-        if (steps.empty()) return {"find_tasks", {{"query", "計測計画"}}, "Find the older plan"};
-        if (steps.size() == 1) {
-            found = steps[0]["result"];
-            return {"read_result", {{"messageId", found["tasks"][0]["latestResult"]["messageId"]}}, "Read it"};
-        }
-        read = steps[1]["result"];
+        if (steps.empty()) return {"read_result", {{"messageId", original.at("id")}}, "Read the older plan"};
+        read = steps[0]["result"];
         return say("同じ負荷で比較する計画です。");
     };
     const auto message = receive(writer, "named", "「古い計測計画」を要約して");
     execution.runtime.runConversations();
-    check(found["tasks"].size() == 1 && found["tasks"][0]["taskId"] == old &&
-
-              read["text"] == "Compare paired measurements using the same workload on both builds." && read["end"] == true &&
+    check(read["text"] == "Compare paired measurements using the same workload on both builds." && read["end"] == true &&
               original.at("id") == read["messageId"],
-          "An older task outside the list could not be found and read");
+          "An older result outside the list could not be read");
     check(reply(store, message)["actions"].empty() && taskJson(TaskList(store).tasks("alpha", 0, 200)) == before &&
               execution.t3.launches == launches,
           "Reading an older result changed work");
@@ -793,7 +784,7 @@ void longResultsAreReadInChunks() {
     const auto id = task(store, "Long report");
     const std::string report = std::string(5990, 'a') + "あいうえお" + std::string(1500, 'b');
     execution.finish(store, id, report);
-    const auto result = lastTaskEvent(store, id, "completed").at("id");
+    const auto result = lastTaskEvent(store, id, "report").at("id");
     std::vector<Json> chunks;
     execution.model.conversation = [&](const ModelInput& input) -> Decision {
         const auto& steps = turn(input);
@@ -817,7 +808,7 @@ void longTurnFinishesWithoutAnAllowance() {
     int calls = 0;
     execution.model.conversation = [&](const ModelInput&) -> Decision {
         if (++calls > reads) return say("I checked the work.");
-        return {"find_tasks", {{"query", "Release"}}, "Check current work"};
+        return {"list_schedules", Json::object(), "Check current work"};
     };
     const auto message = receive(store, "long", "Check the release repeatedly");
     execution.runtime.runConversations();
@@ -833,14 +824,16 @@ void protectedValueSavedMidTurnLeavesEarlierSteps() {
     Store store(fixture.database());
     RuntimeFixture execution(store);
     const std::string marker = "mid-turn-protected-fixture";
-    task(store, "Prepare release notes for " + marker);
+    const auto id = task(store, "Prepare release notes for " + marker);
+    execution.finish(store, id, "Drafted the notes");
+    const auto result = lastTaskEvent(store, id, "report").at("id");
     SecretRequests secretRequests{store};
     std::vector<std::string> seen;
     execution.model.conversation = [&](const ModelInput& input) -> Decision {
         seen.push_back(turn(input).dump());
         if (seen.size() == 2)
             secretRequests.submitSecret(localOwner, "alpha", secretRequests.requestSecret("alpha", {"mid-turn"}), marker);
-        if (seen.size() < 4) return {"find_tasks", {{"query", "release"}}, "Check the release"};
+        if (seen.size() < 4) return {"read_result", {{"messageId", result}}, "Check the release"};
         return say("Checked.");
     };
     const auto message = receive(store, "mid-turn-secret", "Check the release");
@@ -857,7 +850,7 @@ void replyTargetsReachTheTurn() {
     RuntimeFixture execution(store);
     const auto id = task(writer, "Measure startup");
     execution.finish(store, id, "Startup took 100ms");
-    const auto result = lastTaskEvent(store, id, "completed").at("id").get<Id>();
+    const auto result = lastTaskEvent(store, id, "report").at("id").get<Id>();
     const auto foreignMessage = receive(writer, "foreign", "Hello beta", 0, Fixture::bot("beta"));
     Json seen = Json::array();
     execution.model.conversation = [&](const ModelInput& input) {

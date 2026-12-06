@@ -3,6 +3,7 @@
 #include "flock/task_list.hpp"
 #include "../views.hpp"
 #include "http_session_fixture.hpp"
+#include "../../tests/session_args.hpp"
 #include "flock/identity.hpp"
 #include "flock/tasks.hpp"
 #include "flock/external_mcp.hpp"
@@ -201,6 +202,16 @@ void pausedBotRefusesExternalMessages() {
     check(client.success(submitTool, ask).at("taskId") != receipt.at("taskId"), "Resume did not admit fresh external work");
 }
 
+// A request the Bot answers without starting a Session completes with that reply, and only its connection reads it.
+void expectDirectAnswerSettles(Store& store, Runtime& runtime, Mcp& client, Mcp& other, const Json& taskId) {
+    other.denied(statusTool, {{"taskId", taskId}}, "The first connection read the other exchange");
+    runtime.tick();
+    runtime.tick();
+    const auto direct = client.success(statusTool, {{"taskId", taskId}});
+    check(direct.at("status") == "completed" && direct.at("result").is_object() && TaskList(store).activeTasks("release").empty(),
+          "A request the Bot answered without a Session never settled: " + direct.dump());
+}
+
 void roundTrip() {
     TemporaryDirectory dir;
     const auto database = dir.path / "flock.sqlite3";
@@ -270,11 +281,11 @@ void roundTrip() {
             if (event.at("kind") != "conversation_turn" || event.contains("sessionWake")) return FixedModel::decide(input);
             if (!event.at("turn").empty()) return {{{"reply", {{"text", "Noted"}}, {}}}};
             const auto text = event.value("text", "");
-            if (text.find("Flock opened task " + std::to_string(taskId)) != std::string::npos)
-                return {{{"send_to_task", {{"taskId", taskId}, {"instruction", "Check the release revision"}}, "Start the work"}}};
+            if (text.find("from an external MCP client as task " + std::to_string(taskId) + ".") != std::string::npos)
+                return {{{"start_session", {{"request", "Check the release revision"}}, "Start the work"}}};
             if (text.starts_with("(Reply about task " + std::to_string(taskId))) {
                 replies.push_back(text);
-                return {{{"answer_session_question", {{"taskId", taskId}, {"answers", {{"scope", "すべて"}}}}, "Pass on the answer"}}};
+                return {{{"answer_session_question", test::sessionIn(input, taskId, {}, {{"answers", {{"scope", "すべて"}}}}), "Pass on the answer"}}};
             }
             return FixedModel::decide(input);
         }
@@ -315,15 +326,15 @@ void roundTrip() {
     const auto completed = client.success(statusTool, task);
     check(completed.at("status") == "completed" && completed.at("question").is_null() &&
               completed.at("result").at("text") == "Draft complete" && completed.at("sessionLink") == releaseLink,
-          "The Bot's closing report or safe Session link was lost");
+          "The Bot's closing report or safe Session link was lost: " + completed.dump());
     second.denied(statusTool, task, "A different connection read the final result");
-    client.denied(answerTool, answer, "The ended task accepted another reply");
+    check(client.success(answerTool, answer).at("accepted") == true, "A reply after the Session report was refused");
     check(t3.replies.size() == 1 && TaskList(store).tasks().size() == 1, "One exchange produced duplicate work or answers");
 
     const auto independent = second.success(submitTool, ask);
     check(independent.at("taskId") != taskId && TaskList(store).tasks().size() == 2,
           "A request ID on a different connection did not create an independent exchange");
-    client.denied(statusTool, {{"taskId", independent.at("taskId")}}, "The first connection read the other exchange");
+    expectDirectAnswerSettles(store, runtime, second, client, independent.at("taskId"));
     ExternalMcp(store).disconnect(caller.connectionId);
     client.request("tools/list", Json::object(), 401);
 }

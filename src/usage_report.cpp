@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -64,6 +65,20 @@ Json distribution(std::vector<Id> values) {
     result["median"] = rank(50);
     result["p95"] = rank(95);
     return result;
+}
+
+// A request is running while one of its tasks has a Session at work.
+void countTasks(Database& database, const std::function<Request*(Id)>& requestFor) {
+    auto tasks = database.query(R"SQL(
+SELECT source_message_id,state='open' AND EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id
+                                                   AND x.status IN ('sending','running','question','unknown'))
+FROM tasks t WHERE source_message_id IS NOT NULL
+)SQL");
+    while (tasks.next())
+        if (auto* request = requestFor(tasks.number(0))) {
+            ++request->tasks;
+            request->running = request->running || tasks.number(1) != 0;
+        }
 }
 }
 
@@ -175,12 +190,7 @@ WHERE t.source_message_id IS NOT NULL ORDER BY r.rowid
     while (runs.next())
         if (seenRuns.emplace(runs.string(1), runs.string(2), runs.string(3)).second)
             if (auto* request = requestFor(runs.number(0))) ++request->taskRuns;
-    auto tasks = database_.query("SELECT source_message_id,state FROM tasks WHERE source_message_id IS NOT NULL");
-    while (tasks.next())
-        if (auto* request = requestFor(tasks.number(0))) {
-            ++request->tasks;
-            if (tasks.string(1) == "open") request->running = true;
-        }
+    countTasks(database_, requestFor);
 
     auto rows = Json::array();
     std::map<std::string, std::vector<Id>> metrics;

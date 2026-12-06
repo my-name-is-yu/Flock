@@ -88,9 +88,7 @@ using conversation::PrincipalSource;
 const std::vector<std::string> channelTools{"channel_edit_message", "channel_react", "channel_send_attachment", "publish_artifact",
                                             "read_channel_attachment"};
 
-constexpr int activeTaskLimit = 12;
-constexpr int terminalTaskLimit = 8;
-constexpr int findLimit = 10;
+constexpr int recentTaskLimit = 12;
 constexpr std::size_t resultChunk = 6000;
 
 struct TaskResult {
@@ -114,16 +112,13 @@ TaskResult taskResult(Id id, std::string_view kind, const Json& data) {
 }
 
 const std::vector<std::string> turnTools{"start_session",
-                                         "send_to_task",
-                                         "cancel_task",
-                                         "complete_task",
                                          "answer_session_question",
                                          "message_session",
                                          "invite_bot",
                                          "leave_session",
                                          "interrupt_session",
                                          "read_result",
-                                         "find_tasks",
+                                         "learn_from_report",
                                          "flock_session_search",
                                          "flock_session_events",
                                          "read_tool_result",
@@ -229,13 +224,11 @@ Json ConversationTurns::taskView(const TaskData& task, bool full) const {
         sessions.push_back(std::move(view));
     }
     Json view{{"taskId", task.id},
-              {"state", taskStateName(task.state)},
               {"running", task.running()},
               {"request", limit(task.request, 800)},
               {"sessions", std::move(sessions)}};
     if (!task.doneWhen.empty()) view["doneWhen"] = limit(task.doneWhen, 1600);
     if (task.commit) view["commit"] = *task.commit;
-    if (!task.report.empty()) view["report"] = limit(task.report, 600);
     return scrub.record(std::move(view));
 }
 
@@ -247,6 +240,31 @@ WHERE t.id=? AND t.bot_id=? AND (?='' OR c.scope_key=?)
                               {taskId, message.bot, message.channelScope, message.channelScope});
     if (row.next()) return taskRecords.load(taskId);
     throw ToolError("No task with taskId " + std::to_string(taskId));
+}
+
+// Several tasks can share one T3 Session; the row with an open question, else the oldest active Run (the one executing,
+// not one queued behind it), is the one addressed.
+std::optional<std::pair<Id, Id>> ConversationTurns::findTaskSession(const Message& message, std::string_view environment,
+                                                                    std::string_view thread) const {
+    auto row = database.query(R"SQL(
+SELECT x.task_id,x.id FROM task_sessions x JOIN tasks t ON t.id=x.task_id LEFT JOIN channel_tasks c ON c.task_id=t.id
+WHERE t.bot_id=? AND x.environment_id=? AND x.thread_id=? AND x.thread_id<>'' AND (?='' OR c.scope_key=?)
+ORDER BY t.state='open' DESC, x.status='question' DESC, x.status IN ('sending','running','unknown') DESC,
+  CASE WHEN x.status IN ('sending','running','unknown') THEN x.id END, x.id DESC LIMIT 1
+)SQL",
+                              {message.bot, environment, thread, message.channelScope, message.channelScope});
+    if (!row.next()) return std::nullopt;
+    return std::pair{row.number(0), row.number(1)};
+}
+
+std::pair<TaskData, Id> ConversationTurns::ownTaskSession(const Message& message, const Json& args) const {
+    const auto environment = text(args, "environmentId", 256, true);
+    const auto thread = text(args, "threadId", 256, true);
+    const auto found = findTaskSession(message, environment, thread);
+    if (!found) throw ToolError("No Session you started has that environmentId and threadId");
+    auto task = taskRecords.load(found->first);
+    if (!task.open()) throw ToolError("That Session's work has ended");
+    return {std::move(task), found->second};
 }
 
 Json ConversationTurns::resultReference(Id messageId, const Message& message) const {
@@ -437,30 +455,21 @@ Json TurnRunner::turnInput(const Message& message, int step, Seconds now, Json m
         }
         tasks.push_back(std::move(view));
     };
+    // Running work first, then the most recent.
     bool moreTasks = false;
-    {
-        auto rows = database.query(R"SQL(
+    auto rows = database.query(R"SQL(
 SELECT t.id FROM tasks t LEFT JOIN channel_tasks c ON c.task_id=t.id
-WHERE t.bot_id=? AND t.state='open' AND (?='' OR c.scope_key=?)
-ORDER BY t.id DESC LIMIT ?
+WHERE t.bot_id=? AND (?='' OR c.scope_key=?)
+ORDER BY EXISTS (SELECT 1 FROM task_sessions x WHERE x.task_id=t.id AND x.status IN ('sending','running','question')) DESC, t.id DESC
+LIMIT ?
 )SQL",
-                                   {message.bot, message.channelScope, message.channelScope, activeTaskLimit + 1});
-        for (int i = 0; rows.next(); ++i) {
-            if (i == activeTaskLimit) {
-                moreTasks = true;
-                break;
-            }
-            addTask(rows.number(0));
+                               {message.bot, message.channelScope, message.channelScope, recentTaskLimit + 1});
+    for (int i = 0; rows.next(); ++i) {
+        if (i == recentTaskLimit) {
+            moreTasks = true;
+            break;
         }
-    }
-    {
-        auto rows = database.query(R"SQL(
-SELECT t.id FROM tasks t LEFT JOIN channel_tasks c ON c.task_id=t.id
-WHERE t.bot_id=? AND t.state IN ('completed','cancelled') AND (?='' OR c.scope_key=?)
-ORDER BY t.id DESC LIMIT ?
-)SQL",
-                                   {message.bot, message.channelScope, message.channelScope, terminalTaskLimit});
-        while (rows.next()) addTask(rows.number(0));
+        addTask(rows.number(0));
     }
 
     Json replyTo = nullptr;
@@ -553,7 +562,6 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
     const auto& tool = decision.tool;
     const auto& bot = message.bot;
     const auto& routing = message.routing;
-    if (tool == "complete_task" && routing.contains("gitEvent")) return gitStorage.applyGitTaskDecision(message, decision);
     if (tool == "read_memory" || tool == "memory_history" || tool == "write_memory" || tool == "revert_memory_edit") {
         auto result = memoryStorage.conversationMemory(message, tool, args, now);
         result["ok"] = true;
@@ -586,54 +594,27 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
         result["ok"] = true;
         return result;
     }
-    const auto openTask = [&] {
-        auto task = conversationTurns.ownTask(identifier(args, "taskId", true), message);
-        if (!task.open())
-            throw ToolError("The task is " + std::string(taskStateName(task.state)), {{"taskId", task.id}, {"current", conversationTurns.taskView(task, false)}});
-        return task;
-    };
-    if (tool == "complete_task") {
-        auto task = openTask();
-        if (message.botOrigin) {
-            const auto woken = conversationTurns.wakeTask(message);
-            if (!woken || woken->id != task.id) throw ToolError("This action needs a message from the person");
-        }
-        if (task.running() || taskRecords.unconfirmedSends(task.id))
-            throw ToolError("A Session is still working on this task, or Flock is still confirming a send with T3. Wait for its report, "
-                            "or cancel the task.",
-                            {{"taskId", task.id}, {"current", conversationTurns.taskView(task, false)}});
-        const auto learnings = args.find("learnings");
-        const auto source = taskRecords.latestReport(task.id);
-        const bool learnable = learnings != args.end() && source && !source->resultRunId.empty() &&
-                               conversation_storage::hasText(source->text) && memoryStorage.canLearnFrom(task);
-        const auto completion = taskRecords.complete(task, text(args, "report", limits::session_prompt::maxDecisionTextBytes, true));
-        Json result{{"ok", true}, {"taskId", task.id}, {"effect", "completed"}};
-        auto notSaved = Json::array();
-        if (learnable)
-            notSaved = memoryStorage.learnFromWork(task, completion, source->id, source->resultRunId, *learnings, now);
-        else if (learnings != args.end())
-            for (std::size_t i = 0; i < learnings->size(); ++i)
-                notSaved.push_back({{"index", i}, {"reason", "This task's Session report cannot be learned from"}});
+    if (tool == "learn_from_report") {
+        const auto woken = conversationTurns.wakeTask(message);
+        if (!woken) throw ToolError("Use this on a turn woken by a Session report");
+        const auto source = taskRecords.latestReport(woken->id);
+        if (!source || source->resultRunId.empty() || !conversation_storage::hasText(source->text) || !memoryStorage.canLearnFrom(*woken))
+            throw ToolError("This Session's report cannot be learned from");
+        auto notSaved = memoryStorage.learnFromWork(*woken, source->id, source->id, source->resultRunId, args.value("learnings", Json::array()), now);
+        Json result{{"ok", true}};
         if (!notSaved.empty()) result["learningsNotSaved"] = std::move(notSaved);
         return result;
     }
-    if (tool == "cancel_task") {
-        auto task = openTask();
-        taskRecords.cancel(task, text(args, "reason", 2000, false));
-        taskRecords.stopRuns(task.id, std::nullopt, now);
-        return {{"ok", true}, {"effect", "cancelled"}, {"taskId", task.id}};
-    }
     if (tool == "interrupt_session") {
-        auto task = openTask();
-        auto session = selectTaskSession(task, args);
-        if (!session.active() || session.runId.empty())
-            throw ToolError("This Session has no work in progress to stop", {{"taskId", task.id}, {"sessionId", session.id}});
+        auto [task, sessionId] = conversationTurns.ownTaskSession(message, args);
+        auto session = *task.session(sessionId);
+        if (!session.active() || session.runId.empty()) throw ToolError("This Session has no work in progress to stop");
         session.status = TaskSessionStatus::interrupted;
         session.question.reset();
         session.detail.clear();
         taskRecords.saveSession(task.id, session);
         taskRecords.stopRuns(task.id, session.id, now);
-        return {{"ok", true}, {"effect", "interrupt_requested"}, {"taskId", task.id}, {"sessionId", session.id}};
+        return {{"ok", true}, {"effect", "interrupt_requested"}, {"environmentId", session.environmentId}, {"threadId", session.threadId}};
     }
     if (tool == "read_result") {
         const auto result = conversationTurns.resultReference(identifier(args, "messageId", true), message);
@@ -658,41 +639,6 @@ Json TurnRunner::applyTurnTool(const Message& message, int step, const Decision&
                      {"truncatedWhenSaved", result.at("truncated")}};
         if (next < body.size()) view["nextOffset"] = next;
         return view;
-    }
-    if (tool == "find_tasks") {
-        const auto viewTask = [&](const TaskData& task, bool full) {
-            auto view = conversationTurns.taskView(task, full);
-            auto result = database.query("SELECT id,kind FROM journal WHERE task_id=? AND kind IN ('report','completed','cancelled')"
-                                         " ORDER BY id DESC LIMIT 1",
-                                         {task.id});
-            if (result.next()) view["latestResult"] = {{"messageId", result.number(0)}, {"kind", result.string(1)}};
-            return view;
-        };
-        if (const auto id = identifier(args, "taskId", false))
-            return {{"ok", true}, {"tasks", Json::array({viewTask(conversationTurns.ownTask(id, message), true)})}};
-
-        const auto search = text(args, "query", 400, false);
-        const auto before = identifier(args, "before", false);
-        auto rows = database.query(R"SQL(
-SELECT t.id FROM tasks t LEFT JOIN channel_tasks c ON c.task_id=t.id
-WHERE t.bot_id=? AND (?='' OR instr(lower(t.request),lower(?))>0)
-AND (?=0 OR t.id<?) AND (?='' OR c.scope_key=?) ORDER BY t.id DESC LIMIT ?
-)SQL",
-                                   {bot, search, search, before, before, message.channelScope, message.channelScope, findLimit + 1});
-        Json found = Json::array();
-        Id last = 0;
-        bool more = false;
-        while (rows.next()) {
-            if (static_cast<int>(found.size()) == findLimit) {
-                more = true;
-                break;
-            }
-            last = rows.number(0);
-            found.push_back(viewTask(taskRecords.load(last), false));
-        }
-        Json response = {{"ok", true}, {"tasks", std::move(found)}};
-        if (more) response["before"] = last;
-        return response;
     }
     throw ToolError("Unknown tool " + tool + "; use one of the provided tools");
 }
@@ -802,7 +748,7 @@ void ConversationTurns::finishTurn(const Message& message, std::optional<std::st
 bool ConversationTurns::authorizeTurn(const Message& message) {
     if (!isNextTurn(message.id) || botLifecycle.botPaused(message.bot)) return false;
     if (message.principalSource == PrincipalSource::gitWebhook) {
-        if (gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"))) return true;
+        if (gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"), message.id)) return true;
         database.exec("UPDATE conversation_turns SET status='done' WHERE message_id=?", {message.id});
         database.exec("DELETE FROM conversation_retries WHERE message_id=?", {message.id});
         return false;
@@ -886,7 +832,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
     // One list per conversation surface, so the tools sent stay the same from turn to turn.
     // Each tool checks at execution whether it applies to this turn.
     if (notification)
-        tools.insert(tools.end(), {"no_reply", "complete_task", "fix_pull_request"});
+        tools.insert(tools.end(), {"no_reply", "fix_pull_request"});
     else {
         tools.insert(tools.end(), {"no_reply", "write_memory", "revert_memory_edit"});
         if (localMachineStorage.hasMachines()) tools.emplace_back("request_local_machine_connection");
@@ -902,7 +848,7 @@ void TurnRunner::runTurn(Id id, Model& model, T3& t3, const SoulLoader& soul, co
             const auto followup = gitHost ? gitStorage.gitPrFollowup(message, intake) : std::nullopt;
             followupStatus = !followup                                                                      ? "unavailable"
                              : followup->status == GitStorage::GitPrFollowup::Status::attempted             ? "already_requested"
-                             : gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent")) ? "available"
+                             : gitStorage.canReceiveGitWebhook(message.bot, message.routing.at("gitEvent"), message.id) ? "available"
                                                                                                             : "unavailable";
         }
         return std::tuple{permitted, std::move(machines), followupStatus};

@@ -76,7 +76,6 @@ private:
             // The conversation decides what follows a finished Run: open the PR and wait for its events.
             const auto taskId = event.at("task").at("taskId");
             if (!openPullRequest) {
-                if (steps.empty()) return {"complete_task", {{"taskId", taskId}, {"report", "Change checked"}}, {}};
                 return {"reply", {{"text", "The change is checked."}}, {}};
             }
             if (steps.empty()) {
@@ -188,7 +187,7 @@ void keepsWorkInOriginatingSession() {
     ConversationIntake(f.store).receive(testRequester, intake("owner", "other-project"), "other", "start: Check the other project");
     for (int i = 0; i < 8; ++i) f.runtime.tick();
     const auto other = TaskList(f.store).tasks("owner", 0, 1).at(0);
-    check(other.id != f.task && other.state == TaskState::completed, "Unrelated Session did not run");
+    check(other.id != f.task && other.displayState() == "completed", "Unrelated Session did not run");
     const auto firstFailure = failure("failed-job");
     f.notify(firstFailure);
     const auto& sends = f.sessions.sessionSends;

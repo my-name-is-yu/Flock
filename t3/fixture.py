@@ -367,7 +367,7 @@ class Fixture(BaseHTTPRequestHandler):
         if name == "t3_thread_send":
             if state.get("lineageFixture"):
                 child = next(entry for entry in state["lineageSessions"].values() if entry["threadId"] == args["threadId"])
-                assert args["mode"] == "queue" and args["clientRequestId"].startswith("flock-turn-")
+                assert args["mode"] == "queue" and args["clientRequestId"].startswith("flock-task-"), args
                 child["followupRunId"] = "lineage-follow-up"
                 return {"threadId": child["threadId"], "runId": child["followupRunId"], "delivery": "queued"}
             if state.get("sessionWakeFixture"):
@@ -468,10 +468,10 @@ class Fixture(BaseHTTPRequestHandler):
                     status = state.get("lineageFollowupStatus", "queued")
                 else:
                     assert args["runId"] == "root", args
-                    status = child.get("status", "running")
+                    status = "completed" if state.get("lineageFollowupStatus") else child.get("status", "running")
                 result = {"threadId": child["threadId"], "runId": args["runId"], "status": status,
                           "timedOut": status in ("running", "queued")}
-                if status == "interrupted" and args["untilDelegatedWorkSettled"]:
+                if status in ("interrupted", "completed") and args["untilDelegatedWorkSettled"]:
                     result["resultRun"] = {"runId": args["runId"], "status": status}
                 return result
             if state.get("sessionWakeFixture"):
@@ -572,7 +572,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return {"_tag": "OrchestratorMcpFailure", "code": "thread_not_found"}
             title = child["arguments"]["title"] if child else "Deployment planning"
             actor = {"creationSource": "mcp" if child else "web", "createdBy": "agent" if child else "user"}
-            status = child.get("status", "running") if child else "running"
+            status = ("completed" if state.get("lineageFollowupStatus") else child.get("status", "running")) if child else "running"
             summary = self.summary(thread_id) | actor | {
                 "activeRunId": "root" if status == "running" else None, "latestRunId": "root",
                 "archived": False, "pendingRequestCount": 0, "title": title, "status": status, "runCount": 1,

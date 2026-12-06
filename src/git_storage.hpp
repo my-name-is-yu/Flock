@@ -6,6 +6,7 @@
 #include "flock/session_ref.hpp"
 #include "flock/types.hpp"
 
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <compare>
 #include <optional>
@@ -53,7 +54,9 @@ public:
     Json gitConversationTool(GitHost*, const conversation::Message&, const Decision&, std::string_view key);
     bool gitEffectStarted(std::string_view invocation, Id taskId = 0) const;
     void deliverGitWebhooks();
-    bool canReceiveGitWebhook(std::string_view bot, const Json& event);
+    // `before`: only a merge delivered before this message ends the watch.
+    bool canReceiveGitWebhook(std::string_view bot, const Json& event,  // lint: json-boundary: a stored webhook event
+                              Id before = std::numeric_limits<Id>::max());
     bool receiveGitWebhook(const GitWebhook&);
 
     struct GitPrFollowup {
@@ -67,9 +70,7 @@ public:
     std::optional<GitPrFollowup> gitPrFollowup(const conversation::Message&, const IntakeResolver&);
     std::string gitPrFollowupInstruction(const conversation::Message&, const GitPrFollowup&, const Decision&) const;
     void recordGitPrFollowup(const conversation::Message&, const GitPrFollowup&);
-    Json applyGitTaskDecision(const conversation::Message&, const Decision&);
     Json watchedPullRequests(const conversation::Message&);
-    bool gitNotificationCanComplete(const conversation::Message&);
 private:
     struct GitPrKey {
         std::string host, repo;

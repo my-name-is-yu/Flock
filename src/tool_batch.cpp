@@ -25,7 +25,6 @@ struct ReadSpec {
 constexpr ReadSpec conversationBatchReads[]{{"flock_session_search", ConversationRead::session},
                                             {"check_environment_readiness", ConversationRead::environment_readiness},
                                             {"flock_session_events", ConversationRead::session, CallClass::gated_read},
-                                            {"find_tasks", ConversationRead::store},
                                             {"read_result", ConversationRead::store},
                                             {"list_schedules", ConversationRead::store},
                                             {"list_secrets", ConversationRead::store},

@@ -1,5 +1,6 @@
 #include "flock/t3_connection.hpp"
 #include "../../tests/support.hpp"
+#include "../../tests/session_args.hpp"
 #include "flock/bot_lifecycle.hpp"
 #include "flock/conversation_intake.hpp"
 #include "flock/web_conversation_intake.hpp"
@@ -114,9 +115,7 @@ struct FixedModel : Model {
                 return reply(scopeQuestion().fields.at(0).prompt);
             }
             if (!steps.empty()) return reply("比較が終わりました。");
-            return {"complete_task",
-                    {{"taskId", task.at("taskId")}, {"report", task.at("sessions").at(0).at("report").at("excerpt")}},
-                    "The Session report matches the request"};
+            return reply(task.at("sessions").at(0).at("report").at("excerpt"));
         }
         const auto text = event.at("text").get<std::string>();
         if (text.starts_with("start: ")) {
@@ -134,7 +133,8 @@ struct FixedModel : Model {
         check(questionTask != 0 && (text == "すべて" || text == "利用者向けのみ"), "Unexpected message in HTTP fixture: " + text);
         if (!steps.empty())
             return reply(steps.back().at("result").value("ok", false) ? "回答を伝えました。" : "その質問は終了しています。");
-        return {"answer_session_question", {{"taskId", questionTask}, {"answers", {{"scope", text}}}}, "Answer the question"};
+        return {"answer_session_question", flockv0::test::sessionIn(input, questionTask, {}, {{"answers", {{"scope", text}}}}),
+                "Answer the question"};
     }
 };
 
@@ -283,11 +283,12 @@ Json conversationReply(const Json& page, Id messageId) {
     return result;
 }
 
-Json conversationCompletion(const Json& page, Id taskId) {
+// The Bot's reply that relays a finished Session's report.
+Json conversationCompletion(const Json& page, std::string_view report) {
     const auto& events = page.at("events");
-    const auto completion =
-        std::ranges::find_if(events, [&](const Json& event) { return event.at("kind") == "completed" && event.at("taskId") == taskId; });
-    check(completion != events.end(), "the conversation omitted the completion");
+    const auto completion = std::ranges::find_if(
+        events, [&](const Json& event) { return event.at("kind") == "conversation_reply" && event.at("data").value("text", "") == report; });
+    check(completion != events.end(), "the conversation omitted the Bot's report");
     return *completion;
 }
 
@@ -509,18 +510,18 @@ void conversationEntry(const std::filesystem::path& path) {
     t3.observations["thread-release"] = {
         .kind = Observation::Kind::Finished, .status = "completed", .report = proposedOptions, .itemId = "comparison-report"};
     tick(runtime, 3);
-    check(Tasks(store).task(taskId).state == TaskState::completed, "the comparison did not complete");
+    check(Tasks(store).task(taskId).displayState() == "completed", "the comparison did not complete");
     const auto completedPage = browser.get("/api/view?bot=release");
-    const auto result = conversationCompletion(completedPage, taskId);
+    const auto result = conversationCompletion(completedPage, proposedOptions);
     const auto& resultData = result.at("data");
     check(resultData.at("text") == proposedOptions, "the conversation lost the completion report");
     check(resultData.at("textHtml").get<std::string>().starts_with("<ol>"), "the completion report was not rendered as Markdown");
     check(!resultData.contains("reason") && !resultData.contains("doneWhen"), "the completed result exposed internal decision fields");
-    model.comparisonResult = result.at("id");
     const auto report = std::ranges::find_if(completedPage.at("events"), [&](const Json& event) {
         return event.at("kind") == "report" && event.at("taskId") == taskId;
     });
     check(report != completedPage.at("events").end(), "the conversation omitted the Session report");
+    model.comparisonResult = report->at("id");
     const auto& reportRun = report->at("data").at("run");
     check(reportRun["threadId"] == "thread-release" && reportRun["runId"] == "run-1" && report->at("data").at("itemId") == "comparison-report",
           "the conversation did not link the Run and report item that produced the result");
@@ -1050,8 +1051,7 @@ Json chatGPTToolCall(std::string_view name, Json arguments, std::string_view rea
 Json chatGPTConversationTool(const Json& task, const Json& event) {
     if (event.contains("sessionWake")) {
         if (event.contains("task") && event.at("turn").empty() && event.at("sessionWake").at("reason") == "finished")
-            return chatGPTToolCall("complete_task", {{"taskId", event.at("task").at("taskId")},
-                                                     {"report", event.at("task").at("sessions").at(0).at("report").at("excerpt")}});
+            return chatGPTToolCall("reply", {{"text", event.at("task").at("sessions").at(0).at("report").at("excerpt")}});
         return chatGPTToolCall("reply", {{"text", "The work finished."}});
     }
     const auto text = event.at("text").get<std::string>();
@@ -1231,9 +1231,9 @@ void chatGPTConversation(const std::filesystem::path& home) {
         .kind = Observation::Kind::Finished, .status = "completed", .report = signingReport, .itemId = "blockers-report"};
     advance(3);
     const auto completed = Tasks(store).task(releaseTask);
-    check(completed.state == TaskState::completed, "the Session report did not become a completed result");
+    check(completed.displayState() == "completed", "the Session report did not become a completed result");
     const auto completedView = view();
-    check(conversationCompletion(completedView, releaseTask).at("data").at("text") == signingReport &&
+    check(conversationCompletion(completedView, signingReport).at("data").at("text") == signingReport &&
               std::ranges::any_of(completedView.at("events"),
                                   [&](const Json& event) {
                                       return event.at("kind") == "report" && event.at("taskId") == releaseTask &&

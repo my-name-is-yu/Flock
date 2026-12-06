@@ -281,36 +281,6 @@ StartDestinations TaskRouting::startDestinations(const conversation::Message& me
     return destinations;
 }
 
-RunTarget TaskRouting::newSessionTarget(const conversation::Message& message, const Json& args, const TaskSession* current,
-                                        const TaskDestinations& linked) {
-    using conversation_storage::text;
-    using conversation_storage::ToolError;
-    const auto environment = text(args, "environment", maxEnvironmentSelectorBytes, false);
-    const auto project = text(args, "projectId", 1024, args.contains("projectId"));
-    RunTarget target;
-    if (current) target = {current->name, {current->environmentId, current->projectId, current->gatewayEnvironmentId}};
-    if (!environment.empty()) {
-        target = {{}, taskRoute(message.bot, message.routing, environment, &linked)};
-        if (target.route.environmentId.empty()) throw ToolError(unavailableDestination(linked, environment));
-    } else if (!current) {
-        target.route = taskRoute(message.bot, message.routing, {});
-        if (target.route.environmentId.empty()) throw ToolError(unavailableDestination(linked, {}));
-    }
-    linked.chooseProject(target.route, project);
-    if (target.route.projectId.empty()) {
-        const auto* projects = linked.projects(target.route);
-        target.route.projectId = projects ? selectT3Project(*projects, {}, rememberedT3Project(message.bot, target.route.environmentId))
-                                          : rememberedT3Project(message.bot, target.route.environmentId);
-        if (target.route.projectId.empty())
-            throw ToolError(projects && projects->empty() ? "Add or unarchive a project in the selected T3 environment."
-                                                          : "Choose a listed projectId for the selected T3 environment.",
-                            projects ? Json{{"projects", projectChoices(*projects, permissions.secretRedactor(message.bot))}} : Json::object());
-    }
-    if (!project.empty()) rememberT3Project(message.bot, target.route.environmentId, target.route.projectId);
-    permissions.secretRedactor(message.bot).requirePublic({target.route.environmentId, target.route.projectId, target.route.gatewayEnvironmentId});
-    return target;
-}
-
 Json runTargetJson(const RunTarget& target) {
     const auto& [environment, project, gateway] = target.route;
     Json data{{"name", target.name}, {"environmentId", environment}, {"projectId", project}};

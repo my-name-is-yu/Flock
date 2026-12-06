@@ -39,8 +39,7 @@ struct FixedModel : Model {
         const auto& event = input.event;
         if (event.contains("sessionWake") && event.contains("task") && event.at("turn").empty() &&
             event.at("sessionWake").at("reason") != "question")
-            return {{{"complete_task", {{"taskId", event.at("task").at("taskId")}, {"report", "Draft complete"}},
-                      "The Session report matches the request"}}};
+            return {{{"reply", {{"text", "Draft complete"}}, "The Session report matches the request"}}};
         const auto text = event.value("text", "");
         if (event.at("kind") == "conversation_turn" && event.at("turn").empty() && text.starts_with("start: "))
             return {{{"start_session", {{"request", text.substr(7)}}, "Start the requested work"}}};

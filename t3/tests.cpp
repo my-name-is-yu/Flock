@@ -50,6 +50,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -201,6 +202,13 @@ void lineageFallback(T3& t3, Command launch, const std::function<void(Json)>& fi
     }
 }
 
+void runUntil(Runtime& runtime, const std::function<bool()>& done) {
+    for (int i = 0; i < 100 && !done(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        runtime.runConversations();
+    }
+}
+
 void sessionOriginLaunch(T3& t3, const std::filesystem::path& database, const std::function<void(Json)>& fixture,
                          const std::function<Json(std::string_view)>& effects) {
     const Json origin{{"environmentId", "env-1"}, {"threadId", "lineage-parent"}, {"title", "Deployment planning"}};
@@ -269,17 +277,14 @@ void sessionOriginLaunch(T3& t3, const std::filesystem::path& database, const st
     for (const auto& item : Inbox(store).inbox(member))
         if (item.at("status") == "pending") approval = item;
     check(!approval.is_null() && launches().size() == before, "The linked launch bypassed Supervised approval");
-    Inbox(store).decideInbox(member,
-                             {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"),
-                              approval.at("taskId")},
+    Inbox(store).decideInbox(member, {approval.at("botId"), InboxKind::policy_approval, approval.at("itemId"), approval.at("taskId")},
                              "allow_once");
     for (int i = 0; i < 6 && launches().size() == before; ++i) runtime.runConversations();
     const auto attempts = launches();
     check(attempts.size() == before + 2 && attempts.at(before).at("delegatedFrom") == origin &&
               !attempts.at(before + 1).contains("delegatedFrom") && model.result.value("ok", false),
           "The approved Session-origin task sent the wrong launch");
-    const Id taskId = model.result.at("taskId");
-    const auto task = Tasks(store).task(taskId);
+    const auto task = Tasks(store).task(model.result.at("taskId").get<Id>());
     check(task.sessionOrigin && task.sessionOrigin->target == SessionTarget{"env-1", "lineage-parent", {}} &&
               task.sessionOrigin->title == "Deployment planning",
           "The task omitted its originating Session");
@@ -294,33 +299,28 @@ void sessionOriginLaunch(T3& t3, const std::filesystem::path& database, const st
         check(model.origin == origin, "An explicit reply lost the original Session context");
         return model.result;
     };
-    const Json target{{"environmentId", "env-1"}, {"threadId", thread}};
     check(
         !call("unrelated", "flock_session_events", {{"operation", "counts"}, {"environmentId", "env-1"}, {"threadId", "lineage-unrelated"}})
              .value("ok", true),
         "A Bot member could read an unrelated Session");
-    auto read = target;
-    read["operation"] = "counts";
+    const Json read{{"environmentId", "env-1"}, {"threadId", thread}, {"operation", "counts"}};
     check(call("read-child", "flock_session_events", read).value("ok", false), "The originating Bot could not read its child Session");
     const auto& seen = model.tasks.at(0).at("sessions").at(0);
     check(seen.at("environmentId") == "env-1" && seen.at("threadId") == thread && seen.contains("detail"),
           "The Bot did not receive the launched Session identity and fallback result");
-    auto send = target;
-    send["text"] = "Inspect the fixture output";
+    const Json send{{"environmentId", "env-1"}, {"threadId", thread}, {"text", "Inspect the fixture output"}};
     const auto sends = effects("t3_thread_send").size();
-    check(call("send-child", "message_session", send).value("delivery", "") == "queued" && effects("t3_thread_send").size() == sends + 1 &&
+    check(call("send-child", "message_session", send).value("ok", false) && effects("t3_thread_send").size() == sends + 1 &&
               effects("t3_thread_send").back().at("threadId") == thread,
           "The originating Bot could not queue a message to its child Session");
     runtime.runConversations();
     check(model.wakes == 0, "The Bot woke before its queued message ran");
     fixture({{"lineageFollowupStatus", "completed"}});
-    runtime.runConversations();
-    runtime.runConversations();
-    check(model.wakes == 1 && model.origin == origin && model.result.value("ok", false),
-          "The child send did not wake exactly once with the original Session and access to the child");
-    auto invite = target;
-    invite["botId"] = "triage";
-    invite["note"] = "Review the child Session";
+    // The Run observer works in the background; the launch Run and the queued follow-up each report once.
+    runUntil(runtime, [&] { return model.wakes == 2; });
+    check(model.wakes == 2 && model.origin == origin && model.result.value("ok", false),
+          "The child send did not wake once per Run with the original Session and access to the child: " + model.result.dump());
+    const Json invite{{"environmentId", "env-1"}, {"threadId", thread}, {"botId", "triage"}, {"note", "Review the child Session"}};
     check(call("invite-child", "invite_bot", invite).value("depth", 0) == 1 &&
               model.invitation.at("sessionOrigin").at("threadId") == thread &&
               model.invitation.at("sessionInvitation").at("inviterBotId") == "release",

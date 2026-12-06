@@ -48,15 +48,22 @@ std::vector<TaskData> TaskList::tasks(std::string_view bot, Id before, unsigned 
                                                {bot, bot, before, before, std::clamp(limit, 1u, 200u)}));
 }
 
+// Work is active until no Session of it is running; the Bot, not a task state, decides when work is done. A request with no
+// Session yet is active while the Bot's turn for it runs.
+#define FLOCK_ACTIVE_WORK                                                                                                    \
+    "t.state='open' AND (NOT EXISTS(SELECT 1 FROM task_sessions s WHERE s.task_id=t.id) AND EXISTS(SELECT 1 FROM "           \
+    "conversation_turns c WHERE c.message_id=t.source_message_id AND c.status<>'done') OR EXISTS(SELECT 1 FROM task_sessions s" \
+    " WHERE s.task_id=t.id AND s.status IN ('sending','running','question','unknown')))"
+#define FLOCK_HISTORY_KINDS "('report','completed','cancelled','peer_completed','session_stopped','conversation_reply')"
 std::vector<TaskData> TaskList::activeTasks(std::string_view bot) const {
     std::lock_guard lock(database_.mutex);
-    return loadTasks(records_, database_.query("SELECT id FROM tasks WHERE bot_id=? AND state='open' ORDER BY id DESC", {bot}));
+    return loadTasks(records_, database_.query("SELECT id FROM tasks t WHERE bot_id=? AND " FLOCK_ACTIVE_WORK " ORDER BY id DESC", {bot}));
 }
 
 std::map<std::string, std::vector<TaskData>> TaskList::activeTasksByBot() const {
     std::lock_guard lock(database_.mutex);
     std::map<std::string, std::vector<TaskData>> result;
-    auto rows = database_.query("SELECT id,bot_id FROM tasks WHERE state='open' ORDER BY id DESC");
+    auto rows = database_.query("SELECT id,bot_id FROM tasks t WHERE " FLOCK_ACTIVE_WORK " ORDER BY id DESC");
     while (rows.next()) result[rows.string(1)].push_back(records_.load(rows.number(0)));
     return result;
 }
@@ -65,21 +72,24 @@ TaskHistory::TaskHistory(Store& store) : database_(Database::of(store)), records
 
 std::vector<TaskData> TaskHistory::finishedTasks(std::string_view bot, Id before, unsigned limit) const {
     std::lock_guard lock(database_.mutex);
-    return loadTasks(records_, database_.query("SELECT id FROM tasks WHERE bot_id=? AND (?=0 OR id<?)"
-                                               " AND state IN ('completed','cancelled') ORDER BY id DESC LIMIT ?",
+    return loadTasks(records_, database_.query("SELECT id FROM tasks t WHERE bot_id=? AND (?=0 OR id<?)"
+                                               " AND NOT (" FLOCK_ACTIVE_WORK ") ORDER BY id DESC LIMIT ?",
                                                {bot, before, before, std::clamp(limit, 1u, 200u)}));
 }
 
 std::pair<Id, std::vector<TaskData>> TaskHistory::finishedTaskChangesSince(std::string_view bot, std::optional<Id> after) const {
     std::lock_guard lock(database_.mutex);
-    auto newest = database_.query("SELECT coalesce(max(id),0) FROM journal WHERE kind IN ('completed','cancelled','peer_completed')");
+    auto newest = database_.query("SELECT coalesce(max(id),0) FROM journal WHERE kind IN " FLOCK_HISTORY_KINDS);
     newest.next();
     const auto through = newest.number(0);
     std::vector<TaskData> tasks;
     if (after && *after < through)
         tasks = loadTasks(records_, database_.query(R"SQL(
-SELECT DISTINCT j.task_id FROM journal j CROSS JOIN tasks t ON t.id=j.task_id
-WHERE j.kind IN ('completed','cancelled','peer_completed') AND j.id>? AND j.id<=? AND t.bot_id=?
+SELECT t.id FROM tasks t WHERE t.bot_id=?3 AND t.id IN (
+  SELECT j.task_id FROM journal j WHERE j.kind IN )SQL" FLOCK_HISTORY_KINDS R"SQL( AND j.id>?1 AND j.id<=?2
+  UNION SELECT s.id FROM journal j JOIN tasks s ON s.source_message_id=j.reply_to_message_id
+  WHERE j.kind='conversation_reply' AND j.id>?1 AND j.id<=?2)
+  AND NOT ()SQL" FLOCK_ACTIVE_WORK R"SQL()
 )SQL",
                                                     {*after, through, bot}));
     return {through, std::move(tasks)};

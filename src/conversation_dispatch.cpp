@@ -96,11 +96,9 @@ CallOutcome TurnRunner::executeConversationStep(const Message& message, int step
     }
     const bool offered = decision.rejection.empty();
     if (offered || effectType == "object") {
+        if (taskSends.handles(message, decision)) return taskSends.send(message, step, decision, key, ctx);
         if (tool == "message_session" || tool == "fix_pull_request")
             return sessionMessageStorage.sendSessionMessage(message, step, decision, key, ctx);
-        // start_task is the old name of start_session; a step saved under it before an upgrade still resumes.
-        if (tool == "start_session" || tool == "start_task" || tool == "send_to_task" || tool == "answer_session_question")
-            return taskSends.send(message, step, decision, key, ctx);
     }
 
     if (!offered) {
@@ -503,10 +501,9 @@ std::optional<Resource> TurnRunner::conversationCallResource(const Message& mess
         return Resource{Action::automation_change, message.bot};
     if (tool == "interrupt_session") {
         try {
-            const auto task = conversationTurns.ownTask(conversation_storage::identifier(decision.args, "taskId", true), message);
-            const auto& session = selectTaskSession(task, decision.args);
-            if (!session.threadId.empty())
-                return Resource{Action::t3_send, Resource::sessionRead(session.environmentId, session.threadId).target};
+            const auto [task, sessionId] = conversationTurns.ownTaskSession(message, decision.args);
+            const auto& session = *task.session(sessionId);
+            return Resource{Action::t3_send, Resource::sessionRead(session.environmentId, session.threadId).target};
         } catch (const ToolError&) {
         }
         return std::nullopt;

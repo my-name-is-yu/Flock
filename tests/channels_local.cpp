@@ -460,13 +460,13 @@ void taskUpdates(const std::filesystem::path& database) {
     model.decideNext = [&](const ModelInput& input) -> Decision {
         check(input.task.at("tasks").empty() && input.history.empty(), "Another thread received private task context");
         const auto& steps = input.event.at("turn");
-        if (steps.empty()) return {"cancel_task", {{"taskId", taskId}, {"reason", "Not needed"}}, {}};
+        if (steps.empty()) return {"interrupt_session", flockv0::test::sessionArgs(store, taskId), {}};
         check(steps.at(0).at("result").at("ok") == false, "Another thread could address a private task by ID");
         return reply("No task in this thread.");
     };
     Channels(store).receiveChannel(channel, "fixture-auth", event("other-thread", "ask", "What is the release target?"), intake);
     runtime.runConversations();
-    check(Tasks(store).task(taskId).state == TaskState::open, "Another thread cancelled a private task");
+    check(Tasks(store).task(taskId).running(), "Another thread interrupted a private task");
 }
 
 void compactedContextIsWebScoped(const std::filesystem::path& database) {
@@ -689,7 +689,7 @@ void local(const std::filesystem::path& database, const std::string& path) {
     const auto sessionA = sessionTasks.at(originalRun.threadId);
     model.decideNext = [&](const ModelInput& input) {
         if (!input.event.at("turn").empty()) return reply("Queued");
-        return Decision{"send_to_task", {{"taskId", sessionA}, {"instruction", "Continue in this Session"}}, {}};
+        return Decision{"message_session", flockv0::test::sessionArgs(store, sessionA, 0, {{"text", "Continue in this Session"}}), {}};
     };
     ConversationIntake(store).receive(localOwner, intake("release", ""), std::to_string(++count), "Continue in this Session");
     runtime.runConversations();

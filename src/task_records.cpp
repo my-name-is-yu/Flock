@@ -115,8 +115,10 @@ std::string_view TaskData::displayState() const {
         return std::ranges::any_of(sessions, [&](const TaskSession& session) { return ((session.status == statuses) || ...); });
     };
     if (has(TaskSessionStatus::question)) return "waiting";
-    if (has(TaskSessionStatus::sending, TaskSessionStatus::running)) return "running";
-    return sessions.empty() ? "queued" : "waiting";
+    // A send whose delivery is unknown may be running; it counts as running until it is reconciled.
+    if (has(TaskSessionStatus::sending, TaskSessionStatus::running, TaskSessionStatus::unknown)) return "running";
+    // The Bot decides what finished work means; for the record, work with no Session left running is complete.
+    return sessions.empty() ? "queued" : "completed";
 }
 
 bool TaskData::running() const {
@@ -154,7 +156,7 @@ Json taskJson(const TaskData& task) {
     for (const auto& session : task.sessions) sessions.push_back(taskSessionJson(session));
     Json view{{"id", task.id},
               {"botId", task.botId},
-              {"state", taskStateName(task.state)},
+              {"state", task.displayState()},
               {"running", task.running()},
               {"request", task.request},
               {"doneWhen", task.doneWhen},
@@ -285,12 +287,16 @@ VALUES(?,?,?,?,?,?,?,?,?,?)
 }
 
 void TaskRecords::saveSession(Id task, const TaskSession& session) {
+    // A Session that stops without a report still moves its request's history, so record when it stops.
+    const auto status = taskSessionStatusName(session.status);
+    if (!session.active() && database.query("SELECT 1 FROM task_sessions WHERE id=? AND status<>?", {session.id, status}).next())
+        database.writeJournal(task, JournalKind::session_stopped, {{"sessionId", session.id}, {"status", status}});
     database.exec(R"SQL(
 UPDATE task_sessions SET name=?,environment_id=?,gateway_environment_id=?,project_id=?,thread_id=?,run_id=?,link=?,status=?,data=?
 WHERE id=? AND task_id=?
 )SQL",
                   {session.name, session.environmentId, session.gatewayEnvironmentId, session.projectId, session.threadId, session.runId,
-                   session.link, taskSessionStatusName(session.status), sessionData(session), session.id, task});
+                   session.link, status, sessionData(session), session.id, task});
 }
 
 void TaskRecords::recordRun(Id task, const TaskSession& session) {
@@ -331,15 +337,6 @@ Id TaskRecords::recordReport(Id task, const TaskSession& session, const Observat
                                   .status = status});
 }
 
-Id TaskRecords::complete(TaskData& task, std::string report) {
-    task.state = TaskState::completed;
-    task.report = std::move(report);
-    save(task);
-    const auto id = database.writeJournal(task.id, JournalKind::completed, {{"text", task.report}}, {});
-    channelDeliveries.taskUpdate(task.id, id, task.report);
-    return id;
-}
-
 Id TaskRecords::cancel(TaskData& task, std::string reason) {
     task.state = TaskState::cancelled;
     task.report = std::move(reason);
@@ -371,13 +368,5 @@ std::optional<TaskReport> TaskRecords::latestReport(Id task, Id session) const {
                               {task, session, session});
     if (!row.next()) return std::nullopt;
     return decodeTaskReport(row.number(0), row.json(1));
-}
-
-bool TaskRecords::unconfirmedSends(Id task) const {
-    return database
-        .query("SELECT 1 FROM session_message_sends s JOIN task_sessions ts ON ts.id=s.task_session_id "
-               "WHERE ts.task_id=? AND s.interrupt_at IS NULL LIMIT 1",
-               {task})
-        .next();
 }
 }
