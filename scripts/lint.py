@@ -117,6 +117,11 @@ def scan_block(text: list[str], line: int) -> tuple[int, int]:
         if two in ("//", "/*"):
             i, end = i + 2, "\n" if two == "//" else "*/"
             continue
+        if c == "/" and re.search(r"(^|[(,=:\[!&|?{};]|\breturn)\s*$", source[max(0, i - 20):i]):
+            regex = re.match(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/", source[i:])  # a JavaScript regular expression literal
+            if regex:
+                i += regex.end()
+                continue
         if c in "\"'`":
             end = c
         elif c == "{":
@@ -188,7 +193,7 @@ def translation_units(changed: dict[str, set[int] | None], build: Path) -> list[
     if missing:
         sys.exit(f"lint: {', '.join(missing)} not in {db}; enable the target that builds it (live tests: -DFLOCK_LIVE_TESTS=ON)")
     units = {str(ROOT / f) for f in changed if f.endswith(".cpp")}
-    files = [ROOT / f for f in git("ls-files").splitlines() if f.endswith(CXX)]
+    files = [ROOT / f for f in git("ls-files").splitlines() if f.endswith(CXX) and (ROOT / f).is_file()]
     roots = [ROOT / d for d in ("include", "src", "app", "t3", "web", "tests", "")]
 
     def resolve(source: Path, name: str) -> set[Path]:
@@ -279,6 +284,18 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
     r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", *files], cwd=ROOT, capture_output=True, text=True)
     if r.returncode not in (0, 1):
         sys.exit(f"lint: eslint failed\n{r.stderr}")
+    # ESLint's own function ranges: with a zero line limit, max-lines-per-function spans every function.
+    spans = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", "--rule", "max-lines-per-function: [error, {max: 0}]",
+                            *files], cwd=ROOT, capture_output=True, text=True)
+    ranges = {os.path.relpath(report["filePath"], ROOT): [(m["line"], m.get("endLine", m["line"])) for m in report["messages"]
+                                                          if m.get("ruleId") == "max-lines-per-function"]
+              for report in json.loads(spans.stdout or "[]")}
+
+    def function_end(path: str, line: int) -> int:
+        """The end of the innermost function that starts on, or else contains, the reported line."""
+        around = [r for r in ranges.get(path, []) if r[0] == line] or [r for r in ranges.get(path, []) if r[0] <= line <= r[1]]
+        return min(around, key=lambda r: r[1] - r[0])[1] if around else line
+
     found = []
     for report in json.loads(r.stdout):
         path = os.path.relpath(report["filePath"], ROOT)
@@ -292,7 +309,7 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
                 found.append(Finding(path, line, f"{m['message']} [{m.get('ruleId')}]"))
                 continue
             function = rule in FUNCTION_RULES
-            last = max(m.get("endLine", line), block_end(path, line) if function else line)
+            last = max(m.get("endLine", line), function_end(path, line) if function else line)
             if touches_function(path, changed[path], line, last) if function else touches(changed[path], line, last):
                 found.append(Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]"))
     return found
