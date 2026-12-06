@@ -28,10 +28,6 @@ inline int skip(std::string_view reason, std::string_view setup) {
     return 77;
 }
 
-inline bool hasChatGPTProfile(const std::filesystem::path& directory) {
-    return std::filesystem::exists(std::filesystem::symlink_status(directory / "profile.json"));
-}
-
 inline bool hasT3Credentials(const std::filesystem::path& directory) {
     const auto status = std::filesystem::symlink_status(directory);
     if (!std::filesystem::exists(status)) return false;

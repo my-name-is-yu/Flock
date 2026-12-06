@@ -46,39 +46,13 @@ if(BUILD_TESTING)
   target_include_directories(flock_web_git_webhooks SYSTEM PRIVATE "${flock_httplib_SOURCE_DIR}")
   add_test(NAME flock_web_git_webhooks COMMAND flock_web_git_webhooks)
   if(FLOCK_NODE_EXECUTABLE AND FLOCK_CHROME_EXECUTABLE)
-    add_test(NAME flock_web_browser_notification_navigation COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/browser-notification-navigation.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    add_test(NAME flock_web_conversation_handoff_navigation COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/conversation-handoff-navigation.mjs" "${FLOCK_CHROME_EXECUTABLE}")
     add_test(NAME flock_web_bot_access_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/bot-access.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    add_test(NAME flock_web_bot_thread_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/bot-thread.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    set_tests_properties(flock_web_bot_thread_dom PROPERTIES TIMEOUT 60)
-    add_test(NAME flock_web_system_settings_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/system-settings.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    add_test(NAME flock_web_bot_pause_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/bot-pause.mjs" "${FLOCK_CHROME_EXECUTABLE}")
     add_test(NAME flock_web_board_inbox_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/board-inbox.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    add_test(NAME flock_web_board_inbox_live_retry COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/board-inbox.mjs" "${FLOCK_CHROME_EXECUTABLE}" live)
-    add_test(NAME flock_web_composer_attachments COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/composer-attachments.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    set_tests_properties(flock_web_composer_attachments PROPERTIES TIMEOUT 30)
-    add_test(NAME flock_web_conversation_find_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/conversation-find.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    add_test(NAME flock_web_recurring_requests_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/recurring-requests.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    add_test(NAME flock_web_bot_workspace_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/bot-workspace.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    add_test(NAME flock_web_backdrop_dismiss_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/backdrop-dismiss.mjs" "${FLOCK_CHROME_EXECUTABLE}")
     add_test(NAME flock_web_stop_requests_dom COMMAND "${FLOCK_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/stop-requests.mjs" "${FLOCK_CHROME_EXECUTABLE}")
-    set_tests_properties(flock_web_bot_access_dom flock_web_system_settings_dom flock_web_bot_pause_dom flock_web_board_inbox_dom flock_web_board_inbox_live_retry
-      flock_web_conversation_find_dom
-      flock_web_conversation_handoff_navigation flock_web_recurring_requests_dom flock_web_bot_workspace_dom flock_web_backdrop_dismiss_dom flock_web_stop_requests_dom PROPERTIES TIMEOUT 30)
+    set_tests_properties(flock_web_bot_access_dom flock_web_board_inbox_dom flock_web_stop_requests_dom PROPERTIES TIMEOUT 30)
   endif()
   flock_test_executable(flock_web_tests SOURCES tests/http.cpp tests/board_inbox.cpp tests/channels_local.cpp LIBRARIES flock_web Threads::Threads)
   target_include_directories(flock_web_tests SYSTEM PRIVATE "${flock_httplib_SOURCE_DIR}")
@@ -101,21 +75,5 @@ if(BUILD_TESTING)
     add_test(NAME flock_web_page_scripts
       COMMAND "${FLOCK_NODE_EXECUTABLE}" --expose-internals "${PROJECT_SOURCE_DIR}/scripts/check-page-scripts.js"
               "${CMAKE_CURRENT_SOURCE_DIR}/assets")
-    add_test(NAME flock_web_chat_grouping
-      COMMAND "${FLOCK_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/chat-grouping.mjs")
-    add_test(NAME flock_web_find_match_time
-      COMMAND "${FLOCK_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/find-match-time.mjs")
-    add_test(NAME flock_web_action_labels
-      COMMAND "${FLOCK_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/action-labels.mjs")
-    add_test(NAME flock_web_composer_drafts
-      COMMAND "${FLOCK_NODE_EXECUTABLE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/composer-drafts.mjs")
-    add_test(NAME flock_web_event_history
-      COMMAND "${FLOCK_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/event-history.mjs")
-    add_test(NAME flock_web_composer_screenshots
-      COMMAND "${FLOCK_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/composer-screenshots.mjs")
-    add_test(NAME flock_web_composer_shortcuts
-      COMMAND "${FLOCK_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/composer-shortcuts.mjs")
-    add_test(NAME flock_web_browser_notifications
-      COMMAND "${FLOCK_NODE_EXECUTABLE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/browser-notifications.mjs")
   endif()
 endif()

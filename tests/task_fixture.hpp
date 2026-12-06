@@ -64,14 +64,6 @@ inline Id reportSession(Store& store, Id id, const Observation& observed) {
     return impl.taskRecords.recordReport(id, task.sessions.back(), observed);
 }
 
-// Cancels a task the way the Bot's cancel_task does, without stopping Runs. Returns the cancellation's id.
-inline Id cancelTask(Store& store, Id id, std::string reason) {
-    auto& impl = StoreAccess::get(store);
-    std::lock_guard lock(impl.database.mutex);
-    auto task = impl.taskRecords.load(id);
-    return impl.taskRecords.cancel(task, std::move(reason));
-}
-
 // Records the message a task came from, with its routing, without starting a turn for it.
 inline Id sourceMessage(Store& store, const Intake& routing) {
     auto& impl = StoreAccess::get(store);

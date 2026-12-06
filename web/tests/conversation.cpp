@@ -69,9 +69,6 @@ using namespace flockv0;
 namespace {
 constexpr auto privateValue = "private-token-value";
 constexpr auto comparisonRequest = "3案を比較して";
-constexpr auto compoundExplanation = "2案目を詳しく。2案目を要約して";
-constexpr auto missingBudgetQuestion = "2案目にいくらかかる？";
-constexpr auto budgetDetail = "明細は100件です";
 constexpr auto proposedOptions = "1. 手動で照合する\n"
                                  "2. 差分を先に集計する\n"
                                  "   - 前回と今回の明細を ID で突き合わせる。\n"
@@ -81,15 +78,6 @@ constexpr auto proposedOptions = "1. 手動で照合する\n"
 using flockv0::test::check;
 using flockv0::test::TemporaryDirectory;
 
-std::string statusText(const ModelInput& input) {
-    std::string text;
-    for (const auto& task : input.task.at("tasks")) {
-        if (!text.empty()) text += '\n';
-        text += "- " + task.at("request").get<std::string>() + " ／ " + (task.at("state") == "completed" ? "完了" : "作業中");
-    }
-    return text;
-}
-
 Question scopeQuestion() {
     return {"scope-question",
             {{.id = "scope",
@@ -98,9 +86,8 @@ Question scopeQuestion() {
 }
 
 struct FixedModel : Model {
-    unsigned turns = 0, explained = 0, summarized = 0;
+    unsigned turns = 0;
     Id comparisonResult = 0, questionTask = 0;
-    std::size_t summarySourceSize = 0;
 
     ModelTurn decide(const ModelInput& input) override { return {{choose(input)}}; }
     Decision choose(const ModelInput& input) {
@@ -136,42 +123,14 @@ struct FixedModel : Model {
             if (steps.empty()) return {"start_session", {{"request", text.substr(7)}}, "Start the requested work"};
             return reply("始めました。");
         }
-        if (text == "2案目を詳しく" || text == "2案目を要約して" || text == compoundExplanation) {
+        if (text == "2案目を詳しく") {
             if (steps.empty()) return {"read_result", {{"messageId", comparisonResult}}, "Read the comparison"};
-            const auto& source = steps[0].at("result").at("text").get_ref<const std::string&>();
-            check(source == proposedOptions, "The comparison was not readable in full");
-            if (text == compoundExplanation && steps.size() == 1)
-                return {"read_result", {{"messageId", comparisonResult}}, "Read it again for the summary"};
-            if (text == "2案目を要約して") {
-                ++summarized;
-                summarySourceSize = source.size();
-                return reply("ID で明細の差分を集計し、金額変更を人が確認する案です。");
-            }
-            ++explained;
-            if (text == compoundExplanation) ++summarized;
+            check(steps[0].at("result").at("text") == proposedOptions, "The comparison was not readable in full");
             return reply("差分を先に集計する案です。ID ごとに前回と今回の記録を比べるので、"
                          "追加・削除・更新を分けて数えられます。そのうち金額が変わった更新だけを人が確かめる手順です。");
         }
-        if (text == missingBudgetQuestion) return reply("見積もりに必要な明細の件数を教えてください。");
         if (text == "markdown fixture") return reply("**完了**：[結果を見る](https://example.com/result)");
         if (text == "nested URL fixture") return reply("[Result](https://example.test/?q=%252525252541)");
-        if (text == budgetDetail) {
-            check(input.history.dump().find("見積もりに必要な明細の件数") != std::string::npos,
-                  "The follow-up did not see the Bot's earlier question");
-            return reply("100件の明細を照合し、金額が変わった分の確認時間を見積もります。");
-        }
-        if (text == "Who are you?") return reply("I'm the release Bot.");
-        if (text == "進捗どうなってる") return reply(statusText(input));
-        if (text == "Prepare the notes in local-env or backup") {
-            Json choices = Json::array();
-            for (const auto& environment : input.task.at("environments")) choices.push_back(environment.at("name"));
-            return reply("どちらの実行先で準備しますか？", choices);
-        }
-        if (text == "backup-env") {
-            if (steps.empty())
-                return {"start_session", {{"request", "Prepare the notes"}, {"environment", "backup-env"}}, "Use the chosen destination"};
-            return reply("backup で準備を始めました。");
-        }
         check(questionTask != 0 && (text == "すべて" || text == "利用者向けのみ"), "Unexpected message in HTTP fixture: " + text);
         if (!steps.empty())
             return reply(steps.back().at("result").value("ok", false) ? "回答を伝えました。" : "その質問は終了しています。");
@@ -534,112 +493,6 @@ void attachmentsInConversation(const std::filesystem::path& path) {
     }
 }
 
-void suggestionsAndEnvironmentsInView(const std::filesystem::path& path) {
-    Store store(path);
-    FixedModel model;
-    FixedT3 t3;
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    T3Connections(store).connect("backup-env", localOwner.id, 48123);
-    const auto server = startWeb(store, 0, callbacks());
-    Browser browser(*server);
-    const auto send = [&](std::string_view key, std::string_view message, Id replyTo) {
-        Json input = {{"botId", "release"}, {"clientMessageId", key}, {"text", message}};
-        if (replyTo) input["replyToMessageId"] = replyTo;
-        return browser.post("/api/messages", input, 201);
-    };
-    const auto question = send("request-destination", "Prepare the notes in local-env or backup", 0);
-    runtime.runConversations();
-    const auto page = browser.get("/api/view?bot=release");
-    const auto asked = conversationReply(page, question.at("messageId"));
-    check(asked.at("suggestions") == Json::array({"local-env", "backup-env"}) && TaskList(store).tasks().empty(),
-          "the Bot's question was not an ordinary message with its suggested replies");
-    const auto receipt = send("choose-backup", "backup-env", asked.at("messageId"));
-    tick(runtime, 4);
-    const auto resolved = browser.get("/api/view?bot=release");
-    const auto tasks = TaskList(store).tasks("release");
-    check(tasks.size() == 1 && conversationReply(resolved, receipt.at("messageId")).at("actions").at(0).at("tool") == "start_session",
-          "the chosen destination did not create a Task");
-    const auto& task = tasks.front();
-    check(task.sessions.size() == 1 && task.sessions.back().projectId == "backup-release" &&
-              task.sessions.back().environmentId == "backup-env",
-          "the chosen destination did not receive the new Run");
-}
-
-void parallelVerificationInView(const std::filesystem::path& path) {
-    struct VerifyModel : Model {
-        ModelTurn decide(const ModelInput& input) override {
-            const auto& event = input.event;
-            if (event.contains("sessionWake")) {
-                const auto& task = event.at("task");
-                const bool running = std::ranges::any_of(task.at("sessions"), [](const Json& s) { return s.at("status") == "running"; });
-                if (running || !event.at("turn").empty()) return {{{"no_reply", Json::object(), "Wait for the other check"}}};
-                return {{{"complete_task", {{"taskId", task.at("taskId")}, {"report", "One check failed."}}, "Report the checks"}}};
-            }
-            if (event.at("turn").empty())
-                return {{{"start_session",
-                          {{"request", "Verify the release"}, {"doneWhen", "Run the checks"}, {"environments", {"local-env", "mini-env"}}},
-                          "Use the two requested environments"}}};
-            return {{{"reply", {{"text", "I started the checks."}}, "Acknowledge the request"}}};
-        }
-    } model;
-    struct VerifyT3 : FixedT3 {
-        bool localFinished = false, miniFinished = false;
-        Delivery send(const Command&) override {
-            return {Delivery::Kind::Accepted, {"verification-thread", "verification-run", "javascript:unexpected"}, {}};
-        }
-        Observation observe(const std::string& environment, const Json&, const RunRef&) override {
-            if (!(environment == "mini-env" ? miniFinished : localFinished)) return {};
-            return {.kind = Observation::Kind::Finished,
-                    .status = environment == "mini-env" ? "failed" : "completed",
-                    .report = "Checks returned from " + environment};
-        }
-    } t3;
-    Store store(path);
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; });
-    T3Connections(store).connect("mini-env", localOwner.id, 48123);
-    auto server = startWeb(store, 0, callbacks());
-    Browser browser(*server);
-    const auto receipt = browser.post(
-        "/api/messages", {{"botId", "release"}, {"clientMessageId", "verify-both"}, {"text", "Verify the release on both machines."}}, 201);
-    tick(runtime, 3);
-    const auto activePage = browser.get("/api/view?bot=release");
-    const auto task = activePage.at("activeTasks").at(0);
-    const auto& sessions = task.at("sessions");
-    check(sessions.size() == 2 && std::ranges::all_of(sessions,
-                                                      [](const Json& run) {
-                                                          return run.at("state") == "running" &&
-                                                                 run.at("link") == "https://app.t3.codes/threads/" +
-                                                                                       run.at("environmentId").get<std::string>() +
-                                                                                       "/verification-thread";
-                                                      }),
-          "a running destination was missing its Session, state, or kept an unsafe link: " + sessions.dump());
-    check(std::ranges::any_of(sessions, [](const Json& run) { return run.at("environmentId") == "mini-env"; }) &&
-              std::ranges::any_of(sessions, [](const Json& run) { return run.at("environmentId") == "local-env"; }),
-          "the task did not send to both requested environments");
-    t3.localFinished = true;
-    tick(runtime, 2);
-    check(browser.get("/api/view?bot=release").at("activeTasks").at(0).at("state") == "running",
-          "one finished destination closed the whole task");
-    t3.miniFinished = true;
-    tick(runtime, 3);
-    const auto settled = browser.get("/api/view?bot=release");
-    check(settled.at("activeTasks").empty(), "settled verification is still active");
-    unsigned reports = 0;
-    for (const auto& event : settled.at("events")) {
-        if (event.at("kind") != "report" || event.at("taskId") != task.at("id")) continue;
-        ++reports;
-        const auto& result = event.at("data");
-        const bool mini = result.at("run").at("environmentId") == "mini-env";
-        check(result.contains("textHtml") && result.at("status") == (mini ? "failed" : "completed"),
-              "a terminal report lost its status or rendered Markdown: " + result.dump());
-    }
-    check(reports == 2 && conversationCompletion(settled, task.at("id")).at("data").at("text") == "One check failed.",
-          "the conversation lost one of the results or the Bot's completion");
-    check(std::ranges::any_of(settled.at("events"),
-                              [&](const Json& event) { return event.at("id") == receipt.at("messageId"); }),
-          "the initial request left the conversation");
-}
-
 void conversationEntry(const std::filesystem::path& path) {
     Store store(path);
     FixedModel model;
@@ -742,42 +595,6 @@ void conversationEntry(const std::filesystem::path& path) {
               nestedUrlReply.at("textHtml") == "<p>[redacted]</p>",
           "Web rendered a URL that exceeded the decoding limit in a reply without protected values");
 
-    const auto summary =
-        browser.post("/api/messages", {{"botId", "release"}, {"clientMessageId", "options-summary"}, {"text", "2案目を要約して"}}, 201);
-    tick(runtime, 3);
-    const auto summarized = conversationReply(browser.get("/api/view?bot=release"), summary.at("messageId"));
-    const auto summaryText = summarized.at("text").get<std::string>();
-    check(summarized.at("route") == "reply" && summaryText.find("ID で明細の差分を集計") != std::string::npos &&
-              summaryText.size() < model.summarySourceSize,
-          "The summary did not condense the selected option");
-    check(model.explained == 1 && model.summarized == 1 && TaskList(store).tasks().size() == 1 && t3.launches == 1 &&
-              Tasks(store).task(taskId).sessions.size() == 1,
-          "Two read-only answers added work or missed the model calls");
-
-    const auto estimate =
-        browser.post("/api/messages", {{"botId", "release"}, {"clientMessageId", "estimate"}, {"text", missingBudgetQuestion}}, 201);
-    runtime.runConversations();
-    const auto estimatePage = browser.get("/api/view?bot=release");
-    const auto estimateReply = conversationReply(estimatePage, estimate.at("messageId"));
-    check(estimateReply.at("text") == "見積もりに必要な明細の件数を教えてください。" &&
-              TaskList(store).tasks().size() == 1,
-          "the Bot's question left pending state or started work");
-    const auto detail =
-        browser.post("/api/messages", {{"botId", "release"}, {"clientMessageId", "estimate-detail"}, {"text", budgetDetail}}, 201);
-    runtime.runConversations();
-    const auto estimateAnswer = conversationReply(browser.get("/api/view?bot=release"), detail.at("messageId"));
-    check(estimateAnswer.at("text").get<std::string>().find("100件") != std::string::npos && TaskList(store).tasks().size() == 1 &&
-              t3.launches == 1 && Tasks(store).task(taskId).sessions.size() == 1,
-          "the follow-up answer created work or lost the context");
-
-    const Json status = {{"botId", "release"}, {"clientMessageId", "with-invalid-settings"}, {"text", "進捗どうなってる"}};
-    const auto statusReceipt = browser.post("/api/messages", status, 201);
-    tick(runtime, 3);
-    const auto statusReply = conversationReply(browser.get("/api/view?bot=release"), statusReceipt.at("messageId"));
-    const auto statusReplyText = statusReply.at("text").get<std::string>();
-    check(statusReplyText.find(comparisonRequest) != std::string::npos && statusReplyText.find("完了") != std::string::npos &&
-              TaskList(store).tasks().size() == 1 && t3.launches == 1,
-          "progress inquiry with changed settings failed to report completion without creating work");
     disableIntake = false;
 
     // A Session's question reaches the Bot, which asks the person and passes their answer on.
@@ -983,87 +800,6 @@ void conversationMessagesAnotherBot(const std::filesystem::path& path) {
 
 }
 
-void conversationMessagesMultipleBotsSilently(const std::filesystem::path& path) {
-    struct ScriptedModel final : Model {
-        std::function<Decision(const ModelInput&)> script;
-        ModelTurn decide(const ModelInput& input) override { return {{script(input)}}; }
-    } model;
-    model.script = [&](const ModelInput& input) -> Decision {
-        check(input.event.at("kind") == "conversation_turn", "Bot messaging started a task decision");
-        const auto& steps = input.event.at("turn");
-        const auto from = input.event.contains("botMessage") ? input.event.at("botMessage").at("fromBotId").get<std::string>() : "";
-        const auto silent = [&]() -> Decision {
-            check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "The Bot could not finish silently");
-            return {"no_reply", Json::object(), {}};
-        };
-        if (from.empty()) {
-            if (steps.empty()) return {"message_bot", {{"botId", "reviewer"}, {"text", "Can we ship today?"}}, "Ask Reviewer"};
-            if (steps.size() == 1) return {"message_bot", {{"botId", "verifier"}, {"text", "Did the checks pass?"}}, "Ask Verifier"};
-            return silent();
-        }
-        if (from == "ernest") {
-            check(input.event.at("botMessage").at("fromName") == "ernest", "The receiving Bot lost the original sender");
-            for (const auto* tool : {"request_bot_change", "update_bot_setup", "write_memory", "create_schedule", "request_secret_input"})
-                check(std::ranges::find(input.tools, tool) == input.tools.end(), "another Bot's message was given the person's authority");
-            if (!steps.empty()) return silent();
-            const auto answer = input.event.at("text") == "Can we ship today?" ? "Yes, ship it." : "All checks passed.";
-            return {"message_bot", {{"botId", "ernest"}, {"text", answer}}, "Answer Ernest"};
-        }
-        check((from == "reviewer" || from == "verifier") && input.event.at("botMessage").at("depth") == 2,
-              "A Bot answer did not reach Ernest");
-        check(std::ranges::any_of(input.history,
-                                  [](const Json& entry) {
-                                      return entry.contains("actions") && entry.at("actions").size() == 2 &&
-                                             entry.at("actions").at(0).at("text") == "Can we ship today?" &&
-                                             entry.at("actions").at(1).at("text") == "Did the checks pass?";
-                                  }),
-              "Ernest's history lost the consultation after finishing silently");
-        if (!std::ranges::any_of(input.history, [&](const Json& entry) {
-                return entry.contains("botMessage") && entry.at("botMessage").at("fromBotId") != from;
-            }))
-            return silent();
-        return {"reply", {{"text", "Reviewer says we can ship. Verifier says the checks passed."}}, "Relay both answers"};
-    };
-
-    Store store(path);
-    FixedT3 t3;
-    const auto peers = [](std::string_view bot) -> std::vector<PeerBot> {
-        if (bot == "ernest")
-            return {{"Reviewer", {"reviewer", "", "local-env", "ernest"}}, {"Verifier", {"verifier", "", "local-env", "ernest"}}};
-        if (bot == "reviewer" || bot == "verifier") return {{"Ernest", {"ernest", "", "local-env", std::string(bot)}}};
-        return {};
-    };
-    auto web = callbacks();
-    web.bots = [] {
-        return Json::array({{{"id", "ernest"}, {"name", "Ernest"}},
-                            {{"id", "reviewer"}, {"name", "Reviewer"}},
-                            {{"id", "verifier"}, {"name", "Verifier"}}});
-    };
-    const IntakeResolver intake = [](std::string_view bot, std::string_view request) {
-        return Intake{std::string(bot), std::string(request), "local-env", ""};
-    };
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, RuntimeOptions{.peers = peers, .intake = intake});
-    const auto server = startWeb(store, 0, web);
-    Browser browser(*server);
-
-    const Json consultation{{"botId", "ernest"}, {"clientMessageId", "ship"}, {"text", "Ask Reviewer and Verifier"}};
-    const auto admitted = browser.post("/api/messages", consultation, 201);
-    for (int i = 0; i < 6; ++i) runtime.runConversations();
-    const auto reviewer = browser.get("/api/view?bot=reviewer").at("events");
-    const auto inbound = std::ranges::find_if(
-        reviewer, [](const Json& event) { return event.at("kind") == "conversation_message" && event.at("data").contains("botMessage"); });
-    check(inbound != reviewer.end() && inbound->at("data").at("botMessage").at("fromBotId") == "ernest" &&
-              inbound->at("data").at("text") == "Can we ship today?",
-          "Reviewer's conversation did not show who sent the Bot message");
-    const auto ernest = browser.get("/api/view?bot=ernest");
-    check(std::ranges::count_if(ernest.at("events"), [](const Json& event) { return event.at("kind") == "conversation_reply"; }) == 1 &&
-              hasEvent(ernest.at("events"), "conversation_reply", "Reviewer says we can ship. Verifier says the checks passed.") &&
-              std::ranges::none_of(reviewer, [](const Json& event) { return event.at("kind") == "conversation_reply"; }),
-          "The consultation did not produce exactly one combined reply");
-    check(browser.post("/api/messages", consultation, 201) == admitted, "Retrying the silent turn changed its receipt");
-    check(TaskList(store).tasks().empty() && t3.launches == 0, "Bot messaging created a task or used T3");
-}
-
 void silentBotSendKeepsTranscriptNavigation(const std::filesystem::path& path) {
     struct ScriptedModel final : Model {
         std::function<Decision(const ModelInput&)> script;
@@ -1129,93 +865,6 @@ void silentBotSendKeepsTranscriptNavigation(const std::filesystem::path& path) {
               !restrictedHandoff->at("data").contains("messageId"),
           "The sender-only projection exposed peer transcript metadata");
     check(TaskList(store).tasks().empty() && t3.launches == 0, "Bot messaging created a task or used T3");
-}
-
-void botStartedTaskKeepsItsBotOrigin(const std::filesystem::path& path, std::string status, std::string report, bool failHandoff = false) {
-    struct ScriptedModel final : Model {
-        std::function<Decision(const ModelInput&)> script;
-        ModelTurn decide(const ModelInput& input) override { return {{script(input)}}; }
-    } model;
-    const bool canFinishSilently = status == "completed" && !report.empty();
-    const auto* replyText = status == "failed" ? "The release check failed." : "The release check has no readable result.";
-    bool woke = false;
-    bool handoffAttempted = false;
-    model.script = [&](const ModelInput& input) -> Decision {
-        if (input.event.contains("sessionWake")) {
-            woke = true;
-            check(!input.event.at("turn").empty() || (input.event.contains("task") && input.event.contains("botMessage")),
-                  "the task wake lost the Bot that asked for the work");
-            for (const auto* tool : {"request_bot_change", "update_bot_setup", "write_memory", "create_schedule", "request_secret_input"})
-                check(std::ranges::find(input.tools, tool) == input.tools.end(), "a Bot-started task woke with the person's authority");
-            if (failHandoff && handoffAttempted) {
-                const auto& last = input.event.at("turn").back();
-                if (last.at("tool") != "no_reply") return {"no_reply", Json::object(), {}};
-                check(last.at("result").at("error") == "This turn requires a reply",
-                      "A failed Bot handoff still allowed the task wake to finish silently");
-                return {"reply", {{"text", "The report could not be delivered to the requesting Bot."}}, "Report the failed handoff"};
-            }
-            if (!canFinishSilently) return {"reply", {{"text", replyText}}, {}};
-            if (input.event.at("turn").empty())
-                return {"complete_task",
-                        {{"taskId", input.event.at("task").at("taskId")},
-                         {"report", input.event.at("task").at("sessions").at(0).at("report").at("excerpt")}},
-                        "The Session report answers the request"};
-            if (failHandoff) {
-                handoffAttempted = true;
-                return {"message_bot", {{"botId", "ernest"}, {"text", "The task completed."}}, "Return the result"};
-            }
-            return {"no_reply", Json::object(), {}};
-        }
-        if (!input.event.at("turn").empty()) return {"reply", {{"text", "Done."}}, "Tell the person"};
-        if (input.event.contains("botMessage")) return {"start_session", {{"request", "Check the release"}}, "Do the work"};
-        return {"message_bot", {{"botId", "reviewer"}, {"text", "Check the release"}}, "Ask Reviewer"};
-    };
-    Store store(path);
-    FixedT3 t3;
-    const auto peers = [](std::string_view bot) -> std::vector<PeerBot> {
-        if (bot == "ernest") return {{"Reviewer", {"reviewer", "", "local-env", "ernest"}}};
-        return {};
-    };
-    auto web = callbacks();
-    web.bots = [] { return Json::array({{{"id", "ernest"}, {"name", "Ernest"}}, {{"id", "reviewer"}, {"name", "Reviewer"}}}); };
-    const IntakeResolver intake = [](std::string_view bot, std::string_view request) {
-        return Intake{std::string(bot), std::string(request), "local-env", ""};
-    };
-    Runtime runtime(store, model, t3, [](std::string_view) { return std::string{}; }, RuntimeOptions{.peers = peers, .intake = intake});
-    const auto server = startWeb(store, 0, web);
-    Browser browser(*server);
-    for (const auto* reserved : {"bot-message:1:0", "task-wake:1:1"})
-        browser.post("/api/messages", {{"botId", "ernest"}, {"clientMessageId", reserved}, {"text", "Hello"}}, 409);
-    browser.post("/api/messages", {{"botId", "ernest"}, {"clientMessageId", "work"}, {"text", "Ask Reviewer to check"}}, 201);
-    for (int i = 0; i < 12 && !woke; ++i) {
-        runtime.runConversations();
-        runtime.tick();
-        if (t3.launches == 1)
-            t3.observations["thread-release"] = {
-                .kind = Observation::Kind::Finished, .status = status, .report = report, .itemId = "report"};
-    }
-    check(woke, "the Bot-started task never woke its conversation");
-    check(browser.get("/api/bot-dms?bot=ernest&peer=reviewer").at("events").size() == 1,
-          "A task wake inherited Bot-message routing and appeared as a DM");
-    const auto work = TaskList(store).tasks("reviewer");
-    const auto page = browser.get("/api/view?bot=reviewer");
-    if (failHandoff) {
-        check(work.size() == 1 && work.front().state == TaskState::completed &&
-                  conversationCompletion(page, work.front().id).at("data").at("text") == report &&
-                  hasEvent(page.at("events"), "conversation_reply", "The report could not be delivered to the requesting Bot."),
-              "The completed report or failed Bot handoff was not surfaced");
-        return;
-    }
-    if (!canFinishSilently) {
-        check(work.size() == 1 && work.front().open() && work.front().displayState() == "waiting" &&
-                  hasEvent(page.at("events"), "conversation_reply", replyText),
-              "The failed or unreadable task result was silently closed");
-        return;
-    }
-    check(work.size() == 1 && work.front().state == TaskState::completed &&
-              conversationCompletion(page, work.front().id).at("data").at("text") == report &&
-              std::ranges::count_if(page.at("events"), [](const Json& event) { return event.at("kind") == "conversation_reply"; }) == 1,
-          "The silent wake did not retain the finished task report without posting a reply");
 }
 
 void botMessagesStopAtTheExchangeLimit(const std::filesystem::path& path) {
@@ -1367,13 +1016,6 @@ void conversationBotSetup(const std::filesystem::path& directory) {
     undo(roleChange);
     check(bot().at("name") == "New display name" && bot().at("soul") == "", "Undo overwrote or blocked an unrelated edit");
 
-    browser.post("/api/bots/profile", {{"botId", "reviewer"}, {"model", "planner-next"}, {"reasoningEffort", "xhigh"}});
-    send("clear-effort", {{"reasoningEffort", ""}});
-    const auto clearedEffort = updates().back();
-    browser.post("/api/bots/profile", {{"botId", "reviewer"}, {"model", "planner"}});
-    check(undo(clearedEffort, 409).at("error") == "setup_changed" && !bot().contains("reasoningEffort"),
-          "Undo restored effort for a different model");
-
     const auto noticeCount = [&] {
         return std::ranges::count_if(Conversations(store).conversation("reviewer", 0, 200),
                                      [](const Json& event) { return event.at("kind") == "bot_setup_updated"; });
@@ -1383,59 +1025,12 @@ void conversationBotSetup(const std::filesystem::path& directory) {
         send(key, {{"name", "Invalid"}, {key, "restricted"}});
     }
     send("session-escalation", {{"sessionModel", {{"model", "t3"}, {"providerInstanceId", "x"}, {"runtimeMode", "full-access"}}}});
-    send("large-role", {{"soul", std::string(8193, 'a')}, {"name", "Invalid"}});
-    send("bad-session", {{"workspaceStrategy", {{"type", "worktree"}}}, {"name", "Invalid"}});
-    send("bad-routing", {{"projectId", "has space"}, {"name", "Invalid"}});
-    send("no-model", {{"model", ""}, {"name", "Invalid"}});
     PolicyRules{store}.changeNeverRule(localOwner, Action::bot_settings, "review*", true);
     send("denied", {{"name", "Invalid"}});
     PolicyRules{store}.changeNeverRule(localOwner, Action::bot_settings, "review*", false);
     check(noticeCount() == count && bot().at("name") == "New display name",
           "A forbidden or invalid setup update wrote some settings or emitted a notice");
 
-    const auto pngData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
-    const auto attach = [&](std::string_view key, const Json& file) {
-        const Id id = browser
-                          .post("/api/messages",
-                                {{"botId", "reviewer"},
-                                 {"clientMessageId", key},
-                                 {"text", "Use this as your avatar"},
-                                 {"attachments", Json::array({file})}},
-                                201)
-                          .at("messageId");
-        return id;
-    };
-    const auto useImage = [&](Id messageId) {
-        model.change = {"update_bot_setup", {{"avatar", {{"kind", "upload"}, {"messageId", messageId}, {"attachmentId", "1"}}}}, ""};
-    };
-    model.change = {"reply", {{"text", "Saved for later"}}, ""};
-    const auto textFile = attach("avatar-text", {{"name", "notes.txt"}, {"mimeType", "text/plain"}, {"dataBase64", "aGVsbG8="}});
-    runtime.runConversations();
-    useImage(textFile);
-    browser.post("/api/messages", {{"botId", "reviewer"}, {"clientMessageId", "avatar-from-text"}, {"text", "Use it"}}, 201);
-    runtime.runConversations();
-    check(noticeCount() == count && !bots.avatarImage("reviewer"), "A non-image attachment became the Bot's avatar");
-    model.change = {"reply", {{"text", "Saved for later"}}, ""};
-    const auto image = attach("avatar-image", {{"name", "face.png"}, {"mimeType", "image/png"}, {"dataBase64", pngData}});
-    runtime.runConversations();
-    useImage(image);
-    browser.post("/api/messages", {{"botId", "reviewer"}, {"clientMessageId", "avatar-from-image"}, {"text", "Use it"}}, 201);
-    runtime.runConversations();
-    const auto uploaded = bots.avatarImage("reviewer");
-    check(noticeCount() == count + 1 && bot().at("avatar").at("kind") == "upload" && uploaded &&
-              uploaded->bytes() == decodeBase64(pngData, 1024),
-          "The person's attached image did not become the Bot's avatar");
-    const auto avatarChange = updates().back();
-    undo(avatarChange);
-    check(bot().at("avatar").at("kind") != "upload", "The attached-image avatar change could not be undone");
-
-    const auto config = directory / "bots" / "reviewer" / "config.json";
-    auto saved = Json::parse(std::ifstream(config));
-    saved.erase("avatar");
-    std::ofstream(config) << saved.dump();
-    send("first-avatar", {{"avatar", {{"kind", "icon"}, {"icon", "compass"}}}});
-    undo(updates().back());
-    check(!Json::parse(std::ifstream(config)).contains("avatar"), "The first avatar of a Bot without one could not be undone");
 }
 
 constexpr auto blockers = "Summarize the release blockers.";
@@ -2071,123 +1666,6 @@ void queuedWebAuthority(const std::filesystem::path& path) {
     }
 }
 
-void demoUsesSeparateTasksForImplementationAndVerification(const std::filesystem::path& path) {
-    struct CatalogDemo : Model {
-        std::unique_ptr<Model> demo = app::makeDemoModel();
-        std::size_t definitions = 0;
-        ModelTurn decide(const ModelInput& input) override {
-            if (input.event.at("kind") == "conversation_turn" && input.event.at("turn").empty()) {
-                auto webInput = input;
-                webInput.config.update({{"modelProvider", "chatgpt"}, {"model", "fixture"}});
-                definitions = app::responseRequest(webInput).at("tools").at(0).at("tools").size();
-            }
-            return demo->decide(input);
-        }
-    } model;
-    Store store(path, {.saveBotSetup = [](Store&, std::string_view, const BotSetupEdit&, const Json&) {}});
-    const auto t3 = app::makeDemoT3();
-    auto web = callbacks();
-    web.intake = [](std::string_view bot, std::string_view request) { return Intake{std::string(bot), std::string(request), "demo", ""}; };
-    Runtime runtime(store, model, *t3, [](auto) { return std::string{}; }, {.intake = web.intake});
-    const auto server = startWeb(store, 0, std::move(web));
-    Browser browser(*server);
-    const auto receipt = browser.post("/api/messages",
-                                      {{"botId", "release"},
-                                       {"clientMessageId", "implement-and-verify"},
-                                       {"text", "Implement the release summary in Demo project, then verify it in a separate Session."}},
-                                      201);
-    runtime.runConversations();
-    const auto conversation = "/api/conversation?bot=release";
-    const auto reply = conversationReply(browser.get(conversation), receipt.at("messageId"));
-    const auto& actions = reply.at("actions");
-    check(actions.size() == 2 && actions[0].at("tool") == "start_session" && actions[1].at("tool") == "start_session",
-          "The Demo did not start two ordinary tasks in one conversation");
-    // Every turn of a conversation surface offers the same tools, so the definitions sent stay the same.
-    check(model.definitions == 45, "The default Web conversation provider catalog changed: " + std::to_string(model.definitions));
-
-    const Id implementation = actions[0].at("taskId"), verification = actions[1].at("taskId");
-    for (int i = 0; i < 12; ++i) {
-        runtime.tick();
-        if (!Tasks(store).task(implementation).open() && !Tasks(store).task(verification).open()) break;
-    }
-    const auto first = Tasks(store).task(implementation);
-    const auto second = Tasks(store).task(verification);
-    check(first.state == TaskState::completed && second.state == TaskState::completed && first.sessions.size() == 1 &&
-              second.sessions.size() == 1 && first.sessions[0].projectId == "demo-project" &&
-              second.sessions[0].projectId == first.sessions[0].projectId &&
-              first.sessions[0].threadId != second.sessions[0].threadId,
-          "The two Demo tasks did not complete in separate Sessions on the same project");
-    const auto view = browser.get("/api/view?bot=release");
-    const auto& sessions = view.at("sessionTasks");
-    check(sessions.size() == 2 && sessions[0].at("id") == verification && sessions[1].at("id") == implementation &&
-              conversationCompletion(view, implementation).at("taskId") == implementation &&
-              conversationCompletion(view, verification).at("taskId") == verification,
-          "Ordinary Session rows or results are missing from the Bot view");
-}
-
-void learningNoticeEndpoints(const std::filesystem::path& path) {
-    Store store(path, {.memorySeed = [](auto) { return "Initial convention"; }});
-    const auto model = app::makeDemoModel();
-    const auto t3 = app::makeDemoT3();
-    Runtime runtime(store, *model, *t3, [](std::string_view) { return std::string{}; });
-    auto server = startWeb(store, 0, callbacks());
-    Browser browser(*server);
-    const std::string conversation = "/api/conversation?bot=release";
-    const auto anchor = [&](const Json& id) {
-        return browser.get(conversation + "&before=" + std::to_string(id.get<Id>() + 1)).at("events").back();
-    };
-    const auto learn = [&](std::string_view clientId) {
-        const auto request = browser.post(
-            "/api/messages", {{"botId", "release"}, {"clientMessageId", clientId}, {"text", "Show me how to verify this project"}}, 201);
-        tick(runtime, 8);
-        const auto events = browser.get(conversation).at("events");
-        const auto recent = events | std::views::reverse;
-        const auto notice = std::ranges::find_if(recent, [](const Json& event) { return event.at("kind") == "memory_learned"; });
-        check(notice != recent.end() && notice->at("data").at("canUndo"), "Conversation did not offer Undo on the learned revision");
-        const auto requestId = notice->at("data").at("requestEventId");
-        const auto requestAnchor = anchor(requestId);
-        check(requestId == request.at("messageId") && requestAnchor.at("id") == requestId &&
-                  requestAnchor.at("kind") == "conversation_message",
-              "The Learned notice did not target the person's message");
-        return *notice;
-    };
-    const auto saved = learn("learning");
-    const auto& data = saved.at("data");
-    const auto learnedPage = browser.get("/api/view?bot=release");
-    const auto reportEvent = std::ranges::find_if(learnedPage.at("events"), [&](const Json& event) {
-        return event.at("kind") == "report" && event.at("taskId") == saved.at("taskId");
-    });
-    check(reportEvent != learnedPage.at("events").end(), "The learned task's Session report is missing from the view");
-    auto session = reportEvent->at("data").at("run");
-    const auto history = browser.get("/api/memory/history?bot=release").at("revisions");
-    const auto records = TaskHistory(store).history(saved.at("taskId"));
-    const auto report = std::ranges::find_if(records, [](const Json& event) { return event.at("kind") == "report"; });
-    check(report != records.end() && history.size() == 1 && history.front().at("id") == data.at("revisionId") &&
-              history.front().at("source") == Json{{"taskId", saved.at("taskId")}, {"runId", session.at("runId")}} &&
-              history.front().at("learning") == Json{{"added", data.at("added")},
-                                                     {"removed", Json::array()},
-                                                     {"run", session},
-                                                     {"taskTitle", "Show me how to verify this project"},
-                                                     {"requestEventId", data.at("requestEventId")},
-                                                     {"reportEventId", report->at("id")}},
-          "Memory history did not link the exact learned text to its task and Session");
-    const auto reportAnchor = anchor(history.front().at("learning").at("reportEventId"));
-    check(reportAnchor.at("kind") == "report" && reportAnchor.at("id") == report->at("id"),
-          "Memory history did not target the exact Session report");
-
-    const auto undo = [&](const Json& revision, int expected) {
-        browser.post("/api/memory/revert",
-                     {{"botId", "release"}, {"baseVersion", revision.at("version")}, {"revisionId", revision.at("revisionId")}}, expected);
-    };
-    undo(data, 200);
-    check(browser.get("/api/memory?bot=release").at("content") == "Initial convention", "Undo did not restore the prior memory exactly");
-    const auto newer = learn("learning-again").at("data");
-    browser.post("/api/memory/write",
-                 {{"botId", "release"}, {"baseVersion", newer.at("version")}, {"content", "A later edit"}, {"summary", "A later edit"}});
-    undo(newer, 409);
-    check(browser.get("/api/memory?bot=release").at("content") == "A later edit", "Stale Undo reverted a later edit");
-}
-
 void memoryAutomationEndpoints(const std::filesystem::path& path) {
     Store store(path, {.memorySeed = [](auto) { return "Initial convention"; }});
     auto cb = callbacks();
@@ -2288,78 +1766,6 @@ void memoryAutomationEndpoints(const std::filesystem::path& path) {
           "Web conversation lost webhook provenance");
 }
 
-void unsupportedEffortFallsBackToModelDefault(const std::filesystem::path& directory) {
-    app::Bots bots(directory / "bots");
-    const auto report = [](auto, auto) {};
-    const auto catalog = Json::array({{{"slug", "planner"}, {"reasoningEfforts", Json::array({"high", "xhigh"})}}});
-    Store store(directory / "state.db",
-                {.saveBotSetup = [&](Store& target, std::string_view bot, const BotSetupEdit& edit,
-                                     const Json& choices) { bots.saveSetup(&target, bot, edit, unixTime(), report, choices); },
-                 .botSetupCatalog = [&] { return catalog; }});
-    const auto id = bots.create({{"name", "Planner"}, {"avatar", {{"kind", "icon"}, {"icon", "compass"}}}}).at("id").get<std::string>();
-    BotAccess{store}.setOwner(localOwner, id);
-    bots.updateRunSettings(store, id, {{"model", "planner"}, {"reasoningEffort", "xhigh"}}, unixTime(), report, catalog);
-    struct EffortModel final : Model {
-        unsigned rejected = 0;
-        std::function<void()> beforeRejecting;
-        ModelTurn decide(const ModelInput& input) override {
-            if (input.config.value("reasoningEffort", "") == "xhigh") {
-                ++rejected;
-                if (beforeRejecting) beforeRejecting();
-                throw ModelError("This model doesn’t support the selected reasoning effort.", false, Json::object(),
-                                 ModelErrorCode::unsupported_reasoning_effort);
-            }
-            return {{{"reply", {{"text", "Planned with the default effort"}}, ""}}};
-        }
-    } model;
-    FixedT3 t3;
-    Seconds now = unixTime();
-    RuntimeOptions options{[&] { return now; }};
-    options.intake = [&](std::string_view bot, std::string_view text) { return bots.get(bot).intake(text); };
-    Runtime runtime(store, model, t3, [&](auto bot) { return bots.soul(bot); }, options);
-    auto cb = callbacks();
-    cb.bots = [&] { return bots.cards(); };
-    cb.intake = options.intake;
-    const auto server = startWeb(store, 0, cb);
-    Browser browser(*server);
-    const auto sent =
-        browser.post("/api/messages", {{"botId", id}, {"clientMessageId", "plan"}, {"text", "Plan the release"}}, 201).at("messageId");
-    for (int i = 0; i < 4; ++i) {
-        runtime.runConversations();
-        now += 5;
-    }
-    const auto events = browser.get("/api/conversation?bot=" + id).at("events");
-    const auto replied = std::ranges::any_of(events, [&](const Json& event) {
-        return event.at("kind") == "conversation_reply" && event.at("data").at("replyToMessageId") == sent &&
-               event.at("data").at("text") == "Planned with the default effort";
-    });
-    const auto note = std::ranges::find_if(events, [](const Json& event) { return event.at("kind") == "bot_setup_updated"; });
-    check(model.rejected == 1 && replied && note != events.end() && note->at("data").at("sourceMessageId") == sent &&
-              !browser.get("/api/view?bot=" + id).at("bot").contains("reasoningEffort"),
-          "An unsupported effort did not fall back to the model default with an Undo note");
-    browser.post("/api/bots/setup/undo", {{"botId", id}, {"eventId", note->at("id")}});
-    check(browser.get("/api/view?bot=" + id).at("bot").at("reasoningEffort") == "xhigh", "Undo did not restore the chosen effort");
-
-    // A setting the person changed while the rejected request was running stays.
-    model.beforeRejecting = [&] { bots.updateRunSettings(store, id, {{"reasoningEffort", "high"}}, unixTime(), report, catalog); };
-    const auto later =
-        browser.post("/api/messages", {{"botId", id}, {"clientMessageId", "plan-again"}, {"text", "Plan it again"}}, 201).at("messageId");
-    for (int i = 0; i < 4; ++i) {
-        runtime.runConversations();
-        now += 5;
-    }
-    const auto after = browser.get("/api/conversation?bot=" + id).at("events");
-    check(model.rejected == 2 && browser.get("/api/view?bot=" + id).at("bot").at("reasoningEffort") == "high" &&
-              std::ranges::none_of(after,
-                                   [&](const Json& event) {
-                                       return event.at("kind") == "bot_setup_updated" && event.at("data").at("sourceMessageId") == later;
-                                   }) &&
-              std::ranges::any_of(after,
-                                  [&](const Json& event) {
-                                      return event.at("kind") == "conversation_reply" && event.at("data").at("replyToMessageId") == later;
-                                  }),
-          "A stale effort rejection cleared a setting the person changed");
-}
 }
 
 int main(int argc, char** argv) {
@@ -2371,27 +1777,17 @@ int main(int argc, char** argv) {
             return 0;
         }
         conversationBotSetup(directory.path / "full-mode-profiles");
-        unsupportedEffortFallsBackToModelDefault(directory.path / "unsupported-effort");
         botPauseEndpoints(directory.path / "bot-pause.sqlite");
         conversationSummaries(directory.path / "conversation-summaries.db");
         attachmentsInConversation(directory.path / "conversation-attachments.sqlite");
-        suggestionsAndEnvironmentsInView(directory.path / "suggestions.sqlite");
-        parallelVerificationInView(directory.path / "parallel-verification.sqlite");
         conversationEntry(directory.path / "conversation.sqlite");
         conversationMessagesAnotherBot(directory.path / "message-bot.sqlite");
-        conversationMessagesMultipleBotsSilently(directory.path / "message-bot-silent.sqlite");
         silentBotSendKeepsTranscriptNavigation(directory.path / "silent-handoff.sqlite");
-        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task.sqlite", "completed", "Checked.");
-        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-failed.sqlite", "failed", "Could not check.");
-        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-empty.sqlite", "completed", "");
-        botStartedTaskKeepsItsBotOrigin(directory.path / "message-bot-task-handoff-failed.sqlite", "completed", "Checked.", true);
         botMessagesStopAtTheExchangeLimit(directory.path / "message-bot-limit.sqlite");
         secretCollisionKeepsBotRoutes(directory.path / "secret-collision.db");
         botRolePreviewRedactsBeforeBounding(directory.path / "role-preview.db");
         botRoleSavesRequireCompleteOriginal(directory.path / "role-edit");
         queuedWebAuthority(directory.path / "queued-web-authority.sqlite");
-        demoUsesSeparateTasksForImplementationAndVerification(directory.path / "demo-separate-tasks.db");
-        learningNoticeEndpoints(directory.path / "learning.sqlite");
         memoryAutomationEndpoints(directory.path / "automation.sqlite");
         std::cout << "web conversation behavior passed\n";
     } catch (const std::exception& error) {

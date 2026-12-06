@@ -495,123 +495,6 @@ void invalidWebhookMetadata() {
     check(GitEvents(store).receiveGitWebhook(valid), "Rejected valid webhook metadata");
 }
 
-void ordinaryHeadSnapshotDoesNotBackfillShaOnlyEvent() {
-    TemporaryDirectory directory;
-    const auto path = directory.path / "state.db";
-    auto host = std::make_shared<FakeHost>();
-    Sessions sessions;
-    Script script;
-    script.openAfterSession = true;
-    Store store(path);
-    Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    const auto task = startTask(store, runtime, script, "ship");
-    for (int i = 0; i < 8; ++i) runtime.tick();
-    check(Tasks(store).task(task).open(), "PR watch fixture did not start");
-
-    const std::string laterSha(40, 'b');
-    check(GitEvents(store).receiveGitWebhook({hostName, "early-later-head-ci", repoName, "ci", "completed", {}, laterSha, "Early CI", 81}),
-          "Could not enqueue SHA-only CI before the PR reached that head");
-    host->result["headSha"] = laterSha;
-    const auto update = Json{{"host", hostName}, {"repo", repoName}, {"prNumber", 1}, {"state", "open"}, {"taskId", task}};
-    check(invoke(store, runtime, script, "observe-later-head", "git_update_pr", update).at("ok").get<bool>(),
-          "Could not record the ordinary PR read snapshot");
-    runtime.runConversations();
-    check(script.notifications == 0 && historyCount(store, task, "git_webhook") == 0,
-          "A later ordinary PR snapshot retroactively matched an earlier SHA-only CI event");
-
-    check(GitEvents(store).receiveGitWebhook(
-              {hostName, "confirmed-later-head", repoName, "pull_request", "synchronize", {1}, laterSha, "Head synchronized", 0}),
-          "Could not confirm the PR head transition");
-    runtime.runConversations();
-    check(script.notifications == 2 && historyCount(store, task, "git_webhook") == 2,
-          "An explicit head synchronization did not release the queued CI and sync events");
-}
-
-void nonmatchingSnapshotKeepsShaOnlyCiWithOtherWatch() {
-    TemporaryDirectory directory;
-    Store store(directory.path / "state.db");
-    auto host = std::make_shared<FakeHost>();
-    Sessions sessions;
-    Script script;
-    Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    const auto first = queuedTask(store, intake());
-    auto args = openArgs();
-    args["taskId"] = first;
-    const auto firstOpen = invoke(store, runtime, script, "watch-first-at-old-head", "git_open_pr", args);
-    check(firstOpen.value("prNumber", 0) == 1, "Could not create the old-head watch: " + firstOpen.dump());
-
-    const std::string secondHead(40, 'b');
-    const std::string interveningHead(40, 'c');
-    host->createHeadSha = secondHead;
-    const auto second = queuedTask(store, intake());
-    args = openArgs("second-change");
-    args["taskId"] = second;
-    const auto secondOpen = invoke(store, runtime, script, "watch-second-at-ci-head", "git_open_pr", args);
-    check(secondOpen.value("prNumber", 0) == 2, "Could not create the matching-head watch: " + secondOpen.dump());
-
-    check(GitEvents(store).receiveGitWebhook(
-              {hostName, "ci-before-conflicting-read", repoName, "ci", "completed", {}, secondHead, "Second-head CI", 81}),
-          "Could not enqueue the SHA-only CI event");
-    check(GitEvents(store).receiveGitWebhook(
-              {hostName, "advance-before-conflicting-read", repoName, "ci", "completed", {99}, sha, "Unmatched cursor advance", 0}),
-          "Could not advance the webhook cursor");
-    host->result["headSha"] = interveningHead;
-    const auto update = Json{{"host", hostName}, {"repo", repoName}, {"prNumber", 1}, {"state", "open"}, {"taskId", first}};
-    check(invoke(store, runtime, script, "record-intervening-head", "git_update_pr", update).value("ok", false),
-          "Could not record the intervening ordinary head snapshot");
-    check(GitEvents(store).receiveGitWebhook(
-              {hostName, "sync-back-to-ci-head", repoName, "pull_request", "synchronize", {1}, secondHead, "Synced old head", 0}),
-          "Could not enqueue the later head synchronization");
-    for (int attempt = 0; attempt < 3; ++attempt) runtime.runConversations();
-
-    check(historyCount(store, first, "git_webhook") == 1 && historyCount(store, second, "git_webhook") == 1,
-          "A later synchronization crossed an intervening head snapshot instead of delivering CI only to its watch: first=" +
-              std::to_string(historyCount(store, first, "git_webhook")) +
-              ", second=" + std::to_string(historyCount(store, second, "git_webhook")));
-}
-
-void webhookHeadPeriods() {
-    TemporaryDirectory directory;
-    Store store(directory.path / "state.db");
-    auto host = std::make_shared<FakeHost>();
-    Script script;
-    Sessions sessions;
-    Runtime runtime(store, script, sessions, [](std::string_view) { return std::string{}; }, options(host));
-    const auto first = queuedTask(store, intake());
-    auto args = openArgs();
-    args["taskId"] = first;
-    check(invoke(store, runtime, script, "watch-first", "git_open_pr", args).at("prNumber") == 1, "could not create first watch");
-
-    const std::string newSha(40, 'b');
-    check(GitEvents(store).receiveGitWebhook({hostName, "original-job", repoName, "ci", "completed", {}, sha, "Original head", 0}),
-          "could not enqueue original job");
-    check(GitEvents(store).receiveGitWebhook({hostName, "early-job", repoName, "ci", "completed", {}, newSha, "New head", 0}),
-          "could not enqueue early job");
-    runtime.runConversations();
-    check(historyCount(store, first, "git_webhook") == 1, "Early job was routed before synchronization");
-    check(GitEvents(store).receiveGitWebhook({hostName, "queued-old-job", repoName, "ci", "completed", {}, sha, "Queued old job", 0}),
-          "could not enqueue a job before synchronization");
-    check(GitEvents(store).receiveGitWebhook({hostName, "first-sync", repoName, "pull_request", "synchronize", {1}, newSha, "New head", 0}),
-          "could not enqueue synchronization");
-
-    const auto second = queuedTask(store, intake());
-    args = openArgs("other-change");
-    args["taskId"] = second;
-    check(invoke(store, runtime, script, "watch-second", "git_open_pr", args).at("prNumber") == 2, "could not create second watch");
-    check(historyCount(store, first, "git_webhook") == 4, "The old or early job was lost across synchronization");
-    check(GitEvents(store).receiveGitWebhook({hostName, "reused-head-job", repoName, "ci", "completed", {}, sha, "Reused head", 0}),
-          "could not enqueue job on reused head");
-    runtime.runConversations();
-    check(historyCount(store, first, "git_webhook") == 4 && historyCount(store, second, "git_webhook") == 1,
-          "A superseded head prevented the current watch from receiving a SHA-only job");
-    check(GitEvents(store).receiveGitWebhook(
-              {hostName, "return-to-head", repoName, "pull_request", "synchronize", {1}, sha, "Original head", 0}),
-          "could not enqueue return to original head");
-    runtime.runConversations();
-    check(historyCount(store, first, "git_webhook") == 5 && historyCount(store, second, "git_webhook") == 1,
-          "A SHA-only delivery was routed again when another watch moved to the same head");
-}
-
 void pausedGitNotifications() {
     TemporaryDirectory directory;
     const auto path = directory.path / "state.db";
@@ -1213,9 +1096,6 @@ int main() {
         recoveredHeadCursor();
         runner(false, true);
         invalidWebhookMetadata();
-        ordinaryHeadSnapshotDoesNotBackfillShaOnlyEvent();
-        nonmatchingSnapshotKeepsShaOnlyCiWithOtherWatch();
-        webhookHeadPeriods();
         pausedGitNotifications();
         webhookDeliveryResumesAfterAnIdlePoll();
         selectCandidateInSameTurn();

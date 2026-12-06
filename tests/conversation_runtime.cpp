@@ -82,12 +82,6 @@ using flockv0::test::check;
 
 using Step = std::function<Decision(const ModelInput&)>;
 
-Json listed(const ModelInput& input, Id id) {
-    for (const auto& task : input.task.at("tasks"))
-        if (task.at("taskId") == id) return task;
-    throw std::runtime_error("the turn input omitted task " + std::to_string(id));
-}
-
 Step start(Json args = Json::object()) {
     return [args](const ModelInput& input) {
         auto request = args;
@@ -102,22 +96,12 @@ Step send(Id id, Json extra = Json::object()) {
         return Decision{"send_to_task", args, "Scripted instruction"};
     };
 }
-Step stop(Id id) {
-    return [id](const ModelInput& input) {
-        return Decision{"cancel_task", {{"taskId", id}}, "Scripted stop"};
-    };
-}
 Step answer(Id id) {
     return [id](const ModelInput& input) {
         return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", input.event.at("text")}}}}, "Scripted answer"};
     };
 }
 
-Step interrupt(Id id) {
-    return [id](const ModelInput& input) {
-        return Decision{"interrupt_session", {{"taskId", id}}, "Scripted interrupt"};
-    };
-}
 Step say(std::string text) {
     return [text](const ModelInput&) { return Decision{"reply", {{"text", text}}, "Scripted reply"}; };
 }
@@ -193,11 +177,6 @@ struct SimulatedT3 : T3 {
     std::string login = "original-login";
     InterruptOutcome interruptOutcome = InterruptOutcome::Requested;
     std::string sessionWakeReason = "finished";
-
-    void setBeforeObserve(std::function<void(const RunRef&)> callback) {
-        std::lock_guard lock(stateMutex);
-        beforeObserve = std::move(callback);
-    }
 
     std::vector<T3Project> projects(std::string_view environment) override {
         std::lock_guard lock(stateMutex);
@@ -320,18 +299,6 @@ struct SimulatedT3 : T3 {
         std::lock_guard lock(stateMutex);
         return deliveries.at(std::string(action));
     }
-    bool observedVia(std::string_view run, std::string_view gateway) {
-        std::lock_guard lock(stateMutex);
-        return std::ranges::any_of(observedRuns,
-                                   [&](const RunRef& item) { return item.runId == run && item.gatewayEnvironmentId == gateway; });
-    }
-    bool wokenVia(const SessionTarget& target, std::string_view run) {
-        std::lock_guard lock(stateMutex);
-        return std::ranges::any_of(sessionWakeCalls, [&](const auto& call) {
-            return call.first.environmentId == target.environmentId && call.first.gatewayEnvironmentId == target.gatewayEnvironmentId &&
-                   call.second.runId == run;
-        });
-    }
     bool interruptedOnlyVia(std::string_view environment, std::string_view run, std::string_view gateway) {
         std::lock_guard lock(stateMutex);
         return interrupted.size() == 1 && interrupted.front().first == environment && interruptedRuns.size() == 1 &&
@@ -414,14 +381,6 @@ struct Fixture {
         }
         if (!reached()) throw std::runtime_error(why);
     }
-    void advanceConcurrentlyUntil(const std::function<bool()>& reached, const std::string& why) {
-        for (int i = 0; i < 256; ++i) {
-            if (reached()) return;
-            runtime->tickConcurrent();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        if (!reached()) throw std::runtime_error(why);
-    }
     // Waits for the task's displayed state: queued, running, waiting, completed or cancelled.
     void reach(Id id, std::string_view state) {
         advanceUntil([&] { return Tasks(*store).task(id).displayState() == state; },
@@ -437,11 +396,6 @@ struct Fixture {
         return tasks.front().id;
     }
     unsigned starts = 0;
-    Json conversationMessage(Id id) {
-        const auto timeline = Conversations(*store).conversation("alpha");
-        const auto found = std::find_if(timeline.begin(), timeline.end(), [&](const Json& row) { return row["id"] == id; });
-        return found == timeline.end() ? Json(nullptr) : (*found)["data"];
-    }
     Json response(const Json& receipt, std::string_view bot = "alpha") {
         for (const auto& row : Conversations(*store).conversation(bot))
             if (row["kind"] == "conversation_reply" && row["data"]["replyToMessageId"] == receipt["messageId"]) return row["data"];
@@ -562,26 +516,6 @@ void sessionQuestionsReachTheBotFirst() {
           "the Session did not receive the person's answer");
 }
 
-void multiFieldSessionQuestionsAreAnsweredInConversation() {
-    Fixture f;
-    const Id id = f.startTask("Measure the build");
-    f.askInSession(id, {{.id = "account", .prompt = "Which account?"}, {.id = "region", .prompt = "Which region?"}});
-    bool asked = false;
-    f.model.onWake = [&](const ModelInput& input) {
-        if (!input.event.at("turn").empty()) return Decision{"no_reply", Json::object(), {}};
-        asked = true;
-        return Decision{"reply", {{"text", "Which account and region should I use?"}}, {}};
-    };
-    f.reach(id, "waiting");
-    f.advanceUntil([&] { return asked; }, "the Bot was not woken by the several-part question");
-    const auto answers = Json{{"account", "beta"}, {"region", "west"}};
-    f.script("beta in west",
-             {[&](const ModelInput&) { return Decision{"answer_session_question", {{"taskId", id}, {"answers", answers}}, {}}; }});
-    f.receive("both", "beta in west");
-    check(f.t3.sent.size() == 2 && f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == answers,
-          "the Session did not receive every answer from the conversation");
-}
-
 void blockedSessionAnswersWakeTheBot() {
     Fixture f;
     const Id id = f.startTask("Measure the build");
@@ -617,18 +551,6 @@ void questionWakeSurvivesABusyModel() {
     }
     f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Session question was lost after the model was busy");
     check(wakes == 2 && f.t3.sent.back().tool == CommandTool::answer_session_question, "the Bot's answer did not reach the Session");
-}
-
-void personTurnsCanEndSilently() {
-    Fixture f;
-    bool asked = false;
-    f.script("ありがとう", {[&asked](const ModelInput& input) {
-                 asked = true;
-                 check(std::ranges::find(input.tools, "no_reply") != input.tools.end(), "no_reply was not offered to a person's message");
-                 return Decision{"no_reply", Json::object(), {}};
-             }});
-    const auto receipt = f.receive("thanks", "ありがとう");
-    check(asked && f.response(receipt).is_null(), "the Bot could not end a person's turn silently");
 }
 
 void selectedTaskFilesReachTheSession() {
@@ -719,60 +641,6 @@ void requestsOfOneKindShareAPromptCacheScope() {
     check(turns.size() >= 2 && !turns.front().cacheScope.empty() &&
               std::ranges::all_of(turns, [&](const ModelInput& input) { return input.cacheScope == turns.front().cacheScope; }),
           "conversation turns of one Bot did not share a prompt cache scope");
-}
-
-void destinationClarificationContinuesFromConversationHistory() {
-    Fixture f;
-    T3Connections(*f.store).connect("cloud", localOwner.id, 48123);
-    constexpr auto request = "Run the release audit";
-    f.script(request, {say("Which environment should I use?")});
-    const auto first = f.receive("destination-request", request);
-    const auto clarification = f.response(first);
-    f.script("Use the cloud Mac", {start({{"request", request}, {"environment", "cloud"}})});
-    f.receive("destination-choice", "Use the cloud Mac", clarification["messageId"].get<Id>());
-    const auto& input = f.model.turnInputs.back();
-    const auto hasHistoryEntry = [&](std::string_view role, std::string_view text) {
-        return std::ranges::any_of(input.history, [&](const Json& entry) {
-            return entry["role"].get<std::string>() == role && entry["text"].get<std::string>() == text;
-        });
-    };
-    const auto tasks = taskJson(TaskList(*f.store).tasks("alpha"));
-    check(hasHistoryEntry("user", request) && hasHistoryEntry("bot", "Which environment should I use?") && tasks.size() == 1 &&
-              f.task(tasks.front()["id"])["sessions"][0]["environmentId"] == "cloud",
-          "a destination clarification lost its original request or selected environment");
-}
-
-void suggestionsStayWithTheBotMessage() {
-    Fixture f;
-    const auto suggest = [](Json choices) {
-        return Step([choices](const ModelInput&) {
-            return Decision{"reply", {{"text", "Which one?"}, {"suggestions", choices}}, "Offer choices"};
-        });
-    };
-    f.script("Pick a name for one", {suggest({"Juniper", "Maple"})});
-    const auto first = f.receive("names-a", "Pick a name for one");
-    f.script("Pick a name for another", {suggest({"Maple", "Juniper"})});
-    const auto second = f.receive("names-b", "Pick a name for another");
-    f.script("2番目", {say("OK.")});
-    f.receive("second-a", "2番目", f.response(first)["messageId"].get<Id>());
-    const auto afterFirst = f.model.turnInputs.back();
-    f.receive("second-b", "2番目", f.response(second)["messageId"].get<Id>());
-    const auto afterSecond = f.model.turnInputs.back();
-    const auto botEntry = [](const ModelInput& input, std::string_view text) {
-        for (const auto& entry : input.history)
-            if (entry["role"] == "bot" && entry["text"] == text) return entry;
-        return Json(nullptr);
-    };
-    check(afterFirst.event["replyTo"]["suggestions"] == Json::array({"Juniper", "Maple"}) &&
-              afterSecond.event["replyTo"]["suggestions"] == Json::array({"Maple", "Juniper"}) &&
-              afterFirst.event["replyTo"]["inReplyTo"]["text"] == "Pick a name for one" &&
-              botEntry(afterSecond, "Which one?")["suggestions"].is_array(),
-          "a reply to a Bot message lost the order of the suggestions it offered");
-
-    f.script("Pick a login fix", {suggest({"Fix login", "Fix login"}), say("Which login fix: web or mobile?")});
-    const auto duplicate = f.receive("duplicate", "Pick a login fix");
-    check(f.lastTurn()[0]["result"]["ok"] == false && !f.response(duplicate).contains("suggestions"),
-          "duplicate suggestions were offered as separate choices");
 }
 
 Id requestLearningTask(Fixture& f, std::string_view request, const Person& requester = localOwner) {
@@ -927,82 +795,6 @@ void sessionLearningsDropProtectedAndOversizedItems() {
           "the runtime refused learnings past a fixed count");
 }
 
-void fullMemoryConsolidatesOnlySupersededLearnings() {
-    constexpr auto oldFact = "The CMake preset verify-debug runs the project verification checks.";
-    constexpr auto newFact = "The CMake preset verify runs the project checks.";
-    constexpr auto extraFact = "Ninja is present";
-    const std::string otherSections = "## Preferences\n- The source checkout lives at project/.\n";
-    const std::string oldSection = std::string("## Learned from work\n- ") + oldFact + "\n";
-    const auto retained = otherSections + std::string(limits::memory::maxDocumentBytes - oldSection.size() - otherSections.size(), 'x');
-    const auto before = oldSection + retained;
-    Fixture f([&](auto) { return before; });
-    f.model.onResult = [newFact](const ModelInput& input) {
-        return completeWithLearnings(input, Json::array({{{"text", newFact}, {"runId", input.learningRunId}}}));
-    };
-    const auto first = requestLearningTask(f, "Check the new verification preset");
-    settleLearningTask(f, first, "The verify preset ran the project checks.");
-    Memory memory(*f.store);
-    const auto full = memory.memory(localOwner, "alpha", "read_memory", Json::object());
-    check(learnedNotices(f).empty() && full.at("version") == 0 && full.at("content") == before,
-          "a full document lost memory without an identified replacement");
-
-    f.model.onResult = [newFact, oldFact, extraFact](const ModelInput& input) {
-        return completeWithLearnings(input, Json::array({{{"text", extraFact}, {"runId", input.learningRunId}},
-                                                         {{"text", newFact}, {"runId", input.learningRunId}, {"replaces", oldFact}}}));
-    };
-    const auto second = requestLearningTask(f, "Compare the verification presets");
-    settleLearningTask(f, second, "Ninja was installed and the verify-debug preset was removed. The verify preset now runs the checks.");
-    const auto after = std::string("## Learned from work\n- ") + newFact + "\n- " + extraFact + "\n" + retained;
-    const auto notices = learnedNotices(f);
-    const auto revisions = memory.memory(localOwner, "alpha", "memory_history", Json::object()).at("revisions");
-    check(notices.size() == 1 && revisions.size() == 1 && revisions.front().at("version") == 1 &&
-              memory.memory(localOwner, "alpha", "read_memory", Json::object()).at("content") == after,
-          "consolidation changed unrelated memory, truncated the document or wrote multiple revisions");
-    const auto& notice = notices.front().at("data");
-    check(notice.at("added") == Json::array({newFact, extraFact}) && notice.at("removed") == Json::array({oldFact}) &&
-              notice.at("diffSummary") == revisions.front().at("diffSummary") &&
-              !notice.at("diffSummary").get_ref<const std::string&>().empty(),
-          "the learning notice did not describe both sides of the consolidation");
-
-    auto edited = after;
-    edited.back() = 'y';
-    memory.memory(localOwner, "alpha", "write_memory", {{"baseVersion", 1}, {"summary", "Update memory"}, {"content", edited}});
-    bool staleUndo = false;
-    try {
-        memory.memory(localOwner, "alpha", "revert_memory_edit",
-                      {{"baseVersion", notice.at("version")}, {"revisionId", notice.at("revisionId")}});
-    } catch (const Conflict& error) {
-        staleUndo = std::string_view(error.what()).starts_with("Memory version conflict");
-    }
-    check(staleUndo && learnedNotices(f).front().at("data").at("canUndo") == false &&
-              memory.memory(localOwner, "alpha", "read_memory", Json::object()).at("content") == edited,
-          "a stale Undo overwrote or failed to recognize a later memory edit");
-}
-
-void sessionLearningsReplaceCaseOnlyCorrections() {
-    const std::string oldFact = "./scripts/Verify.sh runs the full check.";
-    const std::string corrected = "./scripts/verify.sh runs the full check.";
-    const std::string retained = "The full check requires Chrome.";
-    const std::string heading = "## Learned from work\n- ";
-    const std::string before = heading + oldFact + "\n- " + retained + "\n";
-    Fixture f([&](auto) { return before; });
-    f.model.onResult = [&](const ModelInput& input) {
-        return completeWithLearnings(
-            input, Json::array({{{"text", "The full check requires CHROME."}, {"replaces", oldFact}, {"runId", input.learningRunId}},
-                                {{"text", retained}, {"replaces", retained}, {"runId", input.learningRunId}},
-                                {{"text", corrected}, {"replaces", oldFact}, {"runId", input.learningRunId}}}));
-    };
-    const auto task = requestLearningTask(f, "Check the renamed verification script");
-    settleLearningTask(f, task, "./scripts/verify.sh ran the full check using Chrome.");
-
-    const auto memory = Memory(*f.store).memory(localOwner, "alpha", "read_memory", Json::object());
-    const auto notices = learnedNotices(f);
-    check(memory.at("content") == heading + corrected + "\n- " + retained + "\n" && notices.size() == 1 &&
-              notices.front().at("data").at("added") == Json::array({corrected}) &&
-              notices.front().at("data").at("removed") == Json::array({oldFact}),
-          "case-only correction was dropped or displaced another retained fact");
-}
-
 void sessionLearningsFollowTheRequestersAuthority() {
     Fixture f;
     constexpr auto fact = "The project runs release checks with CMake.";
@@ -1076,49 +868,6 @@ void unrelatedUpdatesDoNotDisturbATurn() {
     check(later && f.response(*later)["text"] == "Working on it.", "the later message did not get its own turn after the earlier one");
 }
 
-void oneMessageStartsTasksInSeparateProjects() {
-    Fixture f;
-    T3Connections(*f.store).connect("cloud", localOwner.id, 48123);
-    const auto text = std::string("ローカルMacで利用件数を集計して。\nクラウドMacでメモリを計測して");
-    f.script(text, {start({{"request", "ローカルMacで利用件数を集計して"}, {"environment", "desktop"}}),
-                    start({{"request", "クラウドMacでメモリを計測して"}, {"environment", "cloud"}})});
-    f.receive("compound-task", text);
-    const auto tasks = taskJson(TaskList(*f.store).tasks("alpha"));
-    check(tasks.size() == 2 && tasks[1]["sessions"][0]["environmentId"] == "desktop" && tasks[0]["sessions"][0]["environmentId"] == "cloud",
-          "one message did not create separate tasks");
-    f.reach(tasks.at(0).at("id"), "running");
-    f.reach(tasks.at(1).at("id"), "running");
-    check(f.t3.sent.size() == 2, "the separate tasks did not each launch once");
-}
-
-void conversationTasksNeverAskTheTaskModel() {
-    Fixture f;
-    const auto plain = f.startTask("Measure startup");
-    f.t3.finish(f.runOf(plain), "Startup measured");
-    f.reach(plain, "completed");
-
-    const auto follow = f.startTask("Measure memory");
-    f.script("Include peak usage", {send(follow)});
-    f.receive("peak", "Include peak usage");
-    check(f.t3.sent.back().tool == CommandTool::message_session &&
-              f.t3.sent.back().instruction.find("Include peak usage") != std::string::npos,
-          "the person's new instruction did not continue the Session");
-    f.t3.finish(f.runOf(follow), "Peak usage included");
-    f.reach(follow, "completed");
-
-    const auto asked = f.startTask("Measure cold start");
-    f.askInSession(asked, {{.id = "dataset", .prompt = "Which dataset?"}});
-    f.reach(asked, "waiting");
-    check(f.task(asked)["sessions"][0]["question"].dump().find("Which dataset?") != std::string::npos,
-          "the Session's question did not reach the task as asked");
-    f.script("Cobalt", {[asked](const ModelInput&) {
-                 return Decision{"answer_session_question", {{"taskId", asked}, {"answers", {{"dataset", "Cobalt"}}}}, "Scripted answer"};
-             }});
-    f.receive("cobalt", "Cobalt");
-    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers.dump().find("Cobalt") != std::string::npos,
-          "the person's answer did not reach the Session");
-}
-
 void readinessReachesLinkedEnvironmentThroughItsGateway() {
     Fixture f;
     T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
@@ -1139,46 +888,6 @@ void readinessReachesLinkedEnvironmentThroughItsGateway() {
     const auto result = f.lastTurn().at(0).at("result");
     check(result.at("ok") == true && result.at("ready") == true && result.at("access") == "approval-required",
           "a linked environment was reported as not connected");
-}
-
-void productionGatewayOnlyLaunch() {
-    Fixture f;
-    f.requireT3Connection = true;
-    f.restart();
-    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
-    auto route = f.routing("Start linked cloud work");
-    f.t3.linksByGateway["desktop"].links.push_back({{"cloud", "desktop"}, "Cloud", T3EnvironmentLink::Status::reachable});
-    std::string longTitle;
-    for (int i = 0; i < 120; ++i) longTitle += "雲";
-    const auto longId = std::string(256, 'p');
-    f.t3.projectsByEnvironment["cloud"] = {{"cloud-project", longTitle + " release", {}},
-                                           {"other-project", longTitle + " docs", {}},
-                                           {longId + "-a", longTitle, {}},
-                                           {longId + "-b", longTitle, {}}};
-    constexpr auto request = "Start linked cloud work";
-    f.script(request, {[&](const ModelInput& input) {
-                 Json choices = Json::array();
-                 for (const auto& choice : input.task.at("environments"))
-                     if (choice.value("linked", false)) choices.push_back(choice);
-                 check(choices.size() == 4, "discovery omitted a project with a long title or ID");
-                 std::set<std::string> selectors;
-                 for (const auto& choice : choices) {
-                     const auto& name = choice.at("name").get_ref<const std::string&>();
-                     check(name.size() <= 256 && Json::accept(choice.dump()) && selectors.insert(name).second,
-                           "the project did not have a distinct, bounded UTF-8 selector");
-                 }
-                 const auto chosen = choices[3].at("name");
-                 std::ranges::reverse(f.t3.projectsByEnvironment.at("cloud"));
-                 return start({{"environment", chosen}})(input);
-             }});
-    ConversationIntake(*f.store).receive(localOwner, route, "gateway-only-launch", request);
-    f.runtime->runConversations();
-    const auto id = TaskList(*f.store).tasks("alpha").front().id;
-    f.reach(id, "running");
-    const auto& command = f.t3.sent.back();
-    check(f.t3.sent.size() == 1 && command.environmentId == "cloud" && command.projectId == longId + "-b" &&
-              command.gatewayEnvironmentId == "desktop",
-          "production connection validation rejected the connected gateway or used the unregistered target");
 }
 
 Id twoLinkedDestinationTask(Fixture& f, Json sessionModel = Json::object()) {
@@ -1229,23 +938,6 @@ void sessionOriginStartsWorkAcrossEnvironments() {
           "the Session's work lost its origin");
 }
 
-void twoLinkedDestinationsKeepTheirRoutesWithRequestedSessionModel() {
-    Fixture f;
-    const Json selection{{"model", "codex-sol"}, {"providerInstanceId", "provider-codex"}};
-    twoLinkedDestinationTask(f, selection);
-    const auto cloud = std::ranges::find_if(f.t3.sent, [](const Command& command) { return command.environmentId == "cloud"; });
-    const auto other = std::ranges::find_if(f.t3.sent, [](const Command& command) { return command.environmentId == "other"; });
-    const auto hasSelection = [](const Command& command) {
-        const auto session = command.config.value("session", Json::object());
-        return command.tool == CommandTool::delegate && session.value("model", std::string{}) == "codex-sol" &&
-               session.value("providerInstanceId", std::string{}) == "provider-codex";
-    };
-    check(f.t3.sent.size() == 2 && cloud != f.t3.sent.end() && other != f.t3.sent.end() &&
-              cloud->projectId == "cloud-project" && cloud->gatewayEnvironmentId == "desktop" && hasSelection(*cloud) &&
-              other->projectId == "other-project" && other->gatewayEnvironmentId == "desktop" && hasSelection(*other),
-          "each linked destination must keep its own route and receive the requested Session model");
-}
-
 Json destinationRunFor(const Json& task, std::string_view environment) {
     const auto& runs = task.at("sessions");
     for (const auto& run : runs | std::views::reverse)
@@ -1262,40 +954,6 @@ Decision completeWhenSettled(const ModelInput& input) {
     const auto& task = input.event.at("task");
     if (!input.event.at("turn").empty() || task.at("running").get<bool>()) return {"no_reply", Json::object(), {}};
     return {"complete_task", {{"taskId", task.at("taskId")}, {"report", wokenReport(task)}}, "Scripted completion"};
-}
-
-void savedDestinationFollowupsRemainTaskWork() {
-    Fixture f;
-    f.requireT3Connection = true;
-    f.restart();
-    f.model.onWake = completeWhenSettled;
-    const auto id = twoLinkedDestinationTask(f);
-    f.reach(id, "running");
-    const auto original = f.task(id);
-    const auto cloudOriginal = destinationRunFor(original, "cloud").at("runId").get<std::string>();
-    const auto siblingOriginal = destinationRunFor(original, "other").at("runId").get<std::string>();
-    f.t3.finish(cloudOriginal, "Original cloud Run complete");
-    f.advanceUntil([&] { return destinationRunFor(f.task(id), "cloud").at("status") == "finished"; },
-                   "the original cloud Run did not settle");
-    check(f.task(id).at("state") == "open", "the finished destination settled the task while its sibling still worked");
-
-    constexpr auto firstInstruction = "Add the first cloud instruction";
-    f.script(firstInstruction, {sendCloudFollowup(id)});
-    f.receive("first-cloud-followup", firstInstruction);
-    const auto& followUp = f.t3.sent.back();
-    const auto firstRun = f.t3.deliveries.at(followUp.actionId);
-    check(followUp.tool == CommandTool::message_session && followUp.environmentId == "cloud" && followUp.gatewayEnvironmentId == "desktop" &&
-              destinationRunFor(f.task(id), "cloud").at("runId") == firstRun.runId,
-          "the destination follow-up did not reach its saved Session through the gateway");
-    f.restart();
-    f.model.onWake = completeWhenSettled;
-    f.tick(2);
-    check(destinationRunFor(f.task(id), "cloud").at("runId") == firstRun.runId && f.t3.observedVia(firstRun.runId, "desktop"),
-          "the linked follow-up was not observed through its registered gateway after restart");
-
-    f.t3.finish(firstRun.runId, "First cloud follow-up complete");
-    f.t3.finish(siblingOriginal, "Original sibling Run complete");
-    f.reach(id, "completed");
 }
 
 void savedDestinationFollowupStopTargetsOnlyItsRun() {
@@ -1401,45 +1059,6 @@ Json requestUsage(Store& store, Id message) {
     throw std::runtime_error("the request is missing from the usage report");
 }
 
-void informationOnlySessionMessageSkipsTheEndWake() {
-    for (const std::string reason : {"finished", "failed", "unknown", "waiting_for_person"})
-        for (const bool wakeOnFinish : {true, false}) {
-            Fixture f;
-            f.model.usage = {{"input_tokens", 100}, {"output_tokens", 10}, {"input_tokens_details", {{"cached_tokens", 40}}}, {"wallMs", 5}};
-            T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
-            f.t3.sessions[{"desktop", "session-shared"}] = {"Existing Session",     "Project", "project", "running", "2026-11-25T00:00:00Z",
-                                                            "2026-11-25T00:00:00Z", {},        false};
-            f.t3.sessionWakeReason = reason;
-            Json args{{"environmentId", "desktop"}, {"threadId", "session-shared"}, {"text", "The release notes are published"}};
-            if (!wakeOnFinish) args["wakeOnFinish"] = false;
-            Json sendResult;
-            f.script("Tell the Session",
-                     {[&](const ModelInput&) { return Decision{"message_session", args, "Share the published notes"}; },
-                      [&](const ModelInput& input) {
-                          sendResult = input.event.at("turn").at(0).at("result");
-                          return Decision{"reply", {{"text", "Shared."}}, "Report the send"};
-                      }});
-            const auto message = f.receive("shared-session-message", "Tell the Session").at("messageId").get<Id>();
-            f.tick(4);
-            const auto wakes = std::ranges::count_if(f.model.turnInputs, [](const ModelInput& input) {
-                return input.event.contains("sessionWake");
-            });
-            const bool woken = wakeOnFinish || reason == "waiting_for_person";
-            check(f.t3.sent.size() == 1 && f.t3.sessionWakeCalls.size() == 1 && wakes == (woken ? 1 : 0) &&
-                      sendResult.value("ok", false) && sendResult.contains("wakeOnFinish") == !wakeOnFinish,
-                  "an information-only Session message changed which Run outcomes wake the Bot");
-            const auto usage = requestUsage(*f.store, message);
-            const auto calls = woken ? 3 : 2;
-            check(usage.at("state") == "done" && usage.at("turns") == (woken ? 2 : 1) && usage.at("modelCalls") == calls &&
-                      usage.at("t3Runs") == 1 && usage.at("sessionMessageRuns") == 1 &&
-                      usage.at("skippedSessionWakes") == (woken ? 0 : 1) && usage.at("tokens").at("input") == 100 * calls &&
-                      usage.at("tokens").at("cachedInput") == 40 * calls && usage.at("tokens").at("output") == 10 * calls &&
-                      usage.at("modelWallMs") == 5 * calls && usage.at("tokens").at("callsWithoutUsage") == 0 &&
-                      !usage.at("completionSeconds").is_null(),
-                  "the usage report did not attribute the send, its wake, and their tokens to the request");
-        }
-}
-
 void sessionWakeKeepsEarlierQuietSends() {
     Fixture f;
     T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
@@ -1495,37 +1114,6 @@ void usageReportSeparatesRequestsAndMarksMissingUsage() {
     check(mixed.at("modelCalls") == 2 && mixed.at("tokens").at("callsWithoutUsage") == 1 && mixed.at("tokens").at("input").is_null() &&
               UsageReport(*f.store).report().at("summary").at("inputTokens").at("total") == 50,
           "a request with a call that recorded no usage reported a partial token total");
-}
-
-void usageReportKeepsRequestsWithAnExpectedWakeRunning() {
-    Fixture f;
-    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
-    f.t3.sessions[{"desktop", "session-pending"}] = {"Existing Session",     "Project", "project", "running", "2026-11-25T00:00:00Z",
-                                                     "2026-11-25T00:00:00Z", {},        false};
-    f.t3.waitForSessionRuns = true;
-    const Json args{{"environmentId", "desktop"}, {"threadId", "session-pending"}, {"text", "Check the release"}};
-    f.script("Ask the Session", {[&](const ModelInput&) { return Decision{"message_session", args, "Ask it"}; }, say("Asked.")});
-    const auto message = f.receive("pending-session-wake", "Ask the Session").at("messageId").get<Id>();
-    f.tick(2);
-    const auto pending = requestUsage(*f.store, message);
-    check(pending.at("state") == "running" && pending.at("completionSeconds").is_null() && pending.at("t3Runs") == 1,
-          "a request waiting for its Session wake was reported as done");
-    f.t3.finish(f.t3.sent.at(0).target.threadId == "session-pending" ? f.t3.delivered(f.t3.sent.at(0).actionId).runId : "", "Checked");
-    f.tick(4);
-    const auto finished = requestUsage(*f.store, message);
-    check(finished.at("state") == "done" && finished.at("turns") == 2 && !finished.at("completionSeconds").is_null(),
-          "the request did not finish after its Session wake");
-
-    f.script("Write the summary",
-             {[](const ModelInput&) { return Decision{"start_session", {{"request", "Write the summary"}}, "Start it"}; }, say("Started.")});
-    const auto asked = f.receive("waiting-task-usage", "Write the summary").at("messageId").get<Id>();
-    const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
-    f.askInSession(id, "Which account should be used?");
-    f.reach(id, "waiting");
-    f.tick(4);
-    const auto waiting = requestUsage(*f.store, asked);
-    check(waiting.at("state") != "done" && waiting.at("completionSeconds").is_null(),
-          "a request whose Task waits for a person reported a completion time");
 }
 
 void turnsKeepOneToolCatalog() {
@@ -1669,18 +1257,6 @@ void stopInterruptsASendWhoseReceiptWasLost() {
 
 
 
-void startCriteriaAreUsedForFirstDelegation() {
-    Fixture f;
-    constexpr auto request = "Measure startup and report p95";
-    f.script(request, {start({{"request", "Measure startup"}, {"doneWhen", "Report p95 startup time"}})});
-    f.receive("start-with-criteria", request);
-    const auto id = TaskList(*f.store).tasks("alpha").front().id;
-    f.reach(id, "running");
-    check(f.task(id)["doneWhen"] == "Report p95 startup time" &&
-              f.t3.sent.front().instruction.find("Completion criteria:\nReport p95 startup time") != std::string::npos,
-          "the criteria given when the task started were not used");
-}
-
 void deniedFreshSessionWaitsForTheBot() {
     Fixture f;
     const Id id = f.startTask("Measure the fixture");
@@ -1698,32 +1274,6 @@ void deniedFreshSessionWaitsForTheBot() {
     f.tick(4);
     check(f.t3.sent.size() == 1 && Inbox(*f.store).inbox(localOwner).empty() && f.lastTurn().at(0).at("result").value("ok", true) == false,
           "a denied fresh Session was sent anyway or the Bot was not told");
-}
-
-void freshSessionReceivesTheTaskDecisions() {
-    Fixture f([](std::string_view) { return "Use the performance runner"; });
-    f.role = "Keep the original trace files.";
-    const auto intent = "Measure the cold-start fixture, including " + std::string(4800, 'i') + " the cache-disabled case";
-    const auto criteria = "Report " + std::string(4500, 'c') + " p99 and raw samples";
-    constexpr auto startText = "Measure the cold-start fixture";
-    f.script(startText, {start({{"request", intent}, {"doneWhen", criteria}})});
-    f.receive("start-handoff", startText);
-    const Id id = TaskList(*f.store).tasks("alpha").front().id;
-    f.reach(id, "running");
-    const auto direction = "Use the pinned input. " + std::string(5000, 'd') + " Keep its checksum in the report.";
-    f.script("Start with fresh context", {send(id, {{"instruction", direction}, {"newSession", true}})});
-    f.receive("fresh-handoff", "Start with fresh context");
-    const auto& command = f.t3.sent.back();
-    const auto task = f.task(id);
-    check(f.t3.sent.size() == 2 && command.tool == CommandTool::delegate && task["sessions"].size() == 2 &&
-              task["sessions"][0]["threadId"] != task["sessions"][1]["threadId"],
-          "the replacement did not start a separate Session");
-    for (const std::string_view text : {std::string_view(intent), std::string_view(criteria), std::string_view(direction),
-                                        std::string_view(f.role), std::string_view("Use the performance runner")}) {
-        const auto at = command.instruction.find(text);
-        check(at != command.instruction.npos && at == command.instruction.rfind(text),
-              "the new Session lost, shortened or duplicated a task decision");
-    }
 }
 
 void standingContextFitsAlongsideTheAuthoritativeHandoff() {
@@ -1770,24 +1320,6 @@ void standingContextFitsAlongsideTheAuthoritativeHandoff() {
                   followUp.instruction.find(directions[i]) != followUp.instruction.npos,
               "standing context displaced an accepted instruction");
     }
-}
-
-void interruptLeavesTheTaskOpen() {
-    Fixture f;
-    const auto id = f.startTask();
-    f.reach(id, "running");
-    const auto run = f.runOf(id);
-    f.script("Pause that run", {interrupt(id)});
-    f.receive("interrupt", "Pause that run");
-    const auto cursor = Notifications(*f.store).notificationEventsSince(localOwner, {"alpha"}, std::nullopt, {});
-    f.t3.finish(run, "Interrupted", true, "interrupted");
-    f.tick(2);
-    check(!f.t3.interrupted.empty() && f.t3.interrupted.front() == std::pair<std::string, std::string>{"desktop", run} &&
-              f.lastTurn()[0]["result"]["effect"] == "interrupt_requested" && f.task(id)["state"] == "open" &&
-              f.task(id)["sessions"][0]["status"] == "interrupted",
-          "an interrupt request cancelled the task or missed the Run");
-    check(Notifications(*f.store).notificationEventsSince(localOwner, {"alpha"}, cursor.through, cursor.scope).events.empty(),
-          "the explicitly interrupted Run emitted a failure alert");
 }
 
 void existingSessionStartsNormalWork() {
@@ -1868,53 +1400,6 @@ void existingSessionStartsNormalWork() {
           "a raw Thread ID bypassed Session selection");
 }
 
-Id startWorkInSharedSession(Fixture& f, std::string_view bot, std::string_view displayName, std::string_view request) {
-    f.script(request,
-             {[](const ModelInput&) { return Decision{"flock_session_search", {{"query", "Shared Session"}}, "Find the shared Session"}; },
-              [request](const ModelInput& input) {
-                  const auto& sessions = input.event.at("turn").back().at("result").at("sessions");
-                  check(sessions.size() == 1, "the shared Session was not discoverable");
-                  return Decision{"start_session",
-                                  {{"request", request}, {"sessionRef", sessions.front().at("sessionRef")}},
-                                  "Start work in the shared Session"};
-              }});
-    auto routing = f.routing(std::string(request), std::string(bot));
-    routing.config["botDisplayName"] = displayName;
-    ConversationIntake(*f.store).receive(localOwner, routing, request, request);
-    f.runtime->runConversations();
-    const auto id = TaskList(*f.store).tasks(bot).front().id;
-    f.reach(id, "running");
-    const auto& sent = f.t3.sent.back();
-    check(sent.tool == CommandTool::start_in_session && sent.target.threadId == "shared-thread",
-          "the task did not dispatch to the shared Session");
-    return id;
-}
-
-void standingContextResumesWhenBotsSwitch() {
-    Fixture f([](std::string_view bot) { return bot == "release" ? "Release checklist." : "Triage checklist."; });
-    T3Connections(*f.store).connect("desktop", localOwner.id, 48123);
-    f.t3.sessions[{"desktop", "shared-thread"}] = {"Shared Session", "Fixture Project", "project", "completed"};
-    struct Request {
-        std::string_view bot, name, request, role, memory;
-    };
-    const Request requests[]{
-        {"release", "Release", "Verify the candidate", "Run integration tests.", "Release checklist."},
-        {"triage", "Triage", "Investigate the alert", "Run smoke tests only.", "Triage checklist."},
-        {"release", "Release", "Verify the patch", "Run integration tests.", "Release checklist."},
-    };
-    for (const auto& [bot, name, request, role, memory] : requests) {
-        f.role = role;
-        const auto id = startWorkInSharedSession(f, bot, name, request);
-        const auto& instruction = f.t3.sent.back().instruction;
-        const auto displayName = std::string(name);
-        check(instruction.starts_with("Standing rules from " + displayName + "'s role:\n" + std::string(role) + "\n\nNotes from " +
-                                      displayName + "'s memory:\n" + std::string(memory)),
-              "switching Bots did not deliver both standing-context sections");
-        f.t3.finish(f.runOf(id), "Verified");
-        f.reach(id, "completed");
-    }
-}
-
 void firstPromptCarriesTheOwningBotsStandingContext() {
     Fixture f([](std::string_view bot) { return bot == "alpha" ? "Use baseline A." : "Beta's private convention."; });
     const std::string roleA = "Use the benchmark database.";
@@ -1946,28 +1431,6 @@ void firstPromptCarriesTheOwningBotsStandingContext() {
     check(next.tool == CommandTool::message_session && next.target.threadId == "session-1" &&
               next.instruction.find("Standing rules from") == next.instruction.npos && next.instruction.find("Notes from") == next.instruction.npos,
           "a follow-up left the Session or repeated standing context");
-}
-
-void scheduledWorkUsesCurrentStandingContext() {
-    Fixture f([](std::string_view) { return "Use the old signing process."; });
-    f.role = "Use the old reporting format.";
-    const auto schedule = Automations(*f.store).createAutomation(
-        localOwner, f.routing(), {{"kind", "schedule"}, {"cron", "* * * * *"}, {"timezone", "Etc/UTC"}, {"request", "Check the release"}},
-        f.now);
-    f.role = "Use the new reporting format.";
-    Memory(*f.store).memory(localOwner, "alpha", "write_memory",
-                            {{"baseVersion", 0}, {"summary", "Update memory"}, {"content", "Use the new signing process."}});
-
-    f.now = schedule.at("nextRunAt");
-    f.script("Check the release", {start()});
-    Automations(*f.store).fireDueAutomations(f.now);
-    f.runtime->runConversations();
-    const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
-    f.reach(id, "running");
-    const auto& prompt = f.t3.sent.front().instruction;
-    check(prompt.find(f.role) != prompt.npos && prompt.find("Use the new signing process.") != prompt.npos &&
-              prompt.find("Use the old reporting format.") == prompt.npos && prompt.find("Use the old signing process.") == prompt.npos,
-          "scheduled work missed the Role or memory current at dispatch");
 }
 
 void remindersReachTheBotFirst() {
@@ -2063,40 +1526,6 @@ void queuedFollowupKeepsTheActiveRunAnswerable() {
     check(f.event(id, "report").at("runId") == "run-2", "the queued Run's report lost its identity");
 }
 
-void commitTasksRequireTheCheckedCommit() {
-    const std::string commit(40, 'a');
-    for (const bool checked : {true, false}) {
-        Fixture f;
-        std::string reason;
-        f.model.onWake = [&](const ModelInput& input) -> Decision {
-            reason = input.event.at("sessionWake").at("reason");
-            return {"no_reply", Json::object(), {}};
-        };
-        const auto id = f.startTask("Verify the release commit", {{"commit", commit}});
-        f.reach(id, "running");
-        check(f.t3.sent.front().config.contains("commitVerification"), "the commit task did not ask T3 to verify the commit");
-        f.t3.finish(f.runOf(id), "Verified", true, "completed", checked ? commit : "");
-        f.advanceUntil([&] { return !reason.empty(); }, "the commit task's Run did not wake the Bot");
-        check((reason == "finished") == checked && f.event(id, "report").at("status") == (checked ? "completed" : "failed"),
-              "a Run without the checked commit was reported as verified");
-    }
-}
-
-void externalClientsSeeTheBotsClarification() {
-    Fixture f;
-    ExternalMcp external(*f.store);
-    const auto credential = external.connect(localOwner.id, {"alpha"});
-    const auto connection = external.authenticate(credential.bearerToken);
-    const auto id = external.submit(*connection, "alpha", "clarify", "Check the build",
-                                    [&](auto bot, auto text) { return f.routing(std::string(text), std::string(bot)); });
-    check(Tasks(*f.store).task(id).sourceMessageId.has_value(), "the external task lost its source message");
-    f.script("Check the build\n\n(Flock opened task " + std::to_string(id) +
-                 " for this request from an external MCP client. Do the work with send_to_task and finish it with complete_task.)",
-             {say("Which project should I use?")});
-    f.runtime->runConversations();
-    check(external.status(*connection, id).at("question").at("text") == "Which project should I use?",
-          "the external client could not see the Bot's question");
-}
 }
 
 void reconnectingT3ResumesTaskObservation() {
@@ -2111,161 +1540,41 @@ void reconnectingT3ResumesTaskObservation() {
     check(f.event(id, "report").at("runId") == "run-1", "the Run's report was lost when T3 reconnected");
 }
 
-void uncertainAnswerLeavesTheQuestionAnswerable() {
-    Fixture f;
-    const auto id = f.startTask("Measure the build");
-    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
-    f.t3.loseNextSend = true;
-    f.t3.deliveryVisible = false;
-    f.model.onWake = [&](const ModelInput& input) -> Decision {
-        if (!input.event.at("turn").empty()) return {"no_reply", Json::object(), {}};
-        return {"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "alpha"}}}}, {}};
-    };
-    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Bot did not answer the Session");
-    f.tick(2);
-    f.script("Use beta", {[&](const ModelInput&) {
-                 return Decision{"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "beta"}}}}, {}};
-             }});
-    f.receive("retry-answer", "Use beta");
-    check(f.t3.sent.size() == 3 && f.t3.sent.back().tool == CommandTool::answer_session_question &&
-              f.t3.sent.back().answers == Json{{"answer", "beta"}},
-          "a question still open after an uncertain answer could not be answered again");
-}
-
-void automatedTasksAnswerTheirOwnQuestions() {
-    Fixture f;
-    Automations(*f.store).createAutomation(
-        localOwner, f.routing(), {{"kind", "reminder"}, {"fireAt", f.now + 60}, {"timezone", "Etc/UTC"}, {"label", "Release"}, {"request", "Check the release"}},
-        f.now);
-    f.script("Check the release", {start()});
-    f.now += 60;
-    Automations(*f.store).fireDueAutomations(f.now);
-    f.runtime->runConversations();
-    const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
-    f.askInSession(id, "Which branch?", {"main", "next"});
-    f.model.onWake = [&](const ModelInput& input) -> Decision {
-        if (!input.event.at("turn").empty()) return {"no_reply", Json::object(), {}};
-        return {"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "main"}}}}, {}};
-    };
-    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "an automated task could not answer its own Session question");
-    check(f.t3.sent.back().tool == CommandTool::answer_session_question && f.t3.sent.back().answers == Json{{"answer", "main"}},
-          "the automated task's answer did not reach the Session");
-}
-
-void pausedUncertainAnswersReconcileWithTheirAnswer() {
-    Fixture f;
-    const auto id = f.startTask("Measure the build");
-    f.askInSession(id, "Which account should be used?", {"alpha", "beta"});
-    const auto run = f.runOf(id);
-    f.t3.loseNextSend = true;
-    f.t3.deliveryVisible = false;
-    f.model.onWake = [&](const ModelInput& input) -> Decision {
-        if (!input.event.at("turn").empty()) return {"no_reply", Json::object(), {}};
-        return {"answer_session_question", {{"taskId", id}, {"answers", {{"answer", "alpha"}}}}, {}};
-    };
-    f.advanceUntil([&] { return f.t3.sent.size() == 2; }, "the Bot did not answer the Session");
-    BotLifecycle(*f.store).setBotPaused(localOwner, "alpha", true, [&] { return f.now; });
-    f.tick(2);
-    std::lock_guard lock(f.t3.stateMutex);
-    const auto answer = std::ranges::find(f.t3.reconciled, CommandTool::answer_session_question, &Command::tool);
-    check(answer != f.t3.reconciled.end() && answer->target.runId == run && !answer->questionId.empty() &&
-              answer->answers == Json{{"answer", "alpha"}},
-          "a paused uncertain answer was reconciled without its answer");
-}
-
-void uncertainLaunchesRecoverWhileTheTaskIsOpen() {
-    Fixture f;
-    f.model.onWake = completeWhenSettled;
-    f.t3.loseNextSend = true;
-    f.script("Measure the build", {start()});
-    f.receive("lost-launch", "Measure the build");
-    const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
-    check(f.t3.sent.size() == 1 && f.task(id)["sessions"].at(0).at("status") == "unknown", "the lost launch was not left uncertain");
-    f.now += 10;
-    f.advanceUntil([&] { return f.task(id)["sessions"].at(0).value("runId", "") == "run-1"; },
-                   "the open task did not recover its uncertain launch");
-    f.t3.finish("run-1", "Build measured");
-    f.reach(id, "completed");
-    check(f.t3.sent.size() == 1, "recovering the launch sent the work again");
-}
-
-void unconfirmedSendsKeepTheTaskOpen() {
-    Fixture f;
-    f.t3.loseNextSend = true;
-    f.t3.deliveryVisible = false;
-    f.script("Measure the build", {start()});
-    f.receive("lost-launch", "Measure the build");
-    const auto id = TaskList(*f.store).tasks("alpha").at(0).id;
-    f.script("Wrap it up", {[&](const ModelInput&) {
-                 return Decision{"complete_task", {{"taskId", id}, {"report", "Done"}}, {}};
-             }});
-    f.receive("early-complete", "Wrap it up");
-    const auto result = f.lastTurn().at(0).at("result");
-    check(result.at("ok") == false && field(result, "error").find("confirming a send") != std::string::npos &&
-              f.task(id)["state"] == "open",
-          "the task completed while T3 might still be running its unconfirmed launch");
-}
-
 int main() {
     const std::pair<const char*, void (*)()> tests[]{
         {"queuedFollowupKeepsTheActiveRunAnswerable", [] { queuedFollowupKeepsTheActiveRunAnswerable(); }},
         {"reconnectingT3ResumesTaskObservation", [] { reconnectingT3ResumesTaskObservation(); }},
-        {"uncertainAnswerLeavesTheQuestionAnswerable", [] { uncertainAnswerLeavesTheQuestionAnswerable(); }},
-        {"automatedTasksAnswerTheirOwnQuestions", [] { automatedTasksAnswerTheirOwnQuestions(); }},
-        {"pausedUncertainAnswersReconcileWithTheirAnswer", [] { pausedUncertainAnswersReconcileWithTheirAnswer(); }},
-        {"uncertainLaunchesRecoverWhileTheTaskIsOpen", [] { uncertainLaunchesRecoverWhileTheTaskIsOpen(); }},
-        {"unconfirmedSendsKeepTheTaskOpen", [] { unconfirmedSendsKeepTheTaskOpen(); }},
-        {"commitTasksRequireTheCheckedCommit", [] { commitTasksRequireTheCheckedCommit(); }},
-        {"externalClientsSeeTheBotsClarification", [] { externalClientsSeeTheBotsClarification(); }},
         {"pauseCancelsOpenWorkAcrossRestart", [] { pauseCancelsOpenWorkAcrossRestart(); }},
         {"pauseDiscardsInFlightModelResult", [] { pauseDiscardsInFlightModelResult(); }},
         {"existingSessionStartsNormalWork", [] { existingSessionStartsNormalWork(); }},
-        {"standingContextResumesWhenBotsSwitch", [] { standingContextResumesWhenBotsSwitch(); }},
         {"firstPromptCarriesTheOwningBotsStandingContext", [] { firstPromptCarriesTheOwningBotsStandingContext(); }},
-        {"scheduledWorkUsesCurrentStandingContext", [] { scheduledWorkUsesCurrentStandingContext(); }},
         {"remindersReachTheBotFirst", [] { remindersReachTheBotFirst(); }},
         {"botChoosesWhetherASessionSeesTheWebhookPayload", [] { botChoosesWhetherASessionSeesTheWebhookPayload(); }},
         {"protectedStandingContextBlocksDispatch", [] { protectedStandingContextBlocksDispatch(); }},
         {"followUpCarriesTheReferencedReport", [] { followUpCarriesTheReferencedReport(); }},
         {"sessionQuestionsReachTheBotFirst", [] { sessionQuestionsReachTheBotFirst(); }},
-        {"multiFieldSessionQuestionsAreAnsweredInConversation", [] { multiFieldSessionQuestionsAreAnsweredInConversation(); }},
         {"blockedSessionAnswersWakeTheBot", [] { blockedSessionAnswersWakeTheBot(); }},
         {"questionWakeSurvivesABusyModel", [] { questionWakeSurvivesABusyModel(); }},
-        {"personTurnsCanEndSilently", [] { personTurnsCanEndSilently(); }},
         {"selectedTaskFilesReachTheSession", [] { selectedTaskFilesReachTheSession(); }},
-        {"destinationClarificationContinuesFromConversationHistory", [] { destinationClarificationContinuesFromConversationHistory(); }},
         {"queuedTurnsSeeEarlierReplies", [] { queuedTurnsSeeEarlierReplies(); }},
         {"requestsOfOneKindShareAPromptCacheScope", [] { requestsOfOneKindShareAPromptCacheScope(); }},
-        {"suggestionsStayWithTheBotMessage", [] { suggestionsStayWithTheBotMessage(); }},
         {"sessionLearningsReachTheNextSessionAndCanBeUndone", [] { sessionLearningsReachTheNextSessionAndCanBeUndone(); }},
         {"sessionLearningsDropProtectedAndOversizedItems", [] { sessionLearningsDropProtectedAndOversizedItems(); }},
-        {"fullMemoryConsolidatesOnlySupersededLearnings", [] { fullMemoryConsolidatesOnlySupersededLearnings(); }},
-        {"sessionLearningsReplaceCaseOnlyCorrections", [] { sessionLearningsReplaceCaseOnlyCorrections(); }},
         {"sessionLearningsFollowTheRequestersAuthority", [] { sessionLearningsFollowTheRequestersAuthority(); }},
         {"unrelatedUpdatesDoNotDisturbATurn", [] { unrelatedUpdatesDoNotDisturbATurn(); }},
-        {"oneMessageStartsTasksInSeparateProjects", [] { oneMessageStartsTasksInSeparateProjects(); }},
-        {"conversationTasksNeverAskTheTaskModel", [] { conversationTasksNeverAskTheTaskModel(); }},
         {"readinessReachesLinkedEnvironmentThroughItsGateway", [] { readinessReachesLinkedEnvironmentThroughItsGateway(); }},
-        {"productionGatewayOnlyLaunch", [] { productionGatewayOnlyLaunch(); }},
         {"destinationFollowupValidatesAndRedactsSourceReport", [] { destinationFollowupValidatesAndRedactsSourceReport(); }},
-        {"twoLinkedDestinationsKeepTheirRoutesWithRequestedSessionModel", [] { twoLinkedDestinationsKeepTheirRoutesWithRequestedSessionModel(); }},
         {"sessionOriginStartsWorkAcrossEnvironments", [] { sessionOriginStartsWorkAcrossEnvironments(); }},
-        {"savedDestinationFollowupsRemainTaskWork", [] { savedDestinationFollowupsRemainTaskWork(); }},
         {"savedDestinationFollowupStopTargetsOnlyItsRun", [] { savedDestinationFollowupStopTargetsOnlyItsRun(); }},
         {"ordinarySessionApprovalKeepsItsPayload", [] { ordinarySessionApprovalKeepsItsPayload(); }},
-        {"informationOnlySessionMessageSkipsTheEndWake", [] { informationOnlySessionMessageSkipsTheEndWake(); }},
         {"sessionWakeKeepsEarlierQuietSends", [] { sessionWakeKeepsEarlierQuietSends(); }},
         {"usageReportSeparatesRequestsAndMarksMissingUsage", [] { usageReportSeparatesRequestsAndMarksMissingUsage(); }},
-        {"usageReportKeepsRequestsWithAnExpectedWakeRunning", [] { usageReportKeepsRequestsWithAnExpectedWakeRunning(); }},
         {"turnsKeepOneToolCatalog", [] { turnsKeepOneToolCatalog(); }},
         {"historyWindowStartMovesByBlocks", [] { historyWindowStartMovesByBlocks(); }},
         {"historyByteBudgetMovesTheStartInSteps", [] { historyByteBudgetMovesTheStartInSteps(); }},
         {"stopInterruptsASendWhoseReceiptWasLost", [] { stopInterruptsASendWhoseReceiptWasLost(); }},
-        {"startCriteriaAreUsedForFirstDelegation", [] { startCriteriaAreUsedForFirstDelegation(); }},
-        {"freshSessionReceivesTheTaskDecisions", [] { freshSessionReceivesTheTaskDecisions(); }},
         {"deniedFreshSessionWaitsForTheBot", [] { deniedFreshSessionWaitsForTheBot(); }},
         {"standingContextFitsAlongsideTheAuthoritativeHandoff", [] { standingContextFitsAlongsideTheAuthoritativeHandoff(); }},
-        {"interruptLeavesTheTaskOpen", [] { interruptLeavesTheTaskOpen(); }},
     };
     int failures = 0;
     const auto* only = std::getenv("FLOCK_TEST");

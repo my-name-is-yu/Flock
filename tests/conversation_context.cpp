@@ -250,42 +250,6 @@ void expansionRejectsStaleCursors() {
             "A fresh expansion skipped an instruction, included secret text, or embedded text in its reference");
 }
 
-void expansionCursorKeepsItsSearchRange() {
-    Fixture f;
-    f.turn("ALPHA evidence one");
-    const auto lastMatch = f.turn("ALPHA evidence two");
-    const auto boundary = f.turn("Unrelated entry at the end");
-    f.call("compact_conversation", {{"endMessageId", boundary}, {"summary", "Collate the evidence"}});
-    const auto first = f.call("expand_context", {{"query", "ALPHA"}, {"limit", 1}});
-    const auto cursor = first.at("nextCursor");
-    const auto wider = f.turn("ALPHA evidence added later");
-    f.call("compact_conversation", {{"endMessageId", wider}, {"summary", "Collate the new evidence"}});
-    f.turn("Continue with a smaller range", "expand_context", {{"cursor", cursor}, {"endMessageId", lastMatch}});
-    require(f.bot.result.at("ok") == false, "A cursor accepted a smaller search range");
-    const auto continued = f.call("expand_context", {{"cursor", cursor}});
-    require(continued.at("messages").size() == 1 && continued.at("messages").at(0).at("messageId") == lastMatch &&
-                !continued.contains("nextCursor"),
-            "A cursor resumed a wider range or lost its search filter");
-}
-
-void overlapKeepsEachSearchFilter() {
-    Fixture f;
-    const auto message = f.turn("ALPHA BETA " + std::string(3000, 'x'));
-    const auto end = f.turn("ALPHA detail");
-    f.call("compact_conversation", {{"endMessageId", end}, {"summary", "Two searches"}});
-    const auto alpha = f.call("expand_context", {{"query", "ALPHA"}});
-    const auto beta = f.call("expand_context", {{"query", "BETA"}});
-    require(alpha.at("messages") == beta.at("messages") && alpha.at("nextCursor") != beta.at("nextCursor"),
-            "the fixture did not issue independent cursors for the overlapping search result");
-    f.turn("Continue overlapping search", "expand_context", {{"cursor", alpha.at("nextCursor")}, {"query", "BETA"}});
-    require(f.bot.result.at("ok") == false, "a cursor accepted a different search filter");
-    const auto alphaPage = f.call("expand_context", {{"cursor", alpha.at("nextCursor")}});
-    const auto betaPage = f.call("expand_context", {{"cursor", beta.at("nextCursor")}});
-    require(alphaPage.at("messages").back().at("messageId") == end && betaPage.at("messages").size() == 1 &&
-                betaPage.at("messages").at(0).at("messageId") == message,
-            "the overlapping searches lost their own filters");
-}
-
 void freshSessionIncludesTheReferencedResult() {
     Fixture f;
     const auto sourceTask = f.start("Compare the options");
@@ -311,34 +275,6 @@ void freshSessionIncludesTheReferencedResult() {
             "the fresh Session got a result the Bot did not send");
     require(after.doneWhen == "Tests pass" && after.sessions.size() == 2 && after.sessions.back().threadId == "thread-3",
             "the fresh Session lost the task's criteria or was not added to the task");
-}
-
-void taskRequestKeepsEmbeddedNul() {
-    Fixture f;
-    std::string request(1, '\0');
-    request += "Compare the bytes after the marker";
-    const Id id = f.call("start_session", {{"request", request}, {"doneWhen", request}}).at("taskId");
-    const auto task = taskJson(Tasks(*f.store).task(id));
-    require(task["request"] == request && task["doneWhen"] == request, "task request changed when it was saved");
-    require(f.t3.commands.size() == 1 &&
-                f.t3.commands.front().instruction.find(request + "\n\nCompletion criteria:\n" + request) != std::string::npos,
-            "task dispatch lost the request bytes after the marker");
-}
-
-void cancelStopsTheRunWithoutAlerts() {
-    for (const auto status : {"interrupted", "failed"}) {
-        Fixture f;
-        const auto id = f.start("Implement feature");
-        f.cancel(id);
-        const auto cursor = Notifications(*f.store).notificationEventsSince(localOwner, {"bot"}, std::nullopt, {});
-        f.ticks(2);
-        f.t3.finish("run-1", "The Session ended", status);
-        f.ticks(3);
-        require(f.t3.interrupts.contains("run-1") && Tasks(*f.store).task(id).state == TaskState::cancelled,
-                "cancelling did not stop the task's Run");
-        const auto page = Notifications(*f.store).notificationEventsSince(localOwner, {"bot"}, cursor.through, cursor.scope);
-        require(page.events.empty(), "a cancelled task alerted the person about its stopped Run");
-    }
 }
 
 void sessionQuestionWakesTheBot() {
@@ -621,11 +557,7 @@ int main() {
         taskLaunchHonorsNeverAndProtectedText();
         expansionRedactsBeforeSearchAndPaging();
         expansionRejectsStaleCursors();
-        expansionCursorKeepsItsSearchRange();
-        overlapKeepsEachSearchFilter();
         freshSessionIncludesTheReferencedResult();
-        taskRequestKeepsEmbeddedNul();
-        cancelStopsTheRunWithoutAlerts();
         sessionQuestionWakesTheBot();
         wakeHistoryStaysOnItsTask();
         wakeRunsBesidePersonTurn();

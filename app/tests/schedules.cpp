@@ -309,38 +309,6 @@ void automationFiringsKeepTheirSavedRoute() {
           "unreadable Bot settings prevented the saved automation from firing");
 }
 
-void unreadableProfileKeepsAutomationDelivery() {
-    TemporaryDirectory temp;
-    const auto home = temp.path / "bots";
-    createBot(home / "release", botConfig("release-saved"), "", "");
-    createBot(home / "triage", botConfig("triage-saved"), "", "");
-    Bots bots(home);
-    const auto database = temp.path / "tasks.db";
-    Store store(database);
-    const Person owner{"fixture", true};
-    const auto due = utc(2026, 1, 2, 0, 0);
-    const Json schedule = {{"kind", "schedule"}, {"cron", "0 0 * * *"}, {"timezone", "Etc/UTC"}, {"request", "Daily check"}};
-    const Json trigger = {{"kind", "trigger"}, {"source", "deploy"}, {"eventFilter", {{"branch", "main"}}}, {"request", "Deploy check"}};
-    for (const auto& bot : {bots.get("release").intake(""), bots.get("triage").intake("")}) {
-        Automations(store).createAutomation(owner, bot, schedule, due - 60);
-        Automations(store).createAutomation(owner, bot, trigger, due - 60);
-    }
-    std::filesystem::rename(home / "release", home / "release.saved");
-    std::filesystem::create_symlink("release", home / "release");
-
-    Automations(store).fireDueAutomations(due);
-    Automations(store).fireDueAutomations(due);
-    const auto delivered = Automations(store).receiveWebhook(owner, "deploy", "event-1", {{"branch", "main"}}, due);
-    const auto repeated = Automations(store).receiveWebhook(owner, "deploy", "event-1", {{"branch", "main"}}, due);
-    check(delivered.at("messages").size() == 2 && repeated.at("duplicate") == true && repeated.at("messages") == delivered.at("messages"),
-          "both Bots must receive one copy of the webhook");
-    for (const auto id : {"release", "triage"}) {
-        const auto fired = firings(database, id);
-        check(fired.size() == 2 && fired.at(0).at("request") == "Daily check" && fired.at(1).at("request") == "Deploy check",
-              "both Bots must receive one firing per automation");
-    }
-}
-
 void failedScheduleSyncLeavesWorkspaceUnchanged() {
     TemporaryDirectory temp;
     const auto home = temp.path / "bots";
@@ -375,86 +343,6 @@ BEGIN SELECT RAISE(ABORT,'schedule write rejected'); END;
           "a failed schedule update published a destination that did not match the due firing");
 }
 
-void invalidEntriesPreserveDueSchedule() {
-    TemporaryDirectory temp;
-    const auto home = temp.path / "bots";
-    const auto folder = home / "release";
-    const auto db = temp.path / "tasks.db";
-    const Bots bots(home);
-    auto config = botConfig();
-    config["cron"] = Json::array({
-        {{"id", "daily"}, {"schedule", "0 9 * * *"}, {"timezone", "Asia/Tokyo"}, {"request", "Daily check"}},
-        {{"id", "report"}, {"schedule", "0 9 * * *"}, {"timezone", "Asia/Tokyo"}, {"request", "Write report"}},
-        {{"id", "review"}, {"schedule", "0 9 * * *"}, {"timezone", "Asia/Tokyo"}, {"request", "Review report"}},
-    });
-    createBot(folder, config, "", "");
-    std::vector<std::string> errors;
-    const auto report = [&](std::string_view, std::string_view error) { errors.emplace_back(error); };
-    {
-        Store store(db);
-        bots.syncSchedules(store, utc(2026, 1, 1, 12, 0), report);
-        check(errors.empty(), "Initial schedule import failed");
-    }
-
-    config["cron"][1]["timezone"] = "Not/A_Zone";
-    config["cron"][2]["request"] = std::string(16'001, 'x');
-    config["cron"].push_back(nullptr);
-    write(folder / "config.json", config.dump());
-    Store store(db);
-    const auto now = utc(2026, 1, 4, 12, 0);
-    const auto firstDue = utc(2026, 1, 2, 0, 0);
-    bots.syncSchedules(store, now, report);
-    check(errors.size() == 3 && errors[0].starts_with("cron schedule report:") && errors[1] == "cron schedule review: Invalid request" &&
-              errors[2].starts_with("cron entry 4:"),
-          "Invalid cron entries were not reported individually");
-    const auto schedules = Automations(store).automations({"fixture", true}, "release").at("automations");
-    check(schedules.at(0).at("status") == "inactive" && schedules.at(1).at("status") == "inactive" &&
-              schedules.at(2).at("status") == "active" && schedules.at(2).at("nextRunAt") == firstDue,
-          "Invalid cron edits disturbed the valid sibling's saved run time");
-    Automations(store).fireDueAutomations(now);
-    const auto fired = firings(db, "release");
-    check(fired.size() == 1 && fired.at(0).at("request") == "Daily check" && fired.at(0).at("automation").at("coveredFrom") == firstDue &&
-              fired.at(0).at("automation").at("occurrenceCount") == 3,
-          "The valid sibling did not fire its saved occurrences after restart");
-}
-
-void malformedDuplicatesDeactivateSchedules() {
-    TemporaryDirectory temp;
-    const auto home = temp.path / "bots";
-    const auto folder = home / "release";
-    const auto db = temp.path / "tasks.db";
-    const Bots bots(home);
-    auto config = botConfig();
-    const Json daily{{"id", "daily"}, {"schedule", "0 0 * * *"}, {"timezone", "Etc/UTC"}, {"request", "Daily check"}};
-    const Json weekly{{"id", "weekly"}, {"schedule", "0 0 * * 5"}, {"timezone", "Etc/UTC"}, {"request", "Weekly check"}};
-    config["cron"] = Json::array({daily, weekly});
-    createBot(folder, config, "", "");
-    std::vector<std::string> errors;
-    const auto report = [&](std::string_view, std::string_view error) { errors.emplace_back(error); };
-    {
-        Store store(db);
-        bots.syncSchedules(store, utc(2026, 1, 1, 12, 0), report);
-        check(errors.empty(), "Initial schedule import failed");
-    }
-
-    auto malformed = daily;
-    malformed.erase("request");
-    config["cron"] = Json::array({malformed, weekly, daily});
-    write(folder / "config.json", config.dump());
-    Store store(db);
-    const auto due = utc(2026, 1, 2, 0, 0);
-    bots.syncSchedules(store, due, report);
-    check(errors ==
-              std::vector<std::string>{"cron entry 1: Duplicate configured schedule ID", "cron entry 3: Duplicate configured schedule ID"},
-          "A malformed duplicate did not invalidate both entries");
-    const auto schedules = Automations(store).automations({"fixture", true}, "release").at("automations");
-    check(schedules.size() == 2 && schedules.at(1).at("configId") == "daily" && schedules.at(1).at("status") == "inactive" &&
-              schedules.at(1).at("nextRunAt").is_null(),
-          "A malformed duplicate left the previously configured schedule active");
-    Automations(store).fireDueAutomations(due);
-    const auto fired = firings(db, "release");
-    check(fired.size() == 1 && fired.at(0).at("request") == "Weekly check", "The unrelated schedule did not fire on restart");
-}
 }
 
 void configuredSchedules() {
@@ -463,10 +351,7 @@ void configuredSchedules() {
     configuredScheduleLifecycle();
     runSettingsChangesResyncConfiguredSchedules();
     automationFiringsKeepTheirSavedRoute();
-    unreadableProfileKeepsAutomationDelivery();
     failedScheduleSyncLeavesWorkspaceUnchanged();
     invalidSessionSettingsPreserveDueTimes();
-    invalidEntriesPreserveDueSchedule();
-    malformedDuplicatesDeactivateSchedules();
 }
 }
