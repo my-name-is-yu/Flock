@@ -22,6 +22,7 @@
 #include "task_routing.hpp"
 #include "turn_results.hpp"
 #include "workspace_internal.hpp"
+#include "flock/command.hpp"
 #include "flock/commit_check.hpp"
 #include "flock/decision.hpp"
 #include "flock/limits.hpp"
@@ -53,6 +54,11 @@ using conversation_storage::text;
 using conversation_storage::ToolError;
 
 namespace {
+// A refused launch, or a refused follow-up whose earlier delivery was uncertain, leaves the Session failed.
+bool failsWhenRefused(const Command& command, const TaskSession& session) {
+    return command.tool == CommandTool::delegate || command.tool == CommandTool::start_in_session ||
+           session.status == TaskSessionStatus::unknown;
+}
 // Whether the message is the wake the task watcher enqueued for this Session question.
 bool ownQuestionWake(Database& database, const conversation::Message& message, Id task, const std::string& requestId) {
     const auto wake = message.routing.find("sessionWake");
@@ -280,7 +286,7 @@ void TaskSends::address(Send& send) {
         }
         auto [targets, commit] = taskRouting.startDestinations(message, args, send.selectedSession ? &*send.selectedSession : nullptr,
                                                                send.linked);
-        if (!commit.empty()) task.commit = commit;
+        task.commit = launchCommit(send, commit, task.commit);
         send.attachmentRefs = attachments.selectForTask(message, args);
         if (!send.attachmentRefs.empty() && targets.size() > 1) throw ToolError("Share files with one destination at a time");
         task.attachments = send.attachmentRefs;
@@ -582,7 +588,7 @@ Json TaskSends::settle(const TaskSendRecord& record, const Command& command, Del
     const auto kind = outcomeKind(command, delivery);
     const auto detail = scrub.text(delivery.detail);
     const bool answer = command.tool == CommandTool::answer_session_question;
-    const bool fresh = command.tool == CommandTool::delegate || command.tool == CommandTool::start_in_session;
+    const bool fresh = failsWhenRefused(command, *session);
     std::string status;
     if (kind == SessionSendOutcomeKind::started || kind == SessionSendOutcomeKind::queued) {
         status = answer ? "answered" : kind == SessionSendOutcomeKind::queued ? "queued" : "started";
@@ -643,7 +649,7 @@ VALUES(?,?,?,?,?,'',?,?,?,?,?,?,?)
     return sendResult(*session, status, kind == SessionSendOutcomeKind::started || kind == SessionSendOutcomeKind::queued ? "" : session->detail);
 }
 
-TaskData TaskSends::openTask(Send& send) {
+std::optional<Id> TaskSends::externalTask(const Send& send) {
     // An external MCP request opens its task before the Bot's turn; every Session the Bot starts in that turn, in the turn
     // for the client's answer to a clarifying question, or in a wake turn about it, joins it.
     auto pending = database.query(R"SQL(
@@ -658,12 +664,26 @@ AND ((source_message_id=?2 AND (NOT EXISTS (SELECT 1 FROM task_sessions x WHERE 
 ORDER BY id LIMIT 1
 )SQL",
                                   {send.message.bot, send.message.id});
-    if (!pending.next()) {
+    return pending.next() ? std::optional{pending.number(0)} : std::nullopt;
+}
+
+// The commit a new Session checks. Every Session of one external request checks the same commit.
+std::optional<std::string> TaskSends::launchCommit(const Send& send, const std::string& commit, std::optional<std::string> current) {
+    if (!commit.empty()) current = commit;
+    const auto joined = externalTask(send);
+    if (const auto task = joined ? taskRecords.load(*joined) : TaskData{}; !task.sessions.empty() && task.commit != current)
+        throw ToolError("This request's Sessions check " + task.commit.value_or("no commit") + "; start this one with the same commit");
+    return current;
+}
+
+TaskData TaskSends::openTask(Send& send) {
+    const auto joined = externalTask(send);
+    if (!joined) {
         auto task = std::move(send.draft);
         taskRecords.insert(task);
         return task;
     }
-    auto task = taskRecords.load(pending.number(0));
+    auto task = taskRecords.load(*joined);
     if (!task.sessions.empty()) return task;  // a later launch keeps the settings of the first
     task.commit = send.draft.commit;
     task.sessionModel = send.draft.sessionModel;

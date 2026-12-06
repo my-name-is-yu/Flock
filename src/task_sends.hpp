@@ -74,6 +74,8 @@ private:
     void probe(Send&);
     std::optional<CallOutcome> approve(Send&);
     std::optional<CallOutcome> start(Send&, Transaction&);
+    std::optional<Id> externalTask(const Send&);
+    std::optional<std::string> launchCommit(const Send&, const std::string& commit, std::optional<std::string> current);
     TaskData openTask(Send&);
     void deliver(Send&);
     std::string workPrompt(const Send&, const Target&, Seconds now) const;
