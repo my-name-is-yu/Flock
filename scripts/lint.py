@@ -35,8 +35,9 @@ ALL = None  # marker: every line counts as changed
 DELETIONS: dict[str, set[int]] = {}
 # Rules about a whole function: a change anywhere in its body brings it under the rule.
 # max-depth is not one: ESLint reports it on the nested statement, with that statement's range.
-FUNCTION_RULES = ("readability-function-", "complexity]", "max-lines-per-function]", "max-params]", "max-nested-callbacks]",
-                  "consistent-return]")
+FUNCTION_RULES = ("readability-function-", "complexity]", "max-lines-per-function]", "max-params]", "max-nested-callbacks]")
+# Rules ESLint may report on an unchanged line of a function another line changed: they count when the file has more of them.
+FILE_COUNT_RULES = ("consistent-return]",)
 
 # Repository rules, checked on added lines. Each names the shape to use instead.
 LINE_RULES = [
@@ -219,8 +220,12 @@ def clang_tidy(changed: dict[str, set[int] | None], build: Path) -> list[Finding
     def run(unit: str) -> str:
         r = subprocess.run([tidy, "-p", str(build), "--quiet", unit], capture_output=True, text=True)
         # Findings also fail the run; a failure without any finding means clang-tidy did not analyze the file.
-        if r.returncode != 0 and not any(DIAGNOSTIC.match(line) for line in r.stdout.splitlines()):
-            sys.exit(f"lint: clang-tidy failed on {unit}\n{r.stderr}")
+        # A compiler error (no check name, or clang-diagnostic-error) means the file was not fully analyzed.
+        compile_error = any((m := DIAGNOSTIC.match(line)) and m.group(3) == "error" and
+                            (not re.search(r"\[[\w.-]+(,-warnings-as-errors)?\]$", m.group(4)) or "clang-diagnostic-error" in m.group(4))
+                            for line in r.stdout.splitlines())
+        if compile_error or r.returncode != 0 and not any(DIAGNOSTIC.match(line) for line in r.stdout.splitlines()):
+            sys.exit(f"lint: clang-tidy could not analyze {unit}\n{r.stdout}{r.stderr}")
         return r.stdout
 
     found: set[Finding] = set()
@@ -280,6 +285,9 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
                 if grew(path):  # reported near the end of the file, wherever the file grew
                     found.append(Finding(path, line, f"{m['message']} [{m.get('ruleId')}]"))
                 continue  # an old long file may stay long while it does not grow
+            if rule in FILE_COUNT_RULES:
+                found.append(Finding(path, line, f"{m['message']} [{m.get('ruleId')}]"))
+                continue
             function = rule in FUNCTION_RULES
             last = max(m.get("endLine", line), block_end(path, line) if function else line)
             if touches_function(path, changed[path], line, last) if function else touches(changed[path], line, last):
@@ -326,57 +334,85 @@ def identity(finding: Finding, source: list[str]) -> tuple[str, str]:
     return rule, source[finding.line - 1].strip() if finding.line <= len(source) else ""
 
 
-def base_findings(path: str, build: Path) -> list[Finding]:
-    """Function-rule findings in the base version of one file, linted as if it were the file in the tree."""
-    content = git("show", f"{BASE}:{path}")
+def base_findings(path: str) -> list[Finding]:
+    """ESLint findings in the base version of one Web script."""
+    r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", "--stdin", "--stdin-filename", path],
+                       cwd=ROOT, input=git("show", f"{BASE}:{path}"), capture_output=True, text=True)
+    return [Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]")
+            for report in json.loads(r.stdout or "[]") for m in report["messages"]]
+
+
+ZERO_THRESHOLDS = json.dumps({
+    "Checks": "-*,readability-function-cognitive-complexity,readability-function-size",
+    "CheckOptions": {f"readability-function-{k}": 0 for k in (
+        "cognitive-complexity.Threshold", "size.LineThreshold", "size.StatementThreshold", "size.BranchThreshold",
+        "size.ParameterThreshold", "size.NestingThreshold", "size.VariableThreshold")}})
+
+
+def function_metrics(path: str, build: Path, base: bool) -> dict[str, dict[str, int]]:
+    """Every function's size and complexity in one C++ file, keyed by the stripped line its signature starts on (so overloads
+    stay apart), measured with all thresholds at zero so metrics under a limit count too. The base version is linted as if
+    it were the file in the tree, through a virtual file system overlay; a header is linted through a source that includes it."""
     target = ROOT / path
-    if path.endswith(JS):
-        r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", "--stdin", "--stdin-filename", path],
-                           cwd=ROOT, input=content, capture_output=True, text=True)
-        return [Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]")
-                for report in json.loads(r.stdout or "[]") for m in report["messages"]]
-    # Lint the base content in place of the file through a virtual file system overlay; a header is linted through a
-    # source file that includes it.
+    source = git("show", f"{BASE}:{path}") if base else target.read_text(encoding="utf-8")
     unit = str(target) if path.endswith(".cpp") else translation_units({path: set()}, build)[0]
     with tempfile.TemporaryDirectory() as scratch:
         base_file, overlay = Path(scratch) / target.name, Path(scratch) / "overlay.yaml"
-        base_file.write_text(content, encoding="utf-8")
+        base_file.write_text(source, encoding="utf-8")
         roots = [{"type": "file", "name": str(target), "external-contents": str(base_file)}]
         overlay.write_text(json.dumps({"version": 0, "use-external-names": False, "roots": roots}))
-        checks = "-*,readability-function-cognitive-complexity,readability-function-size"
-        r = subprocess.run([require("clang-tidy", ""), "-p", str(build), "--quiet", f"--checks={checks}", f"--vfsoverlay={overlay}",
-                            f"--header-filter={re.escape(str(target))}", unit], capture_output=True, text=True)
-    found, group = [], []
+        r = subprocess.run([require("clang-tidy", ""), "-p", str(build), "--quiet", f"--config={ZERO_THRESHOLDS}",
+                            f"--vfsoverlay={overlay}", f"--header-filter={re.escape(str(target))}", unit], capture_output=True, text=True)
+    lines, metrics, group = source.splitlines(), {}, []
     for line in r.stdout.splitlines() + ["/end:0:0: warning: end"]:
         m = DIAGNOSTIC.match(line)
         if not m:
             continue
         if m.group(3) != "note" and group:
-            if group[0][0] == str(target):
-                message = group[0][2].replace(",-warnings-as-errors", "")
-                found.append(Finding(path, group[0][1], message, " ".join(note for *_, note in group[1:])))
+            if group[0][0] == str(target) and group[0][1] <= len(lines):
+                finding = Finding(path, group[0][1], group[0][2], " ".join(note for *_, note in group[1:]))
+                metrics.setdefault(lines[group[0][1] - 1].strip(), {}).update(measure(finding, lines))
             group = []
         group.append((m.group(1), int(m.group(2)), m.group(4)))
-    return found
+    return metrics
 
 
 def not_worse_than_base(findings: list[Finding], build: Path) -> list[Finding]:
-    """Drops function-rule findings on functions that broke the same rule at the base at least as badly."""
-    function = [f for f in findings if any(rule in f.message for rule in FUNCTION_RULES)]
-    paths = {f.path for f in function if git("ls-tree", BASE, "--", f.path).strip()}
+    """Drops function-rule findings on functions that were at least as big and complex at the base, by every measure, and
+    file-count findings in files that had at least as many at the base."""
+    ratcheted = [f for f in findings if any(rule in f.message for rule in FUNCTION_RULES + FILE_COUNT_RULES)]
+    paths = sorted({f.path for f in ratcheted if git("ls-tree", BASE, "--", f.path).strip()})
     if not paths:
         return findings
+
+    def measure_file(path: str):
+        if path.endswith(JS):
+            return base_findings(path), None
+        return function_metrics(path, build, True), function_metrics(path, build, False)
+
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
-        base = dict(zip(paths, pool.map(lambda p: base_findings(p, build), paths)))
+        base = dict(zip(paths, pool.map(measure_file, paths)))
     kept = []
     for f in findings:
-        if f in function and f.path in base:
+        if f in ratcheted and f.path in base:
             now = (ROOT / f.path).read_text(encoding="utf-8").splitlines()
-            before = git("show", f"{BASE}:{f.path}").splitlines()
-            match = next((b for b in base[f.path] if identity(b, before) == identity(f, now)), None)
-            was = measure(match, before) if match else {}
-            if match and all(k in was and v <= was[k] for k, v in measure(f, now).items()):
-                continue
+            before, after = base[f.path]
+            if f.path.endswith(JS) and any(rule in f.message for rule in FILE_COUNT_RULES):
+                rule = re.sub(r"\d+", "N", f.message)
+                if sum(re.sub(r"\d+", "N", g.message) == rule for g in findings if g.path == f.path) <= \
+                        sum(re.sub(r"\d+", "N", b.message) == rule for b in before):
+                    continue
+            elif f.path.endswith(JS):
+                old = git("show", f"{BASE}:{f.path}").splitlines()
+                match = next((b for b in before if identity(b, old) == identity(f, now)), None)
+                was = measure(match, old) if match else {}
+                if match and all(k in was and v <= was[k] for k, v in measure(f, now).items()):
+                    continue
+            else:
+                key = now[f.line - 1].strip() if f.line <= len(now) else ""
+                was, current = before.get(key), after.get(key, measure(f, now))
+                if was is not None and all(v <= was.get(k, 0) for k, v in current.items()):
+                    continue
         kept.append(f)
     return kept
 
