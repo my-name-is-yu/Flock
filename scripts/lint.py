@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -287,13 +288,23 @@ def base_findings(path: str, build: Path) -> list[Finding]:
         return [Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]")
                 for report in json.loads(r.stdout or "[]") for m in report["messages"]]
     copy = target.with_name(f".lint-base-{target.name}")
-    copy.write_text(content, encoding="utf-8")
-    try:
-        checks = "-*,readability-function-cognitive-complexity,readability-function-size"
-        r = subprocess.run([require("clang-tidy", ""), "-p", str(build), "--quiet", f"--checks={checks}", str(copy)],
-                           capture_output=True, text=True)
-    finally:
-        copy.unlink()
+    # The copy compiles exactly as the file in the tree does.
+    entries = [e for e in json.loads((build / "compile_commands.json").read_text()) if Path(e["file"]).resolve() == target]
+    if not entries:
+        return []
+    entry = {**entries[0], "file": str(copy)}
+    for key in ("command", "arguments"):
+        if key in entry:
+            entry[key] = json.loads(json.dumps(entry[key]).replace(json.dumps(str(target))[1:-1], json.dumps(str(copy))[1:-1]))
+    with tempfile.TemporaryDirectory() as database:
+        (Path(database) / "compile_commands.json").write_text(json.dumps([entry]))
+        copy.write_text(content, encoding="utf-8")
+        try:
+            checks = "-*,readability-function-cognitive-complexity,readability-function-size"
+            r = subprocess.run([require("clang-tidy", ""), "-p", database, "--quiet", f"--checks={checks}", str(copy)],
+                               capture_output=True, text=True)
+        finally:
+            copy.unlink()
     found, group = [], []
     for line in r.stdout.splitlines() + ["/end:0:0: warning: end"]:
         m = DIAGNOSTIC.match(line)
