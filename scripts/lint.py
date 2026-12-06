@@ -241,7 +241,9 @@ def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
         path = os.path.relpath(report["filePath"], ROOT)
         for m in report["messages"]:
             line, rule = m.get("line", 1), f"{m.get('ruleId')}]"
-            if rule == "max-lines]" and not grew(path):
+            if rule == "max-lines]":
+                if grew(path):  # reported near the end of the file, wherever the file grew
+                    found.append(Finding(path, line, f"{m['message']} [{m.get('ruleId')}]"))
                 continue  # an old long file may stay long while it does not grow
             function = rule in FUNCTION_RULES
             last = max(m.get("endLine", line), block_end(path, line) if function else line)
@@ -280,10 +282,10 @@ def measure(finding: Finding) -> dict[str, int]:
 
 
 def identity(finding: Finding, source: list[str]) -> tuple[str, str]:
-    """What names one function's finding in both the base and the change: its rule and function, or its source line."""
+    """What names one function's finding in both the base and the change: its rule and the source line it is reported on,
+    which for a C++ function is the start of its signature, so overloads stay apart."""
     rule = re.sub(r"\d+", "N", finding.message)
-    name = re.search(r"function '([^']+)'", finding.message)
-    return rule, name.group(1) if name else source[finding.line - 1].strip() if finding.line <= len(source) else ""
+    return rule, source[finding.line - 1].strip() if finding.line <= len(source) else ""
 
 
 def base_findings(path: str, build: Path) -> list[Finding]:
