@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Lints the lines this branch changes, so the codebase meets the rules as it is rewritten.
+
+Runs clang-tidy (.clang-tidy), ESLint (eslint.config.mjs), tsc on // @ts-check scripts (web/jsconfig.json),
+and the repository rules below. A finding counts when it lands on a changed line, or when it is about a
+function or block whose lines include one. Usage:
+
+    scripts/lint.py [--base REF] [--build DIR] [--all]
+
+--base defaults to the merge base with origin/main; --build is a CMake build with compile_commands.json
+(defaults to build/dev); --all lints every line and prints counts, to measure progress.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CXX = (".cpp", ".hpp")
+JS = (".js", ".mjs")
+CODE_DIRS = ("src/", "include/", "app/", "t3/", "web/")
+MAX_FILE_LINES = 400
+ALL = None  # marker: every line counts as changed
+# Rules about a whole function: a change anywhere in its body brings it under the rule.
+FUNCTION_RULES = ("readability-function-", "complexity]", "max-lines-per-function]", "max-params]", "max-depth]",
+                  "max-nested-callbacks]", "consistent-return]")
+
+# Repository rules, checked on added lines. Each names the shape to use instead.
+LINE_RULES = [
+    (re.compile(r"\b\w*(kind|type|name|status|state|action|op)\w*\s*[!=]=\s*\"|\"\s*[!=]=\s*\w*(kind|type|name|status|state|action|op)\b", re.I),
+     CXX, "lint: decoder",
+     "compares a kind/type/name string; decode it once into an enum or std::variant and std::visit it"),
+    (re.compile(r"\bcatch\s*\(\s*\.\.\.\s*\)"), CXX, "lint: catch-all",
+     "catch (...) hides failures; catch the exception type you can handle"),
+    (re.compile(r"\bJson\b"), (".hpp",), "lint: json-boundary",
+     "Json in a header; pass a typed struct or std::variant and keep Json at the model/HTTP/T3/database boundary"),
+]
+
+
+@dataclass(frozen=True)
+class Finding:
+    path: str
+    line: int
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.path}:{self.line}: {self.message}"
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def changed_lines(base: str, all_lines: bool) -> dict[str, set[int] | None]:
+    files = [f for f in git("diff", "--name-only", "--diff-filter=ACMR", base).splitlines()]
+    if all_lines:
+        files = git("ls-files").splitlines()
+    files = [f for f in files if f.startswith(CODE_DIRS) and f.endswith(CXX + JS) and "/vendor/" not in f
+             and (ROOT / f).is_file()]
+    if all_lines:
+        return {f: ALL for f in files}
+    result: dict[str, set[int] | None] = {}
+    for f in files:
+        lines: set[int] = set()
+        for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", git("diff", "-U0", base, "--", f), re.M):
+            start, count = int(m.group(1)), int(m.group(2) or "1")
+            lines.update(range(start, start + count))
+        result[f] = lines
+    return result
+
+
+def block_end(path: str, line: int) -> int:
+    """The line closing the first {...} block that opens at or after `line`: the body of a reported function."""
+    text = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    depth, quote = 0, None
+    for number in range(line, len(text) + 1):
+        source, i = text[number - 1], 0
+        while i < len(source):
+            c = source[i]
+            if quote:
+                quote = None if c == quote else quote
+                i += 2 if c == "\\" else 1
+                continue
+            if source.startswith("//", i):
+                break
+            if c in "\"'`":
+                quote = c
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0 and number > line:
+                    return number
+            i += 1
+        quote = quote if quote == "`" else None
+    return line
+
+
+def touches(lines: set[int] | None, first: int, last: int) -> bool:
+    return lines is ALL or any(first <= n <= last for n in lines)
+
+
+def line_rules(changed: dict[str, set[int] | None]) -> list[Finding]:
+    found = []
+    for path, lines in changed.items():
+        text = (ROOT / path).read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(text, 1):
+            if not touches(lines, number, number):
+                continue
+            for pattern, suffixes, allow, message in LINE_RULES:
+                if path.endswith(suffixes) and pattern.search(line) and allow not in line:
+                    found.append(Finding(path, number, f"{message} (or mark the line `// {allow}: why`)"))
+        if path.endswith(JS) and path.startswith("web/assets/") and lines is not ALL and lines and not text[:1] == ["// @ts-check"]:
+            if not git("ls-tree", BASE, "--", path).strip():
+                found.append(Finding(path, 1, "new Web scripts start with `// @ts-check`"))
+        if len(text) > MAX_FILE_LINES and lines is not ALL and lines:
+            before = git("show", f"{BASE}:{path}").count("\n") if git("ls-tree", BASE, "--", path).strip() else 0
+            if len(text) > before:
+                found.append(Finding(path, 1, f"{len(text)} lines (was {before}); files over {MAX_FILE_LINES} lines may only shrink"))
+    return found
+
+
+def require(tool: str, hint: str) -> str:
+    path = shutil.which(tool)
+    if not path:
+        sys.exit(f"lint: {tool} not found; {hint}")
+    return path
+
+
+def translation_units(changed: dict[str, set[int] | None], build: Path) -> list[str]:
+    db = build / "compile_commands.json"
+    if not db.is_file():
+        sys.exit(f"lint: {db} not found; configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON (the dev preset does) or pass --build")
+    sources = {str(Path(e["file"]).resolve()) for e in json.loads(db.read_text())}
+    units = {str(ROOT / f) for f in changed if f.endswith(".cpp") and str(ROOT / f) in sources}
+    for header in (f for f in changed if f.endswith(".hpp")):
+        include = re.compile(rf'#include "(.*/)?{re.escape(Path(header).name)}"')
+        user = next((s for s in sorted(sources) if s.startswith(str(ROOT)) and include.search(Path(s).read_text(errors="ignore"))), None)
+        if user:
+            units.add(user)
+    return sorted(units)
+
+
+DIAGNOSTIC = re.compile(r"^(/[^:]+):(\d+):\d+: (warning|error|note): (.*)$")
+
+
+def clang_tidy(changed: dict[str, set[int] | None], build: Path) -> list[Finding]:
+    if not any(f.endswith(CXX) for f in changed):
+        return []
+    tidy = require("clang-tidy", "install clang-tidy 18+ (LLVM)")
+    units = translation_units(changed, build)
+
+    def run(unit: str) -> str:
+        r = subprocess.run([tidy, "-p", str(build), "--quiet", unit], capture_output=True, text=True)
+        return r.stdout
+
+    found: set[Finding] = set()
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
+        for output in pool.map(run, units):
+            group: list[tuple[str, int, str]] = []
+            for line in output.splitlines() + ["/end:0:0: warning: end"]:
+                m = DIAGNOSTIC.match(line)
+                if not m:
+                    continue
+                path, number, level, message = m.group(1), int(m.group(2)), m.group(3), m.group(4)
+                if level != "note" and group:
+                    found.update(keep_group(group, changed))
+                    group = []
+                group.append((path, number, message))
+    return sorted(found, key=lambda f: (f.path, f.line))
+
+
+def keep_group(group: list[tuple[str, int, str]], changed: dict[str, set[int] | None]) -> list[Finding]:
+    path, line, message = group[0]
+    relative = os.path.relpath(path, ROOT)
+    if relative not in changed:
+        return []
+    numbers = [n for p, n, _ in group if p == path]
+    if any(rule in message for rule in FUNCTION_RULES):
+        numbers.append(block_end(relative, line))
+    return [Finding(relative, line, message.replace(",-warnings-as-errors", ""))] if touches(changed[relative], min(numbers), max(numbers)) else []
+
+
+def node_tool(tool: str, package: str) -> list[str]:
+    path = shutil.which(tool)
+    return [path] if path else [require("npx", "install Node.js 20+"), "--yes", "-p", package, tool]
+
+
+def eslint(changed: dict[str, set[int] | None]) -> list[Finding]:
+    files = [f for f in changed if f.endswith(JS) and f.startswith("web/assets/")]
+    if not files:
+        return []
+    r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", *files], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode not in (0, 1):
+        sys.exit(f"lint: eslint failed\n{r.stderr}")
+    found = []
+    for report in json.loads(r.stdout):
+        path = os.path.relpath(report["filePath"], ROOT)
+        for m in report["messages"]:
+            line, rule = m.get("line", 1), f"{m.get('ruleId')}]"
+            last = max(m.get("endLine", line), block_end(path, line) if rule in FUNCTION_RULES else line)
+            if touches(changed[path], line, last):
+                found.append(Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]"))
+    return found
+
+
+def typescript(changed: dict[str, set[int] | None]) -> list[Finding]:
+    if not any(f.endswith(JS) for f in changed):
+        return []
+    r = subprocess.run([*node_tool("tsc", "typescript@5"), "-p", "web/jsconfig.json", "--pretty", "false"],
+                       cwd=ROOT, capture_output=True, text=True)
+    found = []
+    for line in r.stdout.splitlines():
+        m = re.match(r"^(.+?)\((\d+),\d+\): error (.*)$", line)
+        if m:
+            found.append(Finding(m.group(1), int(m.group(2)), m.group(3)))
+    return found
+
+
+BASE = "origin/main"
+
+
+def merge_base() -> str:
+    for ref in ("origin/main", "main"):
+        r = subprocess.run(["git", "merge-base", "HEAD", ref], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout.strip()
+    sys.exit("lint: no origin/main or main to compare with; pass --base REF")
+
+
+def main() -> int:
+    global BASE
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base")
+    parser.add_argument("--build", type=Path, default=ROOT / "build" / "dev")
+    parser.add_argument("--all", action="store_true")
+    args = parser.parse_args()
+    BASE = args.base or merge_base()
+    changed = changed_lines(BASE, args.all)
+    findings = line_rules(changed) + clang_tidy(changed, args.build.resolve()) + eslint(changed) + typescript(changed)
+    for f in findings:
+        print(f)
+    if args.all:
+        counts: dict[str, int] = {}
+        for f in findings:
+            rule = re.search(r"\[([\w.-]+)[,\]]", f.message)
+            key = rule.group(1) if rule else f.message.split(";")[0][:60]
+            counts[key] = counts.get(key, 0) + 1
+        for key, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+            print(f"{n:6} {key}")
+    print(f"lint: {len(findings)} finding(s) in {len(changed)} changed file(s)", file=sys.stderr)
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

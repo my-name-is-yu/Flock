@@ -71,7 +71,7 @@ endfunction()
 flock_fetch_cmark()
 
 option(FLOCK_WARNINGS_AS_ERRORS "Fail the build on a compiler warning in Flock code" OFF)
-set(flock_warnings -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+set(flock_warnings -Wall -Wextra -Wpedantic -Wno-missing-field-initializers -Werror=switch)
 if(FLOCK_WARNINGS_AS_ERRORS)
   list(APPEND flock_warnings -Werror)
 endif()
