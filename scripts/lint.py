@@ -184,7 +184,10 @@ def translation_units(changed: dict[str, set[int] | None], build: Path) -> list[
     if not db.is_file():
         sys.exit(f"lint: {db} not found; configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON (the dev preset does) or pass --build")
     sources = {str(Path(e["file"]).resolve()) for e in json.loads(db.read_text())}
-    units = {str(ROOT / f) for f in changed if f.endswith(".cpp") and str(ROOT / f) in sources}
+    missing = [f for f in changed if f.endswith(".cpp") and str(ROOT / f) not in sources]
+    if missing:
+        sys.exit(f"lint: {', '.join(missing)} not in {db}; enable the target that builds it (live tests: -DFLOCK_LIVE_TESTS=ON)")
+    units = {str(ROOT / f) for f in changed if f.endswith(".cpp")}
     files = [ROOT / f for f in git("ls-files").splitlines() if f.endswith(CXX)]
     roots = [ROOT / d for d in ("include", "src", "app", "t3", "web", "tests", "")]
 
@@ -327,19 +330,37 @@ def measure(finding: Finding, source: list[str]) -> dict[str, int]:
     return found
 
 
-def identity(finding: Finding, source: list[str]) -> tuple[str, str]:
-    """What names one function's finding in both the base and the change: its rule and the source line it is reported on,
-    which for a C++ function is the start of its signature, so overloads stay apart."""
-    rule = re.sub(r"\d+", "N", finding.message)
-    return rule, source[finding.line - 1].strip() if finding.line <= len(source) else ""
-
-
-def base_findings(path: str) -> list[Finding]:
-    """ESLint findings in the base version of one Web script."""
-    r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", "--stdin", "--stdin-filename", path],
+def base_findings(path: str, rules: list[str] = ()) -> list[Finding]:
+    """ESLint findings in the base version of one Web script, with `rules` overriding the configuration."""
+    overrides = [arg for rule in rules for arg in ("--rule", rule)]
+    r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", *overrides, "--stdin", "--stdin-filename", path],
                        cwd=ROOT, input=git("show", f"{BASE}:{path}"), capture_output=True, text=True)
     return [Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]")
             for report in json.loads(r.stdout or "[]") for m in report["messages"]]
+
+
+ZERO_JS_LIMITS = ["complexity: [error, 0]", "max-depth: [error, 0]", "max-params: [error, 0]", "max-nested-callbacks: [error, 0]",
+                  "max-lines-per-function: [error, {max: 0, skipBlankLines: true, skipComments: true}]"]
+
+
+def js_metrics(path: str, base: bool) -> dict[str, dict[str, int]]:
+    """Every function's measures in one Web script, keyed by the stripped line ESLint reports them on, with all limits at zero."""
+    rules = ZERO_JS_LIMITS
+    if base:
+        findings, source = base_findings(path, rules), git("show", f"{BASE}:{path}").splitlines()
+    else:
+        overrides = [arg for rule in rules for arg in ("--rule", rule)]
+        r = subprocess.run([*node_tool("eslint", "eslint@10"), "--format", "json", *overrides, path], cwd=ROOT, capture_output=True, text=True)
+        findings = [Finding(path, m.get("line", 1), f"{m['message']} [{m.get('ruleId')}]")
+                    for report in json.loads(r.stdout or "[]") for m in report["messages"]]
+        source = (ROOT / path).read_text(encoding="utf-8").splitlines()
+    metrics: dict[str, dict[str, int]] = {}
+    for f in findings:
+        rule, number = re.search(r"\[([\w-]+)\]$", f.message), re.search(r"\d+", f.message)
+        if rule and number and f.line <= len(source) and f"{rule.group(1)}]" in FUNCTION_RULES + ("max-depth]",):
+            measures = metrics.setdefault(source[f.line - 1].strip(), {})
+            measures[rule.group(1)] = max(measures.get(rule.group(1), 0), int(number.group()))
+    return metrics
 
 
 ZERO_THRESHOLDS = json.dumps({
@@ -387,7 +408,7 @@ def not_worse_than_base(findings: list[Finding], build: Path) -> list[Finding]:
 
     def measure_file(path: str):
         if path.endswith(JS):
-            return base_findings(path), None
+            return base_findings(path), (js_metrics(path, True), js_metrics(path, False))
         return function_metrics(path, build, True), function_metrics(path, build, False)
 
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as pool:
@@ -402,15 +423,10 @@ def not_worse_than_base(findings: list[Finding], build: Path) -> list[Finding]:
                 if sum(re.sub(r"\d+", "N", g.message) == rule for g in findings if g.path == f.path) <= \
                         sum(re.sub(r"\d+", "N", b.message) == rule for b in before):
                     continue
-            elif f.path.endswith(JS):
-                old = git("show", f"{BASE}:{f.path}").splitlines()
-                match = next((b for b in before if identity(b, old) == identity(f, now)), None)
-                was = measure(match, old) if match else {}
-                if match and all(k in was and v <= was[k] for k, v in measure(f, now).items()):
-                    continue
             else:
                 key = now[f.line - 1].strip() if f.line <= len(now) else ""
-                was, current = before.get(key), after.get(key, measure(f, now))
+                metrics_before, metrics_after = after if f.path.endswith(JS) else (before, after)
+                was, current = metrics_before.get(key), metrics_after.get(key, measure(f, now))
                 if was is not None and all(v <= was.get(k, 0) for k, v in current.items()):
                     continue
         kept.append(f)
